@@ -117,6 +117,23 @@ describe('VoiceApi.synthesize', () => {
     });
   });
 
+  it('sends a speed other than normal, and leaves normal out', async () => {
+    const requestRaw = jest.fn().mockResolvedValue(audioResponse(Uint8Array.from([1])));
+    const api = new VoiceApi(mockHttp({ requestRaw }));
+    await api.synthesize('Hi', { speed: 1.2 });
+    await api.synthesize('Hi', { speed: 1 });
+    expect(requestRaw).toHaveBeenNthCalledWith(1, '/api/voice/tts', {
+      method: 'POST',
+      body: { text: 'Hi', speed: 1.2 },
+      signal: undefined,
+    });
+    expect(requestRaw).toHaveBeenNthCalledWith(2, '/api/voice/tts', {
+      method: 'POST',
+      body: { text: 'Hi' },
+      signal: undefined,
+    });
+  });
+
   it('repairs a streamed WAV header', async () => {
     const wav = new Uint8Array(54);
     wav.set(

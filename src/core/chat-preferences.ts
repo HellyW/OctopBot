@@ -9,6 +9,11 @@ export type ChatTextSize = 'standard' | 'large' | 'larger';
 /** Display order of the text-size choices. */
 export const CHAT_TEXT_SIZES: readonly ChatTextSize[] = ['standard', 'large', 'larger'];
 
+export type SpeechSpeed = 'slow' | 'normal' | 'fast';
+
+/** Display order of the speaking-speed choices. */
+export const SPEECH_SPEEDS: readonly SpeechSpeed[] = ['slow', 'normal', 'fast'];
+
 export interface ChatPreferences {
   /** Haptics as a reply starts, finishes or asks for a decision. */
   replyHaptics: boolean;
@@ -16,12 +21,18 @@ export interface ChatPreferences {
   expandThinking: boolean;
   /** Message text size on top of the system text size. */
   textSize: ChatTextSize;
+  /** Read each reply aloud as it finishes, while its conversation is on screen. */
+  readRepliesAloud: boolean;
+  /** How fast the server voice reads replies. */
+  speechSpeed: SpeechSpeed;
 }
 
 export const DEFAULT_CHAT_PREFERENCES: ChatPreferences = {
   replyHaptics: true,
   expandThinking: false,
   textSize: 'standard',
+  readRepliesAloud: false,
+  speechSpeed: 'normal',
 };
 
 /** Storage key for the serialized preferences. */
@@ -39,6 +50,21 @@ const TEXT_SCALE: Record<ChatTextSize, number> = {
 
 export function chatTextScale(size: ChatTextSize): number {
   return TEXT_SCALE[size];
+}
+
+/** `speed` sent to `POST /api/voice/tts` (the server accepts 0.5–2.0). */
+const SPEECH_RATE: Record<SpeechSpeed, number> = {
+  slow: 0.85,
+  normal: 1,
+  fast: 1.2,
+};
+
+export function speechRate(speed: SpeechSpeed): number {
+  return SPEECH_RATE[speed];
+}
+
+function isSpeechSpeed(value: unknown): value is SpeechSpeed {
+  return typeof value === 'string' && (SPEECH_SPEEDS as readonly string[]).includes(value);
 }
 
 function isTextSize(value: unknown): value is ChatTextSize {
@@ -74,6 +100,13 @@ export function parseChatPreferences(raw: string | null | undefined): ChatPrefer
         ? stored.expandThinking
         : DEFAULT_CHAT_PREFERENCES.expandThinking,
     textSize: isTextSize(stored.textSize) ? stored.textSize : DEFAULT_CHAT_PREFERENCES.textSize,
+    readRepliesAloud:
+      typeof stored.readRepliesAloud === 'boolean'
+        ? stored.readRepliesAloud
+        : DEFAULT_CHAT_PREFERENCES.readRepliesAloud,
+    speechSpeed: isSpeechSpeed(stored.speechSpeed)
+      ? stored.speechSpeed
+      : DEFAULT_CHAT_PREFERENCES.speechSpeed,
   };
 }
 

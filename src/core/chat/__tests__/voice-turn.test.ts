@@ -1,5 +1,5 @@
 import type { ChatTurn } from '../turn-reducer';
-import { voicePhase, voiceReply, voiceTranscript } from '../voice-turn';
+import { latestReply, voicePhase, voiceReply, voiceTranscript } from '../voice-turn';
 
 const user = (id: string, text: string): ChatTurn => ({ kind: 'user', id, text });
 const answer = (id: string, text: string): ChatTurn => ({ kind: 'assistant', id, text });
@@ -86,5 +86,24 @@ describe('voiceTranscript', () => {
 
   it('treats a negative start as the beginning', () => {
     expect(voiceTranscript([user('u1', 'hi')], -3)).toHaveLength(1);
+  });
+});
+
+describe('latestReply', () => {
+  it('joins the answers after the latest user turn and keeps the last id', () => {
+    const turns = [
+      user('u1', 'old'),
+      answer('a1', 'earlier'),
+      user('u2', 'new'),
+      answer('a2', 'first part'),
+      answer('a3', ' second part '),
+    ];
+    expect(latestReply(turns)).toEqual({ id: 'a3', text: 'first part\n\nsecond part' });
+  });
+
+  it('is null when the latest turn has no text to read', () => {
+    expect(latestReply([user('u1', 'hi')])).toBeNull();
+    expect(latestReply([user('u1', 'hi'), answer('a1', '  ')])).toBeNull();
+    expect(latestReply([])).toBeNull();
   });
 });

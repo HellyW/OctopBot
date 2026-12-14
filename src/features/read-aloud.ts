@@ -6,7 +6,9 @@ import type { HttpClient } from '@/core/api/http';
 import { ttsRouteFor, VoiceApi, type SynthesizedSpeech, type TtsRoute } from '@/core/api/voice';
 import { speakChunks } from '@/core/speech/speak-queue';
 import { chunkSpeech, speakableText, speechLanguage } from '@/core/speech/speakable-text';
+import { speechRate } from '@/core/chat-preferences';
 import { useAuth } from '@/features/auth';
+import { useChatPreferences } from '@/features/chat-preferences-context';
 import { useI18n } from '@/i18n/I18nProvider';
 import { isAudioPlayerAvailable, playAudioClip } from '@/platform/audio-player';
 import { haptics } from '@/platform/haptics';
@@ -123,7 +125,7 @@ export function stopReadAloud(): void {
 function synthesizeWithTimeout(
   api: VoiceApi,
   chunk: string,
-  options: { provider?: string; voiceId?: string },
+  options: { provider?: string; voiceId?: string; speed?: number },
   signal: AbortSignal,
 ): Promise<SynthesizedSpeech> {
   const controller = new AbortController();
@@ -141,6 +143,7 @@ async function read(
   markdown: string,
   http: HttpClient,
   route: TtsRoute,
+  speed: number,
   report: (reason: 'failed' | 'unavailable') => void,
 ): Promise<void> {
   stopReadAloud();
@@ -159,6 +162,7 @@ async function read(
   const options = {
     provider: route.provider,
     voiceId: route.borrowed && speechLanguage(text) === 'en' ? BORROWED_ENGLISH_VOICE : undefined,
+    speed,
   };
   // Playback does not continue in the background: stop rather than leave a
   // half-read reply that resumes unexpectedly.
@@ -206,6 +210,7 @@ async function read(
 export function useReadAloud(options: { onError?: (message: string) => void } = {}) {
   const { httpClient } = useAuth();
   const { t: strings } = useI18n();
+  const { speechSpeed } = useChatPreferences();
   const { onError } = options;
 
   useEffect(() => {
@@ -221,7 +226,7 @@ export function useReadAloud(options: { onError?: (message: string) => void } = 
       if (!route) {
         return;
       }
-      void read(id, markdown, httpClient, route, reason => {
+      void read(id, markdown, httpClient, route, speechRate(speechSpeed), reason => {
         const message =
           reason === 'unavailable' ? strings.readAloud.unavailable : strings.readAloud.failed;
         if (onError) {
@@ -231,7 +236,7 @@ export function useReadAloud(options: { onError?: (message: string) => void } = 
         }
       });
     },
-    [httpClient, onError, route, strings.readAloud],
+    [httpClient, onError, route, speechSpeed, strings.readAloud],
   );
 
   /** The reply's speaker button: reads it, or stops it when it is the one playing. */

@@ -53,6 +53,11 @@ async function openInAppBrowser(url: string, colors?: InAppBrowserColors): Promi
   }
 }
 
+/** Opens one of the app's own pages (project site, issue form) without asking. */
+export function openAppPage(url: string, colors?: InAppBrowserColors): void {
+  void openInAppBrowser(url, colors);
+}
+
 /**
  * Ask before opening a link. Only http(s) URLs are offered; everything
  * else is refused (no `mailto:`, `javascript:`, custom schemes, …). The page

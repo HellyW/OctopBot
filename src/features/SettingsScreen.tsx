@@ -8,13 +8,20 @@ import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
 import { PressableScale } from '@/components/PressableScale';
 import { SegmentedControl } from '@/components/SegmentedControl';
 import { SettingsRow, SettingsSection, SettingsSwitchRow } from '@/components/Settings';
-import { VoiceApi } from '@/core/api/voice';
-import { CHAT_TEXT_SIZES, type ChatTextSize } from '@/core/chat-preferences';
+import { ttsRouteFor, VoiceApi } from '@/core/api/voice';
+import { formatFileSize } from '@/core/chat/chat-files';
+import {
+  CHAT_TEXT_SIZES,
+  SPEECH_SPEEDS,
+  type ChatTextSize,
+  type SpeechSpeed,
+} from '@/core/chat-preferences';
 import type { ActiveVoice, VoiceProvider } from '@/core/api/types';
 import { useAuth } from '@/features/auth';
 import { useChatPreferences } from '@/features/chat-preferences-context';
 import { useVoiceCallSettings } from '@/features/voice-call-settings-context';
 import { useNotifications } from '@/features/notifications-context';
+import { stopReadAloud } from '@/features/read-aloud';
 import {
   useGatedLoad,
   useTransitionGate,
@@ -23,7 +30,9 @@ import {
 import { useI18n, localeNames, type Locale, type UserLocaleMode } from '@/i18n/I18nProvider';
 import { formatAppVersion } from '@/platform/app-version';
 import { haptics } from '@/platform/haptics';
-import { openAppSettings } from '@/platform/linking';
+import { isAudioPlayerAvailable } from '@/platform/audio-player';
+import { openAppPage, openAppSettings } from '@/platform/linking';
+import { clearLocalCache, localCacheSize } from '@/platform/local-cache';
 import { needsBackgroundExemption } from '@/platform/notifications';
 import { voiceCallAudioSupported } from '@/platform/voice-call-audio';
 import { layout, palettes, useTheme, useTokens, useReadableGutters } from '@/theme';
@@ -34,6 +43,8 @@ const LOCALES = Object.keys(localeNames) as Locale[];
 const BROWSER_STT = 'browser';
 const SWATCH = 28;
 const SWATCH_RING = 40;
+const PROJECT_URL = 'https://github.com/jubaoliang/OctopBot';
+const REPORT_URL = `${PROJECT_URL}/issues/new`;
 
 function supportsStt(provider: VoiceProvider): boolean {
   return provider.enabled && (provider.capability === 'stt' || provider.capability === 'both');
@@ -70,6 +81,9 @@ export function SettingsScreen() {
     stt: BROWSER_STT,
     tts: BROWSER_STT,
   });
+  // Read-aloud settings only mean something where the server can speak.
+  const [canSpeak, setCanSpeak] = useState(false);
+  const [cacheSize, setCacheSize] = useState<number | null>(() => localCacheSize());
   const canEditVoice = Boolean(user?.permissions?.includes('voice'));
   // On only when the user wants notifications AND the OS will deliver them.
   const notificationsOn = notificationsEnabled && permission === 'granted';
@@ -92,11 +106,13 @@ export function SettingsScreen() {
         }
         setVoiceProviders(providers);
         setActiveVoice(active);
+        setCanSpeak(ttsRouteFor(active) !== null && isAudioPlayerAvailable());
       } catch {
         if (isCancelled?.()) {
           return;
         }
         setVoiceProviders([]);
+        setCanSpeak(false);
       }
     },
     [httpClient],
@@ -148,6 +164,29 @@ export function SettingsScreen() {
     );
   };
 
+  const clearCache = () => {
+    Alert.alert(
+      strings.settings.clearCacheConfirmTitle,
+      strings.settings.clearCacheConfirmMessage,
+      [
+        { text: strings.common.cancel, style: 'cancel' },
+        {
+          text: strings.settings.clearCacheConfirm,
+          style: 'destructive',
+          onPress: () => {
+            // A clip being read lives in the cache: stop it before it goes.
+            stopReadAloud();
+            clearLocalCache();
+            haptics.notify('success');
+            setCacheSize(localCacheSize());
+          },
+        },
+      ],
+    );
+  };
+
+  const browserColors = { toolbar: tokens.bg, controls: tokens.accent };
+
   const themeModes: { id: UserThemeMode; label: string }[] = [
     { id: 'system', label: strings.settings.modeSystem },
     { id: 'light', label: strings.settings.modeLight },
@@ -157,6 +196,11 @@ export function SettingsScreen() {
   const textSizes: { id: ChatTextSize; label: string }[] = CHAT_TEXT_SIZES.map(id => ({
     id,
     label: strings.settings.textSizeNames[id],
+  }));
+
+  const speechSpeeds: { id: SpeechSpeed; label: string }[] = SPEECH_SPEEDS.map(id => ({
+    id,
+    label: strings.settings.speechSpeedNames[id],
   }));
 
   const languageModes: { id: UserLocaleMode; label: string; value?: string }[] = [
@@ -310,6 +354,31 @@ export function SettingsScreen() {
             </View>
           </SettingsSection>
 
+          {canSpeak ? (
+            <SettingsSection
+              title={strings.settings.readAloudTitle}
+              footer={strings.settings.readAloudFooter}
+            >
+              <SettingsSwitchRow
+                title={strings.settings.readRepliesAloud}
+                value={chatPreferences.readRepliesAloud}
+                onValueChange={next => {
+                  haptics.selection();
+                  chatPreferences.update({ readRepliesAloud: next });
+                }}
+                testID="settings-read-replies"
+              />
+              <View style={styles.controlRow} testID="settings-speech-speed">
+                <SegmentedControl
+                  options={speechSpeeds}
+                  value={chatPreferences.speechSpeed}
+                  onChange={speechSpeed => chatPreferences.update({ speechSpeed })}
+                  accessibilityLabel={strings.settings.speechSpeed}
+                />
+              </View>
+            </SettingsSection>
+          ) : null}
+
           <SettingsSection
             title={strings.settings.notificationsTitle}
             footer={
@@ -390,6 +459,20 @@ export function SettingsScreen() {
             </SettingsSection>
           ) : null}
 
+          <SettingsSection
+            title={strings.settings.storageTitle}
+            footer={strings.settings.clearCacheFooter}
+          >
+            <SettingsRow
+              title={strings.settings.clearCache}
+              value={cacheSize ? formatFileSize(cacheSize) : undefined}
+              action
+              last
+              testID="settings-clear-cache"
+              onPress={clearCache}
+            />
+          </SettingsSection>
+
           <SettingsSection title={strings.settings.about}>
             <SettingsRow
               title={strings.settings.version}
@@ -403,6 +486,20 @@ export function SettingsScreen() {
               last={false}
               testID="settings-diagnostics"
               onPress={() => router.push('/connection')}
+            />
+            <SettingsRow
+              title={strings.settings.projectPage}
+              disclosure
+              last={false}
+              testID="settings-project-page"
+              onPress={() => openAppPage(PROJECT_URL, browserColors)}
+            />
+            <SettingsRow
+              title={strings.settings.reportProblem}
+              disclosure
+              last={false}
+              testID="settings-report-problem"
+              onPress={() => openAppPage(REPORT_URL, browserColors)}
             />
             <SettingsRow
               title={strings.settings.licenses}

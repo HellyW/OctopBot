@@ -105,7 +105,7 @@ export class VoiceApi {
    */
   async synthesize(
     text: string,
-    options: { provider?: string; voiceId?: string; signal?: AbortSignal } = {},
+    options: { provider?: string; voiceId?: string; speed?: number; signal?: AbortSignal } = {},
   ): Promise<SynthesizedSpeech> {
     const response = await this.http.requestRaw('/api/voice/tts', {
       method: 'POST',
@@ -113,6 +113,8 @@ export class VoiceApi {
         text,
         ...(options.provider ? { provider: options.provider } : {}),
         ...(options.voiceId ? { voice_id: options.voiceId } : {}),
+        // The server default is 1; leave it out so older servers see the same body.
+        ...(options.speed !== undefined && options.speed !== 1 ? { speed: options.speed } : {}),
       },
       signal: options.signal,
     });

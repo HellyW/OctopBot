@@ -81,6 +81,34 @@ export function voiceReply(turns: readonly ChatTurn[], sent: string, busy: boole
   return { status: 'empty' };
 }
 
+/**
+ * The answer after the latest user turn, for reading a finished reply aloud.
+ * Answers split across several turns are read as one; null when there is
+ * nothing to say.
+ */
+export function latestReply(turns: readonly ChatTurn[]): { id: string; text: string } | null {
+  let start = -1;
+  for (let index = turns.length - 1; index >= 0; index -= 1) {
+    if (turns[index].kind === 'user') {
+      start = index;
+      break;
+    }
+  }
+  const answers = turns
+    .slice(start + 1)
+    .filter(
+      (turn): turn is Extract<ChatTurn, { kind: 'assistant' }> =>
+        turn.kind === 'assistant' && turn.text.trim().length > 0,
+    );
+  if (answers.length === 0) {
+    return null;
+  }
+  return {
+    id: answers[answers.length - 1].id,
+    text: answers.map(turn => turn.text.trim()).join('\n\n'),
+  };
+}
+
 export interface VoiceLine {
   id: string;
   speaker: 'user' | 'assistant';

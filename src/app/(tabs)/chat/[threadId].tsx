@@ -86,6 +86,7 @@ import {
 import { emptyProcessCounts } from '@/core/chat/process-counts';
 import { markdownPlainText } from '@/core/chat/plain-text';
 import { createReplyHapticTracker, type ReplyHaptic } from '@/core/chat/reply-haptics';
+import { latestReply } from '@/core/chat/voice-turn';
 import { chatTextScale } from '@/core/chat-preferences';
 import { approvalForThread } from '@/core/device-approval-queue';
 import { draftKey } from '@/core/drafts';
@@ -260,6 +261,13 @@ export default function ThreadScreen() {
   const deviceTools = useDeviceTools();
   const readAloud = useReadAloud();
   const [voiceMode, setVoiceMode] = useState(false);
+  // A reply finished on screen with "Read replies aloud" on: read it once the
+  // turn list has settled. Voice mode reads its own answers.
+  const autoReadRef = useRef(false);
+  const autoReadOnRef = useRef(false);
+  useEffect(() => {
+    autoReadOnRef.current = chatPreferences.readRepliesAloud && !voiceMode;
+  }, [chatPreferences.readRepliesAloud, voiceMode]);
   const callSettings = useVoiceCallSettings();
   const [calling, setCalling] = useState(false);
   const [callSheet, setCallSheet] = useState<VoiceCallSheetKind | null>(null);
@@ -759,6 +767,18 @@ export default function ThreadScreen() {
     streamingRef.current = chat.streaming;
   }, [chat.streaming]);
 
+  const { available: readAloudAvailable, speak: speakReply } = readAloud;
+  useEffect(() => {
+    if (!autoReadRef.current || chat.streaming) {
+      return;
+    }
+    autoReadRef.current = false;
+    const reply = latestReply(chat.turns);
+    if (reply && readAloudAvailable) {
+      speakReply(reply.id, reply.text);
+    }
+  }, [chat.turns, chat.streaming, readAloudAvailable, speakReply]);
+
   const handleFrame = useCallback(
     (frame: ServerFrame) => {
       const frameThread = (frame as { thread_id?: unknown }).thread_id;
@@ -792,6 +812,14 @@ export default function ThreadScreen() {
         replyTextRef.current = '';
         if (finished && text.trim() && AppState.currentState !== 'active') {
           notifyReply(agentId, threadRef.current ?? '', text, replyTitleRef.current);
+        }
+        if (
+          finished &&
+          autoReadOnRef.current &&
+          AppState.currentState === 'active' &&
+          navigation.isFocused()
+        ) {
+          autoReadRef.current = true;
         }
       }
       if (frame.type === 'token') {
@@ -843,7 +871,7 @@ export default function ThreadScreen() {
         receivedAt: Date.now(),
       });
     },
-    [flushTokens, notifyReply, agentId, playReplyHaptic, refreshRuntime],
+    [flushTokens, notifyReply, agentId, playReplyHaptic, refreshRuntime, navigation],
   );
 
   // httpClient flows through a ref: identity changes (logout, URL switch)

@@ -4,21 +4,30 @@ import {
   createChatPreferencesState,
   parseChatPreferences,
   serializeChatPreferences,
+  speechRate,
 } from '../chat-preferences';
 
 describe('parseChatPreferences', () => {
-  it('defaults to haptics on, thinking folded, standard text', () => {
+  it('defaults to haptics on, thinking folded, standard text, no auto read', () => {
     expect(DEFAULT_CHAT_PREFERENCES).toEqual({
       replyHaptics: true,
       expandThinking: false,
       textSize: 'standard',
+      readRepliesAloud: false,
+      speechSpeed: 'normal',
     });
     expect(parseChatPreferences(null)).toEqual(DEFAULT_CHAT_PREFERENCES);
     expect(parseChatPreferences('')).toEqual(DEFAULT_CHAT_PREFERENCES);
   });
 
   it('round-trips what it serializes', () => {
-    const prefs = { replyHaptics: false, expandThinking: true, textSize: 'larger' as const };
+    const prefs = {
+      replyHaptics: false,
+      expandThinking: true,
+      textSize: 'larger' as const,
+      readRepliesAloud: true,
+      speechSpeed: 'fast' as const,
+    };
     expect(parseChatPreferences(serializeChatPreferences(prefs))).toEqual(prefs);
   });
 
@@ -33,7 +42,10 @@ describe('parseChatPreferences', () => {
       parseChatPreferences(
         JSON.stringify({ replyHaptics: 'no', expandThinking: true, textSize: 'huge', extra: 1 }),
       ),
-    ).toEqual({ replyHaptics: true, expandThinking: true, textSize: 'standard' });
+    ).toEqual({ ...DEFAULT_CHAT_PREFERENCES, expandThinking: true });
+    expect(
+      parseChatPreferences(JSON.stringify({ readRepliesAloud: 1, speechSpeed: 'warp' })),
+    ).toEqual(DEFAULT_CHAT_PREFERENCES);
     expect(parseChatPreferences(JSON.stringify({ textSize: 'large' }))).toEqual({
       ...DEFAULT_CHAT_PREFERENCES,
       textSize: 'large',
@@ -49,17 +61,31 @@ describe('chatTextScale', () => {
   });
 });
 
+describe('speechRate', () => {
+  it('stays inside the range the server accepts, with normal at 1', () => {
+    expect(speechRate('normal')).toBe(1);
+    expect(speechRate('slow')).toBeLessThan(1);
+    expect(speechRate('fast')).toBeGreaterThan(1);
+    for (const speed of ['slow', 'normal', 'fast'] as const) {
+      expect(speechRate(speed)).toBeGreaterThanOrEqual(0.5);
+      expect(speechRate(speed)).toBeLessThanOrEqual(2);
+    }
+  });
+});
+
 describe('createChatPreferencesState', () => {
-  const saved = serializeChatPreferences({
+  const stored = {
+    ...DEFAULT_CHAT_PREFERENCES,
     replyHaptics: false,
     expandThinking: true,
-    textSize: 'larger',
-  });
+    textSize: 'larger' as const,
+  };
+  const saved = serializeChatPreferences(stored);
 
   it('shows the stored values without writing them back', () => {
     const state = createChatPreferencesState();
     expect(state.load(saved)).toEqual({
-      value: { replyHaptics: false, expandThinking: true, textSize: 'larger' },
+      value: stored,
       persist: null,
     });
   });
@@ -75,14 +101,14 @@ describe('createChatPreferencesState', () => {
       value: { ...DEFAULT_CHAT_PREFERENCES, textSize: 'large', replyHaptics: true },
       persist: null,
     });
-    const merged = { replyHaptics: true, expandThinking: true, textSize: 'large' };
+    const merged = { ...stored, replyHaptics: true, textSize: 'large' };
     expect(state.load(saved)).toEqual({ value: merged, persist: merged });
   });
 
   it('writes every change once the stored values are in', () => {
     const state = createChatPreferencesState();
     state.load(saved);
-    const next = { replyHaptics: false, expandThinking: false, textSize: 'larger' };
+    const next = { ...stored, expandThinking: false };
     expect(state.update({ expandThinking: false })).toEqual({ value: next, persist: next });
   });
 
