@@ -38,6 +38,7 @@ appId: com.tencent.octopbot
       id: 'drawer-tasks'
     timeout: 15000
 # The thread just used is the newest row of its expert's group.
+- runFlow: subflows/expand-first-drawer-group.yaml
 - tapOn:
     id: 'drawer-thread-.*'
     index: 0

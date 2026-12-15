@@ -54,7 +54,7 @@ import { haptics } from '@/platform/haptics';
 import { TextPrompt } from '@/platform/text-prompt';
 import { countUnreadThreads } from '@/utils/count-unread';
 import type { DrawerSection } from '@/utils/drawer-section';
-import { filterThreadGroups, sectionThreads } from '@/utils/drawer-threads';
+import { filterThreadGroups, isDrawerGroupExpanded, sectionThreads } from '@/utils/drawer-threads';
 import {
   CSS_EASE_OUT,
   EASE_SHEET,
@@ -133,7 +133,6 @@ export interface DrawerTaskGroup {
   name: string;
   agentId: string;
   items: DrawerThread[];
-  expanded: boolean;
   /** True once this group's threads have been fetched. */
   threadsLoaded?: boolean;
   /** Server-side expert identity (lucide icon name + brand color). */
@@ -155,7 +154,7 @@ interface AppDrawerProps {
   onClose: () => void;
   /** Fired once the close animation has finished — the parent unmounts then. */
   onDismissed: () => void;
-  /** The conversation on screen behind the drawer; its row reads as current. */
+  /** The conversation on screen behind the drawer; its expert starts expanded. */
   activeChat: { agentId: string; threadId: string } | null;
   onNavigate: (route: DrawerRoute) => void;
   /** The section on screen behind the drawer; its row reads as current. */
@@ -204,7 +203,7 @@ export function AppDrawer({
   visible,
   onClose,
   onDismissed,
-  activeChat: _activeChat,
+  activeChat,
   onNavigate,
   section,
   accountName,
@@ -226,7 +225,7 @@ export function AppDrawer({
   const progress = useSharedValue(0);
   // Open fraction when the current drag began.
   const dragStart = useSharedValue(1);
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [expandedByAgent, setExpandedByAgent] = useState<Record<string, boolean>>({});
   // Groups whose full thread list the reader asked for.
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState('');
@@ -467,7 +466,12 @@ export function AppDrawer({
                 {shownGroups.map(group => {
                   // Matches are never hidden behind a collapsed group: a search
                   // opens every group and leaves the saved state for later.
-                  const expanded = searching || (collapsed[group.agentId] ?? group.expanded);
+                  const expanded = isDrawerGroupExpanded(
+                    group.agentId,
+                    activeChat?.agentId ?? null,
+                    expandedByAgent,
+                    searching,
+                  );
                   // A search shows every match; otherwise the preview folds
                   // the rest away until asked for.
                   const showAll = searching || (revealed[group.agentId] ?? false);
@@ -517,7 +521,7 @@ export function AppDrawer({
                           if (searching) {
                             return;
                           }
-                          setCollapsed(prev => ({ ...prev, [group.agentId]: !expanded }));
+                          setExpandedByAgent(prev => ({ ...prev, [group.agentId]: !expanded }));
                           if (!expanded) {
                             onGroupPress(group);
                           }

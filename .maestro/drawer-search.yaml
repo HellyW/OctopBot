@@ -4,16 +4,15 @@
 appId: com.tencent.octopbot
 ---
 - launchApp
-- extendedWaitUntil:
-    visible:
-      id: 'header-menu'
-    timeout: 180000
+- runFlow: subflows/home-resume.yaml
 - tapOn:
     id: 'header-menu'
 - extendedWaitUntil:
     visible:
       id: 'drawer-search'
     timeout: 15000
+
+- runFlow: subflows/expand-first-drawer-group.yaml
 
 # A query that matches nothing shows the empty state and hides the nav rows.
 - tapOn:

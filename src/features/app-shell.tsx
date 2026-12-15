@@ -144,9 +144,6 @@ export function AppShellProvider({ children }: { children: ReactNode }) {
                 name: agent.name,
                 agentId: agent.agent_id,
                 items: keep ? existing.items : sortThreads((threads ?? []).map(mapThread)),
-                // Groups start open: the drawer is a task switcher, and a
-                // collapsed row only hides the conversation being looked for.
-                expanded: existing?.expanded ?? true,
                 threadsLoaded: true,
                 iconName: agent.icon_name,
                 iconUrl: agent.icon_url,
@@ -252,7 +249,6 @@ export function AppShellProvider({ children }: { children: ReactNode }) {
                 name: meta.name,
                 agentId,
                 items: sortThreads(threads.map(mapThread)),
-                expanded: true,
                 threadsLoaded: true,
                 iconName: meta.iconName,
                 iconUrl: meta.iconUrl,

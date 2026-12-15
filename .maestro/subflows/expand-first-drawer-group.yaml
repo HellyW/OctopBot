@@ -1,0 +1,10 @@
+# Open a populated expert from the chat home, where every group starts closed.
+appId: com.tencent.octopbot
+---
+- extendedWaitUntil:
+    visible:
+      id: 'drawer-group-(?!needs-answer-).*'
+    timeout: 15000
+- tapOn:
+    id: 'drawer-group-(?!needs-answer-).*'
+    index: 0

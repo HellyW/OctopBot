@@ -1,5 +1,6 @@
 import {
   filterThreadGroups,
+  isDrawerGroupExpanded,
   parseThreadTime,
   sectionThreads,
   threadActivityTime,
@@ -185,5 +186,32 @@ describe('filterThreadGroups', () => {
     expect(filterThreadGroups(groups, 'new chat', 'New chat')).toEqual([
       { name: 'Ops Bot', items: [{ title: '' }] },
     ]);
+  });
+});
+
+describe('isDrawerGroupExpanded', () => {
+  const expertIds = ['researcher', 'writer', 'planner'];
+  const expanded = (
+    activeAgentId: string | null,
+    toggled: Record<string, boolean> = {},
+    searching = false,
+  ) => expertIds.filter(id => isDrawerGroupExpanded(id, activeAgentId, toggled, searching));
+
+  it('shows only expert headers when there is no active conversation', () => {
+    expect(expanded(null)).toEqual([]);
+  });
+
+  it('expands only the expert for the conversation behind the drawer', () => {
+    expect(expanded('writer')).toEqual(['writer']);
+  });
+
+  it('honors manual expansion and collapse in either direction', () => {
+    expect(expanded('writer', { writer: false, planner: true })).toEqual(['planner']);
+  });
+
+  it('reveals search matches without overwriting manual choices', () => {
+    const toggled = { writer: false, planner: true };
+    expect(expanded('writer', toggled, true)).toEqual(expertIds);
+    expect(expanded('writer', toggled)).toEqual(['planner']);
   });
 });

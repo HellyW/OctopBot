@@ -4,6 +4,17 @@
  * with an injected clock.
  */
 
+/** Search temporarily reveals matches; otherwise manual choice beats the active expert. */
+export function isDrawerGroupExpanded(
+  groupAgentId: string,
+  activeAgentId: string | null,
+  expandedByAgent: Readonly<Record<string, boolean>>,
+  searching: boolean,
+): boolean {
+  const isActiveExpert = groupAgentId === activeAgentId;
+  return searching || (expandedByAgent[groupAgentId] ?? isActiveExpert);
+}
+
 export type ThreadSection = 'pinned' | 'today' | 'yesterday' | 'previous7Days' | 'earlier';
 
 /** Display order of the sections; empty ones are left out. */

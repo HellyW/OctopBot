@@ -4,18 +4,14 @@
 appId: com.tencent.octopbot
 ---
 - launchApp
-- extendedWaitUntil:
-    visible:
-      id: 'header-menu'
-    timeout: 180000
+- runFlow: subflows/home-resume.yaml
 - tapOn:
     id: 'header-menu'
 - extendedWaitUntil:
     visible:
       id: 'drawer-tasks'
     timeout: 15000
-# Groups start expanded (the drawer is a task switcher), so the first
-# group's thread rows are already on screen — no expand tap needed.
+- runFlow: subflows/expand-first-drawer-group.yaml
 - scrollUntilVisible:
     element:
       id: 'drawer-thread-.*'

@@ -5,16 +5,17 @@
 appId: com.tencent.octopbot
 ---
 - launchApp
-- extendedWaitUntil:
-    visible:
-      id: 'header-menu'
-    timeout: 180000
+- runFlow: subflows/home-resume.yaml
 - tapOn:
     id: 'header-menu'
 - extendedWaitUntil:
     visible:
       id: 'drawer-tasks'
     timeout: 15000
+# The home drawer starts folded; nothing opens until an expert is tapped.
+- assertNotVisible:
+    id: 'drawer-thread-.*'
+- runFlow: subflows/expand-first-drawer-group.yaml
 - scrollUntilVisible:
     element:
       id: 'drawer-thread-.*'
@@ -55,3 +56,17 @@ appId: com.tencent.octopbot
     timeout: 20000
 - assertVisible:
     id: 'composer-input'
+# Reopening the drawer from the thread shows its expert without another tap.
+- tapOn:
+    id: 'header-menu'
+- extendedWaitUntil:
+    visible:
+      id: 'drawer-thread-.*'
+    timeout: 15000
+- tapOn:
+    id: 'drawer-group-(?!needs-answer-).*'
+    index: 0
+- extendedWaitUntil:
+    notVisible:
+      id: 'drawer-thread-.*'
+    timeout: 5000
