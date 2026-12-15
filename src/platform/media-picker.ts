@@ -1,10 +1,5 @@
 import type { AttachSource } from '@/core/api/attachments';
-import {
-  MAX_IMAGE_EDGE,
-  RESIZED_JPEG_QUALITY,
-  planImageResize,
-  type ResizePlan,
-} from '@/core/image-resize';
+import { RESIZED_JPEG_QUALITY, planImageResize, type ResizePlan } from '@/core/image-resize';
 
 /**
  * Image selection for chat attachments.
@@ -119,9 +114,9 @@ async function downscale(image: PickedImage, plan: ResizePlan): Promise<PickedIm
   let context: ImageManipulatorContext | null = null;
   let rendered: ImageRef | null = null;
   try {
-    context = ImageManipulator.manipulate(image.uri, {
-      maxWidth: MAX_IMAGE_EDGE,
-      maxHeight: MAX_IMAGE_EDGE,
+    context = ImageManipulator.manipulate(image.uri).resize({
+      width: plan.width,
+      height: plan.height,
     });
     rendered = await context.renderAsync();
     const saved = await rendered.saveAsync(

@@ -184,13 +184,57 @@ async function startFileRecorder({ audio, native }: LoadedAudio): Promise<Captur
   };
 }
 
+/** Encodes collected 16-bit PCM chunks into a standard 44-byte-header WAV byte array. */
+function encodePcmWav(chunks: Uint8Array[], sampleRate: number, channels: number): Uint8Array {
+  let dataBytes = 0;
+  for (const chunk of chunks) {
+    dataBytes += chunk.byteLength;
+  }
+  const out = new Uint8Array(WAV_HEADER_BYTES + dataBytes);
+  const view = new DataView(out.buffer);
+  const writeAscii = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i += 1) {
+      out[offset + i] = text.charCodeAt(i);
+    }
+  };
+  writeAscii(0, 'RIFF');
+  view.setUint32(4, 36 + dataBytes, true);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, channels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * channels * 2, true);
+  view.setUint16(32, channels * 2, true);
+  view.setUint16(34, 16, true); // 16-bit
+  writeAscii(36, 'data');
+  view.setUint32(40, dataBytes, true);
+
+  let offset = WAV_HEADER_BYTES;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
 async function startStream({ audio, native }: LoadedAudio): Promise<Capture> {
   const stream = new native.AudioStream({
     sampleRate: STT_SAMPLE_RATE,
     channels: 1,
     encoding: 'int16',
   });
+  const chunks: Uint8Array[] = [];
+  let recordedSampleRate = STT_SAMPLE_RATE;
+  let recordedChannels = 1;
+  const subscription = stream.addListener('audioStreamBuffer', buffer => {
+    recordedSampleRate = buffer.sampleRate || STT_SAMPLE_RATE;
+    recordedChannels = buffer.channels || 1;
+    chunks.push(new Uint8Array(buffer.data));
+  });
   const release = async () => {
+    subscription.remove();
     try {
       stream.stop();
     } catch {
@@ -201,7 +245,6 @@ async function startStream({ audio, native }: LoadedAudio): Promise<Capture> {
   };
   try {
     await stream.start();
-    await stream.startFileRecordingAsync({ format: 'wav' });
   } catch (cause) {
     await release();
     throw new AudioRecorderError('start_failed', describe(cause));
@@ -209,14 +252,25 @@ async function startStream({ audio, native }: LoadedAudio): Promise<Capture> {
   return {
     finish: async () => {
       try {
-        const file = await stream.stopFileRecordingAsync();
-        return file.uri && file.size > WAV_HEADER_BYTES ? normalizeFileUri(file.uri) : null;
+        stream.stop();
+        if (chunks.length === 0) {
+          return null;
+        }
+        const wav = encodePcmWav(chunks, recordedSampleRate, recordedChannels);
+        if (wav.byteLength <= WAV_HEADER_BYTES) {
+          return null;
+        }
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy: avoid loading FileSystem at import time
+        const { File, Paths } = require('expo-file-system') as typeof import('expo-file-system');
+        const target = new File(Paths.cache, `stt-${Date.now()}.wav`);
+        target.create({ overwrite: true });
+        target.write(wav);
+        return normalizeFileUri(target.uri);
       } finally {
         await release();
       }
     },
     discard: async () => {
-      await stream.stopFileRecordingAsync().catch(() => undefined);
       await release();
     },
   };

@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   cancelAnimation,
   useAnimatedProps,
@@ -119,28 +119,31 @@ export function BarChart({
     [onSelect],
   );
 
-  const pan = usePanGesture({
-    // Horizontal drags scrub; vertical ones are left to the scroll view.
-    activeOffsetX: [-8, 8],
-    failOffsetY: [-12, 12],
-    onActivate: event => {
-      'worklet';
-      const index = barIndexAt(event.x, widthValue.get(), countValue.get());
-      if (index >= 0) {
-        lastIndex.set(index);
-        scheduleOnRN(scrubTo, index);
-      }
-    },
-    onUpdate: event => {
-      'worklet';
-      const index = barIndexAt(event.x, widthValue.get(), countValue.get());
-      // Only cross back to the RN runtime when the finger enters a new bar.
-      if (index >= 0 && index !== lastIndex.get()) {
-        lastIndex.set(index);
-        scheduleOnRN(scrubTo, index);
-      }
-    },
-  });
+  const pan = useMemo(
+    () =>
+      Gesture.Pan()
+        // Horizontal drags scrub; vertical ones are left to the scroll view.
+        .activeOffsetX([-8, 8])
+        .failOffsetY([-12, 12])
+        .onStart(event => {
+          'worklet';
+          const index = barIndexAt(event.x, widthValue.get(), countValue.get());
+          if (index >= 0) {
+            lastIndex.set(index);
+            scheduleOnRN(scrubTo, index);
+          }
+        })
+        .onUpdate(event => {
+          'worklet';
+          const index = barIndexAt(event.x, widthValue.get(), countValue.get());
+          // Only cross back to the RN runtime when the finger enters a new bar.
+          if (index >= 0 && index !== lastIndex.get()) {
+            lastIndex.set(index);
+            scheduleOnRN(scrubTo, index);
+          }
+        }),
+    [countValue, lastIndex, scrubTo, widthValue],
+  );
 
   const { bars, ticks } = layoutBars({
     values,

@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Build an iOS .ipa locally or in CI.
+#
+# Signing behavior:
+#   - Signed IPA: when IOS_TEAM_ID (and a signing identity/profile in the
+#     keychain or via IOS_EXPORT_OPTIONS_PLIST) is available, exports a signed
+#     .ipa via `xcodebuild -exportArchive`.
+#   - Unsigned IPA fallback: when no Apple signing credentials are provided,
+#     archives with CODE_SIGNING_ALLOWED=NO and packs Payload/*.app into an
+#     unsigned .ipa for sideloading or external re-signing.
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+  echo "error: iOS IPA builds require macOS with Xcode installed." >&2
+  exit 1
+fi
+
+if [[ -z "${DEVELOPER_DIR:-}" ]] && ! xcodebuild -version >/dev/null 2>&1; then
+  if [[ -d "/Applications/Xcode.app/Contents/Developer" ]]; then
+    export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+  fi
+fi
+
+if ! xcodebuild -version >/dev/null 2>&1; then
+  echo "error: xcodebuild is unusable. Install Xcode and select it with xcode-select (or set DEVELOPER_DIR)." >&2
+  exit 1
+fi
+
+VERSION="$(node -p 'require("./app.json").expo.version')"
+OUTPUT_DIR="${OUTPUT_DIR:-"$ROOT_DIR/dist"}"
+CONFIGURATION="${CONFIGURATION:-Release}"
+EXPORT_METHOD="${IOS_EXPORT_METHOD:-ad-hoc}"
+PREBUILD_CLEAN="${PREBUILD_CLEAN:-0}"
+
+mkdir -p "$OUTPUT_DIR"
+
+if [[ ! -d "$ROOT_DIR/ios" || "$PREBUILD_CLEAN" == "1" ]]; then
+  echo "==> Running expo prebuild for iOS..."
+  CI=1 EXPO_NO_TELEMETRY=1 EXPO_NO_GIT_STATUS=1 \
+    npx expo prebuild --platform ios --no-install $([[ "$PREBUILD_CLEAN" == "1" ]] && echo "--clean" || true)
+fi
+
+if [[ ! -d "$ROOT_DIR/ios/Pods" ]]; then
+  echo "==> Installing CocoaPods..."
+  (cd "$ROOT_DIR/ios" && pod install)
+fi
+
+WORKSPACE="$(find "$ROOT_DIR/ios" -maxdepth 1 -name '*.xcworkspace' | head -n 1)"
+if [[ -z "$WORKSPACE" ]]; then
+  echo "error: no .xcworkspace found in ios/" >&2
+  exit 1
+fi
+
+SCHEME="${IOS_SCHEME:-$(basename "$WORKSPACE" .xcworkspace)}"
+BUILD_DIR="${IOS_BUILD_DIR:-"$ROOT_DIR/ios/build"}"
+ARCHIVE_PATH="$BUILD_DIR/$SCHEME.xcarchive"
+rm -rf "$ARCHIVE_PATH"
+
+HAS_SIGNING=0
+if [[ -n "${IOS_EXPORT_OPTIONS_PLIST:-}" && -f "${IOS_EXPORT_OPTIONS_PLIST}" ]]; then
+  HAS_SIGNING=1
+elif [[ -n "${IOS_TEAM_ID:-}" ]]; then
+  HAS_SIGNING=1
+fi
+
+if [[ "$HAS_SIGNING" == "1" ]]; then
+  echo "==> Archiving signed iOS build ($SCHEME, $CONFIGURATION)..."
+  xcodebuild \
+    -workspace "$WORKSPACE" \
+    -scheme "$SCHEME" \
+    -configuration "$CONFIGURATION" \
+    -sdk iphoneos \
+    -destination "generic/platform=iOS" \
+    -archivePath "$ARCHIVE_PATH" \
+    archive \
+    ${IOS_ARCHIVE_EXTRA_ARGS:-}
+
+  EXPORT_DIR="$BUILD_DIR/export"
+  rm -rf "$EXPORT_DIR"
+
+  PLIST_PATH="${IOS_EXPORT_OPTIONS_PLIST:-"$BUILD_DIR/ExportOptions.plist"}"
+  if [[ -z "${IOS_EXPORT_OPTIONS_PLIST:-}" ]]; then
+    BUNDLE_ID="$(node -p 'require("./app.json").expo.ios.bundleIdentifier')"
+    PROFILE_SPECIFIER="${IOS_PROVISIONING_PROFILE_SPECIFIER:-}"
+    cat >"$PLIST_PATH" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>method</key>
+  <string>${EXPORT_METHOD}</string>
+  <key>teamID</key>
+  <string>${IOS_TEAM_ID}</string>
+  <key>signingStyle</key>
+  <string>$([[ -n "$PROFILE_SPECIFIER" ]] && echo "manual" || echo "automatic")</string>
+  <key>stripSwiftSymbols</key>
+  <true/>
+$(if [[ -n "$PROFILE_SPECIFIER" ]]; then
+cat <<INNER
+  <key>provisioningProfiles</key>
+  <dict>
+    <key>${BUNDLE_ID}</key>
+    <string>${PROFILE_SPECIFIER}</string>
+  </dict>
+INNER
+fi)
+</dict>
+</plist>
+EOF
+  fi
+
+  echo "==> Exporting signed IPA ($EXPORT_METHOD)..."
+  xcodebuild \
+    -exportArchive \
+    -archivePath "$ARCHIVE_PATH" \
+    -exportOptionsPlist "$PLIST_PATH" \
+    -exportPath "$EXPORT_DIR"
+
+  BUILT_IPA="$(find "$EXPORT_DIR" -maxdepth 1 -name '*.ipa' | head -n 1)"
+  if [[ -z "$BUILT_IPA" || ! -f "$BUILT_IPA" ]]; then
+    echo "error: xcodebuild -exportArchive did not produce an .ipa" >&2
+    exit 1
+  fi
+
+  OUT_IPA="$OUTPUT_DIR/octopbot-${VERSION}-ios.ipa"
+  cp "$BUILT_IPA" "$OUT_IPA"
+  echo "==> Built signed IPA: $OUT_IPA"
+else
+  echo "==> No Apple signing credentials configured; building unsigned IPA..."
+  xcodebuild \
+    -workspace "$WORKSPACE" \
+    -scheme "$SCHEME" \
+    -configuration "$CONFIGURATION" \
+    -sdk iphoneos \
+    -destination "generic/platform=iOS" \
+    -archivePath "$ARCHIVE_PATH" \
+    CODE_SIGNING_ALLOWED=NO \
+    CODE_SIGNING_REQUIRED=NO \
+    CODE_SIGN_IDENTITY="" \
+    archive
+
+  APP_PATH="$(find "$ARCHIVE_PATH/Products/Applications" -maxdepth 1 -name '*.app' | head -n 1)"
+  if [[ -z "$APP_PATH" || ! -d "$APP_PATH" ]]; then
+    echo "error: archive did not produce a .app bundle" >&2
+    exit 1
+  fi
+
+  PAYLOAD_STAGING="$BUILD_DIR/ipa-payload"
+  rm -rf "$PAYLOAD_STAGING"
+  mkdir -p "$PAYLOAD_STAGING/Payload"
+  cp -R "$APP_PATH" "$PAYLOAD_STAGING/Payload/"
+
+  OUT_IPA="$OUTPUT_DIR/octopbot-${VERSION}-ios-unsigned.ipa"
+  rm -f "$OUT_IPA"
+  (cd "$PAYLOAD_STAGING" && zip -qry "$OUT_IPA" Payload)
+  echo "==> Built unsigned IPA: $OUT_IPA"
+fi

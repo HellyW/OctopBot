@@ -1,35 +1,25 @@
 # Release: a `v*` tag is the publish button.
-# Tag push → gates → Android release APK built with Gradle → attached to the GitHub Release
-# → uploaded to COS at octopbot/release/<version>/ (same RELEASE_COS_* secrets as the
-# Octop server repo; the prefix is octopbot/ so the two products do not share a folder).
+# Tag push → gates → Android APK, iOS IPA (signed if Apple secrets are set, else
+# unsigned fallback), and HarmonyOS HAP (when HARMONY_CLI_TOOLS_URL is set) →
+# attached to the GitHub Release → uploaded to COS at octopbot/release/<version>/.
 #
-# Android is built on a GitHub runner with no Expo account involved. iOS is not built:
-# it needs an Apple Developer account ($99/yr) for any real-device or distribution
-# build, so that decision stays open until iOS actually ships.
+# Android signing secrets (required):
+#   ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
 #
-# One-time setup before the first release — four signing secrets, plus the five
-# COS secrets (same names as the Octop server repo; values can match that bucket):
-#   ANDROID_KEYSTORE_BASE64    base64 of the release keystore
-#   ANDROID_KEYSTORE_PASSWORD  keystore password
-#   ANDROID_KEY_ALIAS          key alias
-#   ANDROID_KEY_PASSWORD       key password
-#   RELEASE_COS_SECRET_ID
-#   RELEASE_COS_SECRET_KEY
-#   RELEASE_COS_BUCKET
-#   RELEASE_COS_REGION
-#   RELEASE_COS_ENDPOINT
+# iOS signing secrets (optional — falls back to unsigned .ipa when absent):
+#   IOS_CERTIFICATE_BASE64, IOS_CERTIFICATE_PASSWORD, IOS_PROVISIONING_PROFILE_BASE64, IOS_TEAM_ID
+#   IOS_EXPORT_METHOD (optional, default: ad-hoc)
 #
-# The keystore is a container, not the identity: the signing key lives in the PEM
-# pair (`release-key.pem` + `release-cert.pem`, both plain text). Rebuild the
-# container whenever a build needs it, then push the secrets:
-#   KEYSTORE_PASSWORD=... scripts/keystore-from-pem.sh --force
-#   base64 -i release.keystore | tr -d '\n' | gh secret set ANDROID_KEYSTORE_BASE64
-#   gh secret set ANDROID_KEYSTORE_PASSWORD
-#   gh secret set ANDROID_KEY_ALIAS
-#   gh secret set ANDROID_KEY_PASSWORD
+# HarmonyOS build & signing secrets (optional):
+#   HARMONY_CLI_TOOLS_URL        tarball/zip URL of Huawei Command Line Tools (ohpm + hvigorw + SDK)
+#   HARMONY_SIGNING_CONFIG_JSON  JSON signing config (optional; unsigned .hap when absent)
+#   HARMONY_KEYSTORE_BASE64      .p12 keystore referenced by signing config (optional)
+#   HARMONY_CERT_BASE64          .cer certificate referenced by signing config (optional)
+#   HARMONY_PROFILE_BASE64       .p7b profile referenced by signing config (optional)
 #
-# Back the PEM pair up somewhere durable, as text. Never mint a new key pair:
-# a different key cannot update this app under the same package name again.
+# COS upload secrets (same names as the Octop server repo):
+#   RELEASE_COS_SECRET_ID, RELEASE_COS_SECRET_KEY, RELEASE_COS_BUCKET,
+#   RELEASE_COS_REGION, RELEASE_COS_ENDPOINT
 name: Release
 
 on:
@@ -220,7 +210,6 @@ jobs:
             echo "- versionCode: \`$VERSION_CODE\` (base $VERSION_CODE_BASE + run $GITHUB_RUN_NUMBER)"
             echo "- ABIs: \`$REACT_NATIVE_ARCHITECTURES\`"
             echo "- APK SHA-256: \`$(shasum -a 256 "$APK" | cut -d' ' -f1)\`"
-            echo "- iOS: not built — needs an Apple Developer account before it can be distributed."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep APK as a run artifact
@@ -245,8 +234,6 @@ jobs:
             echo "- SHA-256: \`$(shasum -a 256 "$APK" | cut -d' ' -f1)\`"
             echo "- COS: \`octopbot/release/${GITHUB_REF_NAME#v}/$(basename "$APK")\` (public-read; full URL is in the upload job log)"
             echo "- Install: \`adb install -r $(basename "$APK")\`"
-            echo
-            echo "iOS is not built for this release."
           } >> "$RUNNER_TEMP/notes.md"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -256,13 +243,194 @@ jobs:
           fi
           gh release upload "$TAG" "$APK" --clobber
 
+  build-ios:
+    name: iOS IPA
+    needs: verify
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          HUSKY: '0'
+
+      - name: Configure Apple signing (when secrets are present)
+        env:
+          CERT_B64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          CERT_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          PROFILE_B64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+        run: |
+          if [ -n "$CERT_B64" ] && [ -n "$CERT_PASS" ] && [ -n "$PROFILE_B64" ] && [ -n "$TEAM_ID" ]; then
+            KEYCHAIN_PATH="$RUNNER_TEMP/octop-signing.keychain-db"
+            KEYCHAIN_PASS="ci-temp-keychain"
+            CERT_PATH="$RUNNER_TEMP/ios-cert.p12"
+            PROFILE_PATH="$RUNNER_TEMP/ios-profile.mobileprovision"
+
+            echo "$CERT_B64" | base64 --decode > "$CERT_PATH"
+            echo "$PROFILE_B64" | base64 --decode > "$PROFILE_PATH"
+
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" -P "$CERT_PASS" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH"
+
+            mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+            PROFILE_UUID="$(/usr/libexec/PlistBuddy -c 'Print :UUID' /dev/stdin <<< "$(security cms -D -i "$PROFILE_PATH")")"
+            PROFILE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :Name' /dev/stdin <<< "$(security cms -D -i "$PROFILE_PATH")")"
+            cp "$PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+
+            echo "IOS_TEAM_ID=$TEAM_ID" >> "$GITHUB_ENV"
+            echo "IOS_PROVISIONING_PROFILE_SPECIFIER=$PROFILE_NAME" >> "$GITHUB_ENV"
+            echo "IOS_SIGNED=1" >> "$GITHUB_ENV"
+          else
+            echo "::notice::Apple signing secrets not fully configured; building unsigned IPA fallback."
+            echo "IOS_SIGNED=0" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build iOS IPA
+        env:
+          EXPO_IOS_BUILD_NUMBER: ${{ github.run_number }}
+          IOS_EXPORT_METHOD: ${{ secrets.IOS_EXPORT_METHOD || 'ad-hoc' }}
+        run: bash ./scripts/build-ios-ipa.sh
+
+      - name: Keep IPA as a run artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-release-${{ github.ref_name }}
+          path: dist/*.ipa
+          retention-days: 30
+
+      - name: Attach IPA to the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          IPA="$(find dist -maxdepth 1 -name '*.ipa' | head -n 1)"
+          test -f "$IPA"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --notes "Release $TAG"
+          fi
+          gh release upload "$TAG" "$IPA" --clobber
+
+  build-harmony:
+    name: HarmonyOS HAP
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          HUSKY: '0'
+
+      - name: Check HarmonyOS CLI tools
+        id: tools
+        env:
+          TOOLS_URL: ${{ secrets.HARMONY_CLI_TOOLS_URL }}
+        run: |
+          if [ -z "$TOOLS_URL" ]; then
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::HARMONY_CLI_TOOLS_URL secret is not set; skipping HAP compilation (running prebuild check only)."
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/harmony-tools"
+          curl -fsSL "$TOOLS_URL" -o "$RUNNER_TEMP/harmony-tools/tools.archive"
+          if file "$RUNNER_TEMP/harmony-tools/tools.archive" | grep -qi zip; then
+            unzip -q "$RUNNER_TEMP/harmony-tools/tools.archive" -d "$RUNNER_TEMP/harmony-tools"
+          else
+            tar -xf "$RUNNER_TEMP/harmony-tools/tools.archive" -C "$RUNNER_TEMP/harmony-tools"
+          fi
+          OHPM_BIN="$(find "$RUNNER_TEMP/harmony-tools" -type f -name ohpm | head -n 1 | xargs dirname)"
+          HVIGOR_BIN="$(find "$RUNNER_TEMP/harmony-tools" -type f -name hvigorw | head -n 1 | xargs dirname)"
+          echo "$OHPM_BIN" >> "$GITHUB_PATH"
+          echo "$HVIGOR_BIN" >> "$GITHUB_PATH"
+          echo "available=true" >> "$GITHUB_OUTPUT"
+
+      - name: Prebuild HarmonyOS project (when CLI tools absent)
+        if: steps.tools.outputs.available != 'true'
+        run: |
+          npx expo-harmony prebuild --no-install
+          npx expo-harmony doctor || true
+
+      - name: Configure HarmonyOS signing (when secrets are present)
+        if: steps.tools.outputs.available == 'true'
+        env:
+          SIGN_JSON: ${{ secrets.HARMONY_SIGNING_CONFIG_JSON }}
+          KEYSTORE_B64: ${{ secrets.HARMONY_KEYSTORE_BASE64 }}
+          CERT_B64: ${{ secrets.HARMONY_CERT_BASE64 }}
+          PROFILE_B64: ${{ secrets.HARMONY_PROFILE_BASE64 }}
+        run: |
+          if [ -n "$SIGN_JSON" ]; then
+            mkdir -p "$RUNNER_TEMP/harmony-signing"
+            [ -n "$KEYSTORE_B64" ] && echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/harmony-signing/release.p12"
+            [ -n "$CERT_B64" ] && echo "$CERT_B64" | base64 -d > "$RUNNER_TEMP/harmony-signing/release.cer"
+            [ -n "$PROFILE_B64" ] && echo "$PROFILE_B64" | base64 -d > "$RUNNER_TEMP/harmony-signing/release.p7b"
+            printf '%s\n' "$SIGN_JSON" > "$RUNNER_TEMP/harmony-signing/signing.json"
+            echo "EXPO_HARMONY_SIGNING_CONFIG_FILE=$RUNNER_TEMP/harmony-signing/signing.json" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build HarmonyOS HAP
+        if: steps.tools.outputs.available == 'true'
+        env:
+          EXPO_HARMONY_VERSION_CODE: ${{ github.run_number }}
+        run: bash ./scripts/build-harmony-hap.sh
+
+      - name: Keep HAP as a run artifact
+        if: steps.tools.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: harmony-release-${{ github.ref_name }}
+          path: dist/*.hap
+          retention-days: 30
+
+      - name: Attach HAP to the GitHub Release
+        if: steps.tools.outputs.available == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          HAP="$(find dist -maxdepth 1 -name '*.hap' | head -n 1)"
+          test -f "$HAP"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --notes "Release $TAG"
+          fi
+          gh release upload "$TAG" "$HAP" --clobber
+
   upload-cos:
-    name: Upload APK to COS
-    needs: build-android
+    name: Upload release assets to COS
+    needs: [build-android, build-ios, build-harmony]
+    if: always() && needs.build-android.result == 'success'
     uses: ./.github/workflows/upload-release-cos.yml
     with:
       tag: ${{ github.ref_name }}
-      patterns: 'octopbot-*-android.apk'
+      patterns: 'octopbot-*-android.apk,octopbot-*-ios*.ipa,octopbot-*-harmony*.hap'
     secrets:
       RELEASE_COS_SECRET_ID: ${{ secrets.RELEASE_COS_SECRET_ID }}
       RELEASE_COS_SECRET_KEY: ${{ secrets.RELEASE_COS_SECRET_KEY }}

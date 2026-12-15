@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   useAnimatedStyle,
   useReducedMotion,
@@ -57,33 +57,36 @@ export function SlideCaptcha({ hint, verifiedLabel, onVerified }: SlideCaptchaPr
     finish();
   }, [finish, maxOffset, offset, verified]);
 
-  const pan = usePanGesture({
-    activeOffsetX: [-4, 4],
-    failOffsetY: [-16, 16],
-    onUpdate: event => {
-      'worklet';
-      if (verified.get() === 1) {
-        return;
-      }
-      const limit = maxOffset.get();
-      offset.set(Math.min(limit, Math.max(0, event.translationX)));
-    },
-    onDeactivate: event => {
-      'worklet';
-      if (verified.get() === 1) {
-        return;
-      }
-      const limit = maxOffset.get();
-      const next = Math.min(limit, Math.max(0, event.translationX));
-      if (limit > 0 && next / limit >= SLIDE_COMPLETE_RATIO) {
-        offset.set(limit);
-        verified.set(1);
-        scheduleOnRN(finish);
-        return;
-      }
-      offset.set(withTiming(0, { duration: motionMs.get() }));
-    },
-  });
+  const pan = useMemo(
+    () =>
+      Gesture.Pan()
+        .activeOffsetX([-4, 4])
+        .failOffsetY([-16, 16])
+        .onUpdate(event => {
+          'worklet';
+          if (verified.get() === 1) {
+            return;
+          }
+          const limit = maxOffset.get();
+          offset.set(Math.min(limit, Math.max(0, event.translationX)));
+        })
+        .onEnd(event => {
+          'worklet';
+          if (verified.get() === 1) {
+            return;
+          }
+          const limit = maxOffset.get();
+          const next = Math.min(limit, Math.max(0, event.translationX));
+          if (limit > 0 && next / limit >= SLIDE_COMPLETE_RATIO) {
+            offset.set(limit);
+            verified.set(1);
+            scheduleOnRN(finish);
+            return;
+          }
+          offset.set(withTiming(0, { duration: motionMs.get() }));
+        }),
+    [finish, maxOffset, motionMs, offset, verified],
+  );
 
   const thumbStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: offset.get() }],

@@ -25,7 +25,12 @@ function fakeContext(savedUri: string) {
     saveAsync: jest.fn(() => Promise.resolve({ uri: savedUri, width: 2048, height: 1536 })),
     release: jest.fn(),
   };
-  const context = { renderAsync: jest.fn(() => Promise.resolve(rendered)), release: jest.fn() };
+  const context = {
+    resize: jest.fn(),
+    renderAsync: jest.fn(() => Promise.resolve(rendered)),
+    release: jest.fn(),
+  };
+  context.resize.mockReturnValue(context);
   return { context, rendered };
 }
 
@@ -125,10 +130,8 @@ describe('pickImages', () => {
       modificationTime: 0,
     });
     const [image] = await pickImages('camera');
-    expect(manipulate).toHaveBeenCalledWith('file:///big.heic', {
-      maxWidth: 2048,
-      maxHeight: 2048,
-    });
+    expect(manipulate).toHaveBeenCalledWith('file:///big.heic');
+    expect(context.resize).toHaveBeenCalledWith({ width: 2048, height: 1536 });
     expect(rendered.saveAsync).toHaveBeenCalledWith({ format: 'jpeg', compress: 0.85 });
     expect(image).toEqual({
       uri: 'file:///cache/small.jpg',

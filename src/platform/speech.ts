@@ -66,6 +66,10 @@ function loadSpeechModule(): ExpoSpeechRecognitionModuleType | null {
   if (cachedModule !== undefined) {
     return cachedModule;
   }
+  if ((Platform.OS as string) === 'harmony') {
+    cachedModule = null;
+    return null;
+  }
   try {
     // Lazy: ExpoSpeechRecognition is only linked after a native rebuild.
     // eslint-disable-next-line @typescript-eslint/no-require-imports

@@ -6,6 +6,17 @@ const mockPermission = jest.fn<Promise<PermissionResponse>, []>();
 const mockAudioMode = jest.fn((_mode: unknown) => Promise.resolve());
 const mockAudioStream = jest.fn();
 const mockAudioRecorder = jest.fn();
+const mockFileCreate = jest.fn();
+const mockFileWrite = jest.fn();
+
+jest.mock('expo-file-system', () => ({
+  Paths: { cache: 'file:/data/cache' },
+  File: jest.fn((dir: string, name: string) => ({
+    uri: `${dir}/${name}`,
+    create: mockFileCreate,
+    write: mockFileWrite,
+  })),
+}));
 
 jest.mock('expo-audio', () => ({
   requestRecordingPermissionsAsync: () => mockPermission(),
@@ -84,13 +95,27 @@ describe('Android: PCM stream into a WAV file', () => {
   const recorderModule = loadFor('android');
   const { createAudioRecorder, STT_MIME_TYPE, STT_SAMPLE_RATE } = recorderModule;
 
-  function fakeStream(file = { uri: 'file:/data/cache/AudioStream/stream-1.wav', size: 32_044 }) {
+  function fakeStream(chunks: ArrayBuffer[] = [new Uint8Array(32_000).buffer]) {
+    let bufferListener:
+      ((buf: { data: ArrayBuffer; sampleRate: number; channels: number }) => void) | null = null;
     const stream = {
-      start: jest.fn(() => Promise.resolve()),
+      addListener: jest.fn(
+        (
+          _event: string,
+          cb: (buf: { data: ArrayBuffer; sampleRate: number; channels: number }) => void,
+        ) => {
+          bufferListener = cb;
+          return { remove: jest.fn() };
+        },
+      ),
+      start: jest.fn(() => {
+        for (const data of chunks) {
+          bufferListener?.({ data, sampleRate: STT_SAMPLE_RATE, channels: 1 });
+        }
+        return Promise.resolve();
+      }),
       stop: jest.fn(),
       release: jest.fn(),
-      startFileRecordingAsync: jest.fn(() => Promise.resolve({ uri: file.uri })),
-      stopFileRecordingAsync: jest.fn(() => Promise.resolve(file)),
     };
     mockAudioStream.mockReturnValue(stream);
     return stream;
@@ -107,21 +132,24 @@ describe('Android: PCM stream into a WAV file', () => {
       channels: 1,
       encoding: 'int16',
     });
-    expect(stream.startFileRecordingAsync).toHaveBeenCalledWith({ format: 'wav' });
+    expect(stream.addListener).toHaveBeenCalledWith('audioStreamBuffer', expect.any(Function));
     expect(mockAudioRecorder).not.toHaveBeenCalled();
 
-    await expect(recorder.stop()).resolves.toEqual({
-      uri: 'file:///data/cache/AudioStream/stream-1.wav',
+    const result = await recorder.stop();
+    expect(result).toEqual({
+      uri: expect.stringMatching(/^file:\/\/\/data\/cache\/stt-\d+\.wav$/),
       mimeType: STT_MIME_TYPE,
       filename: 'recording.wav',
     });
+    expect(mockFileCreate).toHaveBeenCalledWith({ overwrite: true });
+    expect(mockFileWrite).toHaveBeenCalledWith(expect.any(Uint8Array));
     expect(stream.release).toHaveBeenCalled();
     expect(mockAudioMode).toHaveBeenCalledWith({ allowsRecording: false });
   });
 
   it('returns null for a header-only recording', async () => {
     granted(true);
-    fakeStream({ uri: 'file:///cache/empty.wav', size: 44 });
+    fakeStream([]);
     const recorder = createAudioRecorder();
     await recorder.start();
     await expect(recorder.stop()).resolves.toBeNull();

@@ -7,12 +7,8 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import {
-  GestureDetector,
-  GestureHandlerRootView,
-  usePanGesture,
-} from 'react-native-gesture-handler';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, {
   useAnimatedStyle,
   useReducedMotion,
@@ -116,7 +112,7 @@ export function BottomSheet({
   // 1 once a close has been committed, so a settling gesture cannot be
   // reopened by a late effect run.
   const closing = useSharedValue(0);
-  const gestureClosing = useRef(false);
+  const gestureClosing = useSharedValue(0);
   // Mirrors `onRequestClose` for the pan worklet.
   const guarded = useSharedValue(onRequestClose !== undefined);
   useEffect(() => {
@@ -134,7 +130,7 @@ export function BottomSheet({
   useEffect(() => {
     if (visible) {
       closing.set(0);
-      gestureClosing.current = false;
+      gestureClosing.set(0);
       if (mounted) {
         translate.set(withTiming(0, { duration, easing: EASE_SHEET }));
         return;
@@ -149,7 +145,7 @@ export function BottomSheet({
       });
       return;
     }
-    if (!mounted || gestureClosing.current) {
+    if (!mounted || gestureClosing.get() === 1) {
       return;
     }
     closing.set(1);
@@ -173,43 +169,44 @@ export function BottomSheet({
     reduceMotion,
     windowHeight,
     keyboardHeight,
+    gestureClosing,
     translate,
     closing,
     finishDismiss,
   ]);
 
   const closeFromGesture = useCallback(() => {
-    gestureClosing.current = true;
+    gestureClosing.set(1);
     haptics.impact('light');
     onClose();
-  }, [onClose]);
+  }, [gestureClosing, onClose]);
 
   const askToClose = useCallback(() => {
     onRequestClose?.();
   }, [onRequestClose]);
 
-  const pan = usePanGesture({
+  const pan = Gesture.Pan()
     // Vertical drags move the sheet; horizontal ones belong to the content.
     // The pair is [lower bound, upper bound] — it must straddle zero, or the
     // gesture handler throws on mount.
-    activeOffsetY: [-8, 8],
-    failOffsetX: [-12, 12],
-    onActivate: () => {
+    .activeOffsetY([-8, 8])
+    .failOffsetX([-12, 12])
+    .onStart(() => {
       'worklet';
       if (closing.get() === 1) {
         return;
       }
       dragStart.set(translate.get());
-    },
-    onUpdate: event => {
+    })
+    .onUpdate(event => {
       'worklet';
       if (closing.get() === 1) {
         return;
       }
       // Downward only: the sheet has no detents to expand into.
       translate.set(Math.max(0, dragStart.get() + event.translationY));
-    },
-    onDeactivate: event => {
+    })
+    .onEnd(event => {
       'worklet';
       if (closing.get() === 1) {
         return;
@@ -242,8 +239,7 @@ export function BottomSheet({
       }
       // A short drag settles back instead of closing.
       translate.set(withTiming(0, { duration: motion.state, easing: EASE_SHEET }));
-    },
-  });
+    });
 
   const scrimStyle = useAnimatedStyle(() => ({
     opacity: Math.min(1, Math.max(0, 1 - translate.get() / Math.max(1, windowHeight * 0.4))),

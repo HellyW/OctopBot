@@ -7,7 +7,7 @@ import {
   Text,
   View,
   useWindowDimensions,
-  type ScrollViewInstance,
+  type ScrollView as ScrollViewType,
 } from 'react-native';
 import Animated, {
   useAnimatedStyle,
@@ -963,7 +963,7 @@ function CaptionsPanel({
 }) {
   const t = useTokens();
   const { t: strings } = useI18n();
-  const scrollRef = useRef<ScrollViewInstance>(null);
+  const scrollRef = useRef<ScrollViewType>(null);
   const reduceMotion = useReducedMotion();
   const lines = expanded ? call.captions : call.captions.slice(-2);
 

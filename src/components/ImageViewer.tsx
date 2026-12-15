@@ -1,13 +1,6 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Alert, Modal, StyleSheet, View, useWindowDimensions } from 'react-native';
-import {
-  GestureDetector,
-  GestureHandlerRootView,
-  usePanGesture,
-  usePinchGesture,
-  useSimultaneousGestures,
-  useTapGesture,
-} from 'react-native-gesture-handler';
+import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, {
   useAnimatedStyle,
   useReducedMotion,
@@ -123,142 +116,184 @@ export function ImageViewer({ image, onClose }: { image: ViewerImage; onClose: (
     haptics.impact('light');
   }, []);
 
-  const pinch = usePinchGesture({
-    onActivate: event => {
-      'worklet';
-      pinching.set(1);
-      // A two-finger touch is a zoom, never a dismissal.
-      panMode.set(PAN_NONE);
-      dismissY.set(reduced.get() === 1 ? 0 : withSpring(0, SETTLE));
-      savedScale.set(scale.get());
-      savedX.set(offsetX.get());
-      savedY.set(offsetY.get());
-      originX.set(event.focalX - width / 2);
-      originY.set(event.focalY - height / 2);
-    },
-    onUpdate: event => {
-      'worklet';
-      // A little give below 1× so the pinch feels elastic; it settles back.
-      const next = Math.min(MAX_SCALE, Math.max(0.8, savedScale.get() * event.scale));
-      const ratio = next / savedScale.get();
-      // Keep the point under the fingers where it is.
-      offsetX.set(originX.get() - (originX.get() - savedX.get()) * ratio);
-      offsetY.set(originY.get() - (originY.get() - savedY.get()) * ratio);
-      scale.set(next);
-    },
-    onDeactivate: () => {
-      'worklet';
-      pinching.set(0);
-      const instant = reduced.get() === 1;
-      if (scale.get() <= 1) {
-        scale.set(instant ? 1 : withSpring(1, SETTLE));
-        offsetX.set(instant ? 0 : withSpring(0, SETTLE));
-        offsetY.set(instant ? 0 : withSpring(0, SETTLE));
-        savedScale.set(1);
-        return;
-      }
-      const s = scale.get();
-      offsetX.set(
-        instant
-          ? clampOffset(offsetX.get(), s, width)
-          : withSpring(clampOffset(offsetX.get(), s, width), REPOSITION),
-      );
-      offsetY.set(
-        instant
-          ? clampOffset(offsetY.get(), s, height)
-          : withSpring(clampOffset(offsetY.get(), s, height), REPOSITION),
-      );
-      savedScale.set(s);
-    },
-  });
+  const pinch = useMemo(
+    () =>
+      Gesture.Pinch()
+        .onStart(event => {
+          'worklet';
+          pinching.set(1);
+          // A two-finger touch is a zoom, never a dismissal.
+          panMode.set(PAN_NONE);
+          dismissY.set(reduced.get() === 1 ? 0 : withSpring(0, SETTLE));
+          savedScale.set(scale.get());
+          savedX.set(offsetX.get());
+          savedY.set(offsetY.get());
+          originX.set(event.focalX - width / 2);
+          originY.set(event.focalY - height / 2);
+        })
+        .onUpdate(event => {
+          'worklet';
+          // A little give below 1× so the pinch feels elastic; it settles back.
+          const next = Math.min(MAX_SCALE, Math.max(0.8, savedScale.get() * event.scale));
+          const ratio = next / savedScale.get();
+          // Keep the point under the fingers where it is.
+          offsetX.set(originX.get() - (originX.get() - savedX.get()) * ratio);
+          offsetY.set(originY.get() - (originY.get() - savedY.get()) * ratio);
+          scale.set(next);
+        })
+        .onEnd(() => {
+          'worklet';
+          pinching.set(0);
+          const instant = reduced.get() === 1;
+          if (scale.get() <= 1) {
+            scale.set(instant ? 1 : withSpring(1, SETTLE));
+            offsetX.set(instant ? 0 : withSpring(0, SETTLE));
+            offsetY.set(instant ? 0 : withSpring(0, SETTLE));
+            savedScale.set(1);
+            return;
+          }
+          const s = scale.get();
+          offsetX.set(
+            instant
+              ? clampOffset(offsetX.get(), s, width)
+              : withSpring(clampOffset(offsetX.get(), s, width), REPOSITION),
+          );
+          offsetY.set(
+            instant
+              ? clampOffset(offsetY.get(), s, height)
+              : withSpring(clampOffset(offsetY.get(), s, height), REPOSITION),
+          );
+          savedScale.set(s);
+        }),
+    [
+      dismissY,
+      height,
+      offsetX,
+      offsetY,
+      originX,
+      originY,
+      panMode,
+      pinching,
+      reduced,
+      savedScale,
+      savedX,
+      savedY,
+      scale,
+      width,
+    ],
+  );
 
-  const pan = usePanGesture({
-    maxPointers: 1,
-    onActivate: () => {
-      'worklet';
-      if (pinching.get() === 1 || closing.get() === 1) {
-        panMode.set(PAN_NONE);
-        return;
-      }
-      savedX.set(offsetX.get());
-      savedY.set(offsetY.get());
-      panMode.set(scale.get() > 1.01 ? PAN_MOVE : PAN_DISMISS);
-    },
-    onUpdate: event => {
-      'worklet';
-      if (pinching.get() === 1) {
-        return;
-      }
-      if (panMode.get() === PAN_MOVE) {
-        const s = scale.get();
-        offsetX.set(clampOffset(savedX.get() + event.translationX, s, width));
-        offsetY.set(clampOffset(savedY.get() + event.translationY, s, height));
-      } else if (panMode.get() === PAN_DISMISS) {
-        dismissY.set(event.translationY);
-      }
-    },
-    onDeactivate: event => {
-      'worklet';
-      const mode = panMode.get();
-      panMode.set(PAN_NONE);
-      if (mode !== PAN_DISMISS) {
-        return;
-      }
-      const travelled = Math.abs(event.translationY);
-      if (travelled > DISMISS_DISTANCE || Math.abs(event.velocityY) > DISMISS_VELOCITY) {
-        closing.set(1);
-        scheduleOnRN(signalDismiss);
-        const direction = event.translationY < 0 ? -1 : 1;
-        if (reduced.get() === 1) {
-          scheduleOnRN(finishDismiss);
-          return;
-        }
-        dismissY.set(
-          withSpring(direction * height, { ...DISMISS, velocity: event.velocityY }, done => {
-            if (done) {
+  const pan = useMemo(
+    () =>
+      Gesture.Pan()
+        .maxPointers(1)
+        .onStart(() => {
+          'worklet';
+          if (pinching.get() === 1 || closing.get() === 1) {
+            panMode.set(PAN_NONE);
+            return;
+          }
+          savedX.set(offsetX.get());
+          savedY.set(offsetY.get());
+          panMode.set(scale.get() > 1.01 ? PAN_MOVE : PAN_DISMISS);
+        })
+        .onUpdate(event => {
+          'worklet';
+          if (pinching.get() === 1) {
+            return;
+          }
+          if (panMode.get() === PAN_MOVE) {
+            const s = scale.get();
+            offsetX.set(clampOffset(savedX.get() + event.translationX, s, width));
+            offsetY.set(clampOffset(savedY.get() + event.translationY, s, height));
+          } else if (panMode.get() === PAN_DISMISS) {
+            dismissY.set(event.translationY);
+          }
+        })
+        .onEnd(event => {
+          'worklet';
+          const mode = panMode.get();
+          panMode.set(PAN_NONE);
+          if (mode !== PAN_DISMISS) {
+            return;
+          }
+          const travelled = Math.abs(event.translationY);
+          if (travelled > DISMISS_DISTANCE || Math.abs(event.velocityY) > DISMISS_VELOCITY) {
+            closing.set(1);
+            scheduleOnRN(signalDismiss);
+            const direction = event.translationY < 0 ? -1 : 1;
+            if (reduced.get() === 1) {
               scheduleOnRN(finishDismiss);
+              return;
             }
-          }),
-        );
-        return;
-      }
-      dismissY.set(
-        reduced.get() === 1 ? 0 : withSpring(0, { ...REPOSITION, velocity: event.velocityY }),
-      );
-    },
-  });
+            dismissY.set(
+              withSpring(direction * height, { ...DISMISS, velocity: event.velocityY }, done => {
+                if (done) {
+                  scheduleOnRN(finishDismiss);
+                }
+              }),
+            );
+            return;
+          }
+          dismissY.set(
+            reduced.get() === 1 ? 0 : withSpring(0, { ...REPOSITION, velocity: event.velocityY }),
+          );
+        }),
+    [
+      closing,
+      dismissY,
+      finishDismiss,
+      height,
+      offsetX,
+      offsetY,
+      panMode,
+      pinching,
+      reduced,
+      savedX,
+      savedY,
+      scale,
+      signalDismiss,
+      width,
+    ],
+  );
 
-  const doubleTap = useTapGesture({
-    numberOfTaps: 2,
-    onActivate: event => {
-      'worklet';
-      const instant = reduced.get() === 1;
-      if (scale.get() > 1.01) {
-        scale.set(instant ? 1 : withSpring(1, SETTLE));
-        offsetX.set(instant ? 0 : withSpring(0, SETTLE));
-        offsetY.set(instant ? 0 : withSpring(0, SETTLE));
-        savedScale.set(1);
-        return;
-      }
-      // Zoom in on the tapped point.
-      const x = clampOffset(
-        -(event.x - width / 2) * (DOUBLE_TAP_SCALE - 1),
-        DOUBLE_TAP_SCALE,
-        width,
-      );
-      const y = clampOffset(
-        -(event.y - height / 2) * (DOUBLE_TAP_SCALE - 1),
-        DOUBLE_TAP_SCALE,
-        height,
-      );
-      scale.set(instant ? DOUBLE_TAP_SCALE : withSpring(DOUBLE_TAP_SCALE, SETTLE));
-      offsetX.set(instant ? x : withSpring(x, SETTLE));
-      offsetY.set(instant ? y : withSpring(y, SETTLE));
-      savedScale.set(DOUBLE_TAP_SCALE);
-    },
-  });
+  const doubleTap = useMemo(
+    () =>
+      Gesture.Tap()
+        .numberOfTaps(2)
+        .onStart(event => {
+          'worklet';
+          const instant = reduced.get() === 1;
+          if (scale.get() > 1.01) {
+            scale.set(instant ? 1 : withSpring(1, SETTLE));
+            offsetX.set(instant ? 0 : withSpring(0, SETTLE));
+            offsetY.set(instant ? 0 : withSpring(0, SETTLE));
+            savedScale.set(1);
+            return;
+          }
+          // Zoom in on the tapped point.
+          const x = clampOffset(
+            -(event.x - width / 2) * (DOUBLE_TAP_SCALE - 1),
+            DOUBLE_TAP_SCALE,
+            width,
+          );
+          const y = clampOffset(
+            -(event.y - height / 2) * (DOUBLE_TAP_SCALE - 1),
+            DOUBLE_TAP_SCALE,
+            height,
+          );
+          scale.set(instant ? DOUBLE_TAP_SCALE : withSpring(DOUBLE_TAP_SCALE, SETTLE));
+          offsetX.set(instant ? x : withSpring(x, SETTLE));
+          offsetY.set(instant ? y : withSpring(y, SETTLE));
+          savedScale.set(DOUBLE_TAP_SCALE);
+        }),
+    [height, offsetX, offsetY, reduced, savedScale, scale, width],
+  );
 
-  const gestures = useSimultaneousGestures(pinch, pan, doubleTap);
+  const gestures = useMemo(
+    () => Gesture.Simultaneous(pinch, pan, doubleTap),
+    [doubleTap, pan, pinch],
+  );
 
   const backdropStyle = useAnimatedStyle(() => ({
     opacity: presence.get() * (1 - Math.min(Math.abs(dismissY.get()) / (height * 0.6), 0.8)),

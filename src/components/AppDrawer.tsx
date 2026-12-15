@@ -33,7 +33,7 @@ import {
   Settings,
   Users,
 } from 'lucide-react-native';
-import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 
@@ -286,32 +286,35 @@ export function AppDrawer({
   // Vertical drags fail it so the thread list keeps scrolling. Under Reduce
   // Motion the same drag fades the panel instead of moving it, and a release
   // past the threshold still closes.
-  const pan = usePanGesture({
-    // The pair is [lower bound, upper bound] — it must straddle zero.
-    activeOffsetX: [-12, 12],
-    failOffsetY: [-12, 12],
-    enabled: visible,
-    onActivate: () => {
-      'worklet';
-      dragStart.set(progress.get());
-    },
-    onUpdate: event => {
-      'worklet';
-      // Shut only: a rightward drag cannot pull the panel past open.
-      const next = dragStart.get() + event.translationX / panelWidth;
-      progress.set(Math.min(1, Math.max(0, next)));
-    },
-    onDeactivate: event => {
-      'worklet';
-      const dragged = (dragStart.get() - progress.get()) * panelWidth;
-      if (dragged > CLOSE_DISTANCE || event.velocityX < -CLOSE_VELOCITY) {
-        // `visible` flips and the effect above animates the rest of the way.
-        scheduleOnRN(onClose);
-        return;
-      }
-      progress.set(withTiming(1, { duration: motion.state, easing: EASE_SHEET }));
-    },
-  });
+  const pan = useMemo(
+    () =>
+      Gesture.Pan()
+        // The pair is [lower bound, upper bound] — it must straddle zero.
+        .activeOffsetX([-12, 12])
+        .failOffsetY([-12, 12])
+        .enabled(visible)
+        .onStart(() => {
+          'worklet';
+          dragStart.set(progress.get());
+        })
+        .onUpdate(event => {
+          'worklet';
+          // Shut only: a rightward drag cannot pull the panel past open.
+          const next = dragStart.get() + event.translationX / panelWidth;
+          progress.set(Math.min(1, Math.max(0, next)));
+        })
+        .onEnd(event => {
+          'worklet';
+          const dragged = (dragStart.get() - progress.get()) * panelWidth;
+          if (dragged > CLOSE_DISTANCE || event.velocityX < -CLOSE_VELOCITY) {
+            // `visible` flips and the effect above animates the rest of the way.
+            scheduleOnRN(onClose);
+            return;
+          }
+          progress.set(withTiming(1, { duration: motion.state, easing: EASE_SHEET }));
+        }),
+    [dragStart, onClose, panelWidth, progress, visible],
+  );
 
   // Scrim and panel are both driven by compositor-only props (opacity,
   // transform) off the one shared value, so they land in the same frame.
@@ -593,25 +596,25 @@ export function AppDrawer({
             </IconButton>
           </View>
         </Animated.View>
-
-        <TextPrompt
-          visible={renameOpen}
-          title={strings.drawer.renameTitle}
-          // An untitled thread starts empty rather than with the placeholder.
-          defaultValue={renameTarget?.thread.title ?? ''}
-          placeholder={renameTarget?.thread.title || strings.chat.newThread}
-          submitLabel={strings.drawer.renameSave}
-          cancelLabel={strings.common.cancel}
-          dismissLabel={strings.a11y.closeSheet}
-          onSubmit={next => {
-            if (renameTarget && next !== renameTarget.thread.title) {
-              onThreadRename(renameTarget.group, renameTarget.thread, next);
-            }
-          }}
-          onClose={() => setRenameOpen(false)}
-          testID="thread-rename"
-        />
       </GestureDetector>
+
+      <TextPrompt
+        visible={renameOpen}
+        title={strings.drawer.renameTitle}
+        // An untitled thread starts empty rather than with the placeholder.
+        defaultValue={renameTarget?.thread.title ?? ''}
+        placeholder={renameTarget?.thread.title || strings.chat.newThread}
+        submitLabel={strings.drawer.renameSave}
+        cancelLabel={strings.common.cancel}
+        dismissLabel={strings.a11y.closeSheet}
+        onSubmit={next => {
+          if (renameTarget && next !== renameTarget.thread.title) {
+            onThreadRename(renameTarget.group, renameTarget.thread, next);
+          }
+        }}
+        onClose={() => setRenameOpen(false)}
+        testID="thread-rename"
+      />
     </View>
   );
 }

@@ -22,6 +22,8 @@ pnpm test
 
 Native modules (speech, audio, image picker, glass, …) require a **dev client rebuild** after plugin / `app.json` changes (`npx expo run:ios` / `run:android`). Expo Go is not the E2E target.
 
+For iOS local build/dev workflow, see [`docs/ios-local-dev.md`](docs/ios-local-dev.md). For Android local build/dev workflow, see [`docs/android-local-dev.md`](docs/android-local-dev.md). For HarmonyOS local + remote build/hot-reload workflow, see [`docs/harmony-local-dev.md`](docs/harmony-local-dev.md).
+
 ## Workflow
 
 1. One logical change per branch / PR.

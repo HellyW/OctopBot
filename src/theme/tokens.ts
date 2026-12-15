@@ -130,7 +130,7 @@ export const radius = {
  * iOS draws rounded rectangles with continuous (superellipse) corners;
  * spread this next to any `borderRadius`. Ignored on Android.
  */
-export const continuousCorners: ViewStyle = { borderCurve: 'continuous' };
+export const continuousCorners = { borderCurve: 'continuous' } as const;
 
 /**
  * The product's UI face. Google Sans covers Latin/punctuation; Chinese and

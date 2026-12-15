@@ -1,0 +1,22 @@
+diff --git a/package.json b/package.json
+index e5146941139d4a3292902c5385b9a742a11d3e06..b96c7da69ef3f39b2657808a713d9b0441f68f94 100644
+--- a/package.json
++++ b/package.json
+@@ -32,7 +32,7 @@
+   },
+   "peerDependencies": {
+     "@react-native-ohos/react-native-gesture-handler": "2.30.2",
+-    "@react-native-ohos/react-native-reanimated": "4.0.2",
++    "@react-native-ohos/react-native-reanimated": "4.1.0-beta.1",
+     "@react-native-ohos/react-native-worklets": "1.1.0-beta.1",
+     "expo-router": "~57.0.29",
+     "react": ">=19.2.0",
+@@ -89,7 +89,7 @@
+         "cmakeLibraryTargetName": "rnoh_gesture_handler"
+       },
+       "@react-native-ohos/react-native-reanimated": {
+-        "version": "4.0.2",
++        "version": "4.1.0-beta.1",
+         "mainHarPath": "harmony",
+         "ohPackageName": "@react-native-ohos/react-native-reanimated",
+         "etsPackageClassName": "ReanimatedPackage",

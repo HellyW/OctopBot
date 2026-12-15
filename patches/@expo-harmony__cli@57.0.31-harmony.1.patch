@@ -1,0 +1,22 @@
+diff --git a/build/exportEmbed/manifest.js b/build/exportEmbed/manifest.js
+index 22103da5cd327d3ad6ddd8c1daf58df6ed0c8704..0d3870ffa36fa75069a101c17d3c0036bfdf3d7e 100644
+--- a/build/exportEmbed/manifest.js
++++ b/build/exportEmbed/manifest.js
+@@ -75,8 +75,16 @@ function normalizeMetroSourceMap(json, root) {
+         // Expo prefixes server-root-relative paths with a slash; resolve them before Hermes drops leading '..' segments.
+         const resolved = node_path_1.default.resolve(root, source.slice(1));
+         const file = [resolved, source].find(candidate => node_fs_1.default.statSync(candidate, { throwIfNoEntry: false })?.isFile());
+-        if (!file)
++        if (!file) {
++            const queryIndex = source.indexOf('?');
++            if (queryIndex !== -1) {
++                const baseResolved = node_path_1.default.resolve(root, source.slice(1, queryIndex));
++                if ((0, path_1.isInside)(root, baseResolved) && node_fs_1.default.existsSync(baseResolved)) {
++                    return `${(0, path_1.toPosixPath)(node_path_1.default.relative(root, baseResolved))}${source.slice(queryIndex)}`;
++                }
++            }
+             return source;
++        }
+         if ((0, path_1.isInside)(root, file))
+             return (0, path_1.toPosixPath)(node_path_1.default.relative(root, file));
+         return packageSource(file) ?? source;

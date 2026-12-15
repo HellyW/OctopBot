@@ -1,0 +1,20 @@
+diff --git a/package.json b/package.json
+index 5f09f8d3f01ce7ced4513589c1311658f39e1678..bba6f03d94dc3dfa941efe151ef9e516b47adcc0 100644
+--- a/package.json
++++ b/package.json
+@@ -32,7 +32,14 @@
+   },
+   "harmony": {
+     "alias": "react-native-svg",
+-    "redirectInternalImports": true
++    "redirectInternalImports": true,
++    "autolinking": {
++      "etsPackageClassName": "SvgPackage",
++      "etsPackageImport": "named",
++      "cppPackageClassName": "SVGPackage",
++      "cmakeLibraryTargetName": "rnoh_svg",
++      "ohPackageName": "@react-native-ohos/react-native-svg"
++    }
+   },
+   "files": [
+     "harmony",

@@ -5,7 +5,7 @@ import {
   Modal,
   ScrollView,
   StyleSheet,
-  type ScrollViewInstance,
+  type ScrollView as ScrollViewType,
   Text,
   View,
   useWindowDimensions,
@@ -62,7 +62,7 @@ export function VoiceModeScreen({
   const { t: strings } = useI18n();
   const reduceMotion = useReducedMotion();
   const insets = useSafeAreaInsets();
-  const scrollRef = useRef<ScrollViewInstance>(null);
+  const scrollRef = useRef<ScrollViewType>(null);
   const [startIndex] = useState(() => turns.length);
   /** The last transcript sent; `seq` tells two identical sentences apart. */
   const [sent, setSent] = useState<{ text: string; seq: number } | null>(null);

@@ -107,21 +107,19 @@ export async function openFile(source: FileSource): Promise<void> {
   await fetchToCache(source);
   const fs = loadFileSystem();
   const file = cacheTarget(fs, source);
-  const options = source.mimeType ? { mimeType: source.mimeType } : undefined;
-  let previewable = false;
-  try {
-    previewable = await file.canPreview(options);
-  } catch {
-    previewable = false;
-  }
-  if (previewable) {
-    await file.preview({ ...options, title: source.fileName });
-    return;
-  }
-  // Quick Look declined the type: the share sheet still offers "Save to
-  // Files" and every app that accepts it.
+  // Quick Look / system share sheet handles previewing and "Save to Files" on iOS.
   if (Platform.OS === 'ios') {
     await Share.share({ url: file.uri });
+    return;
+  }
+  const { Linking } =
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy: only needed for non-iOS file opening
+    require('react-native') as typeof import('react-native');
+  const opened = await Linking.openURL(file.uri).then(
+    () => true,
+    () => false,
+  );
+  if (opened) {
     return;
   }
   throw new FileOpenError('no-app');

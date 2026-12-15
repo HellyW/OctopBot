@@ -7,6 +7,7 @@
     "icon": "./assets/images/icon.png",
     "scheme": "octopbot",
     "userInterfaceStyle": "automatic",
+    "platforms": ["ios", "android", "harmony"],
     "ios": {
       "icon": "./assets/expo.icon",
       "bundleIdentifier": "com.tencent.octopbot",
@@ -42,6 +43,12 @@
       ],
       "predictiveBackGestureEnabled": false,
       "softwareKeyboardLayoutMode": "resize"
+    },
+    "harmony": {
+      "bundleName": "com.tencent.octopbot",
+      "label": "Octop",
+      "icon": "./assets/images/icon.png",
+      "versionCode": 1
     },
     "web": {
       "output": "server",
@@ -83,6 +90,7 @@
       [
         "expo-font",
         {
+          "platforms": ["ios", "android", "harmony"],
           "ios": {
             "fonts": [
               "./assets/fonts/GoogleSans-Regular.ttf",
@@ -123,11 +131,31 @@
       "expo-secure-store",
       "expo-status-bar",
       "expo-web-browser",
-      "./plugins/with-cleartext-http.js"
+      "./plugins/with-cleartext-http.js",
+      "@expo-harmony/expo-constants",
+      "@expo-harmony/expo-notifications",
+      "@expo-harmony/expo-font",
+      "@expo-harmony/expo-audio",
+      "@expo-harmony/expo-calendar",
+      "@expo-harmony/expo-contacts",
+      "@expo-harmony/expo-system-ui",
+      [
+        "@expo-harmony/expo-splash-screen",
+        {
+          "backgroundColor": "#FAFAFA",
+          "dark": {
+            "backgroundColor": "#0E0F13"
+          }
+        }
+      ],
+      "@expo-harmony/expo-status-bar",
+      "./plugins/with-harmony-normalized-ohmurl.js",
+      "@expo-harmony/prebuild-config"
     ],
     "experiments": {
       "typedRoutes": true,
-      "reactCompiler": true
+      "reactCompiler": true,
+      "outOfTreePlatforms": true
     }
   }
 }
