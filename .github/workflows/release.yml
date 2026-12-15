@@ -266,6 +266,17 @@ jobs:
         env:
           HUSKY: '0'
 
+      - name: Select Xcode 26 (Swift 6.2+)
+        run: |
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$XCODE_APP" ]; then
+            echo "::error::Xcode 26.x not found on runner (required for Swift tools 6.2+)"
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          swift --version
+
       - name: Configure Apple signing (when secrets are present)
         env:
           CERT_B64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}

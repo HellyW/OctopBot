@@ -20,3 +20,36 @@ index 22103da5cd327d3ad6ddd8c1daf58df6ed0c8704..0d3870ffa36fa75069a101c17d3c0036
          if ((0, path_1.isInside)(root, file))
              return (0, path_1.toPosixPath)(node_path_1.default.relative(root, file));
          return packageSource(file) ?? source;
+diff --git a/build/prebuild/template.js b/build/prebuild/template.js
+index 1111111111111111111111111111111111111111..2222222222222222222222222222222222222222 100644
+--- a/build/prebuild/template.js
++++ b/build/prebuild/template.js
+@@ -61,8 +61,6 @@ async function stageWorkspaceTemplateAsync(project, root, temp) {
+     const pkg = JSON.parse(await node_fs_1.default.promises.readFile(manifest, 'utf8'));
+     const defaults = Object.entries(pkg.dependencies ?? {})
+         .filter(([, specifier]) => typeof specifier === 'string' && specifier.startsWith('workspace:'));
+-    if (!defaults.length)
+-        return root;
+     const load = (0, node_module_1.createRequire)(manifest);
+     for (const [name, specifier] of defaults) {
+         try {
+@@ -91,14 +89,16 @@ async function stageWorkspaceTemplateAsync(project, root, temp) {
+     await node_fs_1.default.promises.mkdir(stage);
+     for (const file of pack.files) {
+         const relative = (0, path_1.assertSafeRelative)(file.path, 'npm pack');
+-        if (relative === 'package.json')
++        if (defaults.length && relative === 'package.json')
+             continue;
+         const target = node_path_1.default.join(stage, relative);
+         await node_fs_1.default.promises.mkdir(node_path_1.default.dirname(target), { recursive: true });
+         await node_fs_1.default.promises.copyFile(node_path_1.default.join(root, relative), target);
+     }
+-    // Match the published workspace manifest so both pack paths produce the same checksum.
+-    await node_fs_1.default.promises.writeFile(node_path_1.default.join(stage, 'package.json'), JSON.stringify(pkg, null, 2));
++    if (defaults.length) {
++        // Match the published workspace manifest so both pack paths produce the same checksum.
++        await node_fs_1.default.promises.writeFile(node_path_1.default.join(stage, 'package.json'), JSON.stringify(pkg, null, 2));
++    }
+     return stage;
+ }
+ async function packAsync(project) {
