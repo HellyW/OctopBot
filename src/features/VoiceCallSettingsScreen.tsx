@@ -22,6 +22,7 @@ import {
   cleanRealtimeUrl,
   DEFAULT_REALTIME_MODEL,
   DEFAULT_REALTIME_URL,
+  QWEN_KEY_CONSOLE_URL,
   type CallErrorCode,
 } from '@/core/voice-call/realtime';
 import { DEFAULT_CALL_ENDPOINT, isDefaultEndpoint } from '@/core/voice-call/settings';
@@ -32,6 +33,7 @@ import { useI18n } from '@/i18n/I18nProvider';
 import type { Dict } from '@/i18n/strings';
 import { haptics } from '@/platform/haptics';
 import { KeyboardAwareScrollView } from '@/platform/keyboard';
+import { openAppPage } from '@/platform/linking';
 import { MenuPickerRow } from '@/platform/menu-picker-row';
 import { connectRealtimeSocket } from '@/platform/realtime-socket';
 import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
@@ -297,13 +299,7 @@ export function VoiceCallSettingsScreen() {
             <View style={styles.iconRow}>
               <KeyRound size={20} color={t.textTertiary} />
               <View
-                style={[
-                  styles.iconRowBody,
-                  styles.fieldBody,
-                  { borderBottomColor: t.separator },
-                  // The field closes the section when nothing follows it.
-                  keyHint ? null : styles.rowBodyLast,
-                ]}
+                style={[styles.iconRowBody, styles.fieldBody, { borderBottomColor: t.separator }]}
               >
                 {/* No password content type: the keychain must neither offer to
                     save the key nor fill a password in. */}
@@ -348,6 +344,15 @@ export function VoiceCallSettingsScreen() {
                 ) : null}
               </View>
             </View>
+            <SettingsRow
+              title={strings.call.key.getKey}
+              action
+              last={!keyHint}
+              testID="call-key-get"
+              onPress={() =>
+                openAppPage(QWEN_KEY_CONSOLE_URL, { toolbar: t.bg, controls: t.accent })
+              }
+            />
             {keyHint ? (
               <SettingsRow
                 title={strings.call.key.remove}

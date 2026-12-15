@@ -11,6 +11,9 @@
 
 export const DEFAULT_REALTIME_URL = 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime';
 export const DEFAULT_REALTIME_MODEL = 'qwen-audio-3.1-realtime-flash';
+/** Where a Qwen key is created: the Model Studio console's API-key page (Beijing, as the default endpoint). */
+export const QWEN_KEY_CONSOLE_URL =
+  'https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key';
 
 export const INPUT_RATE = 16_000;
 export const OUTPUT_RATE = 24_000;

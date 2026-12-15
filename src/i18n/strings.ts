@@ -640,6 +640,7 @@ const zh = {
       noBalance: '这个 Key 所在的阿里云账号已欠费',
       malformed: '这不像一个 API Key，请检查是否完整复制',
       saveFailed: '没能保存，请重试',
+      getKey: '获取千问 API Key',
       remove: '移除 Key',
       removeConfirm: '移除千问 API Key？移除后这台设备无法通话，直到重新填写。',
       footer:
@@ -1757,6 +1758,7 @@ const en: Dict = {
       noBalance: 'The Alibaba Cloud account behind this key is out of balance',
       malformed: "This doesn't look like an API key. Check that you copied all of it.",
       saveFailed: "Couldn't save. Try again.",
+      getKey: 'Get a Qwen API key',
       remove: 'Remove key',
       removeConfirm: 'Remove the Qwen API key? This device cannot call until you add one again.',
       footer:
