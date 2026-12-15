@@ -63,3 +63,33 @@ export function isAgentUnavailableCode(code: unknown): boolean {
 /** Interval and cap for polling a transient state (about a minute in all). */
 export const AGENT_STATE_POLL_MS = 2_000;
 export const AGENT_STATE_POLL_LIMIT = 30;
+
+/** Start failures the server reports as a message key (`octop:agent_errors.<code>`). */
+export type AgentStartError = 'no_models_configured' | 'model_ref_unavailable' | 'start_timeout';
+
+const START_ERRORS: readonly AgentStartError[] = [
+  'no_models_configured',
+  'model_ref_unavailable',
+  'start_timeout',
+];
+
+/**
+ * What a failed start's `last_error` should read: the app's own sentence for
+ * a known server key, a generic one for an unknown key (never the raw key),
+ * and the server's text as is when it is already prose.
+ */
+export function describeStartError(
+  raw: string | null | undefined,
+  messages: Readonly<Record<AgentStartError, string>> & { unknown: string },
+): string | null {
+  const text = (raw ?? '').trim();
+  if (!text) {
+    return null;
+  }
+  const match = /^octop:agent_errors\.([a-z_]+)$/.exec(text);
+  if (match) {
+    const code = START_ERRORS.find(item => item === match[1]);
+    return code ? messages[code] : messages.unknown;
+  }
+  return /^octop:[\w.]+$/.test(text) ? messages.unknown : text;
+}

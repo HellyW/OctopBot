@@ -11,7 +11,7 @@ import { IconButton } from '@/components/IconButton';
 import { ListGroup, ListRow } from '@/components/List';
 import { EmptyState, LoadErrorState, RefreshNotice, SkeletonList } from '@/components/ListStates';
 import { SearchField } from '@/components/SearchField';
-import { agentRuntimePhase } from '@/core/agent-runtime';
+import { agentRuntimePhase, describeStartError } from '@/core/agent-runtime';
 import type { AgentSummary } from '@/core/api/types';
 import { classifyLoadError, type LoadErrorKind } from '@/core/api/load-error';
 import { createRequestSequence } from '@/core/request-sequence';
@@ -170,9 +170,11 @@ export default function ExpertsScreen() {
                     ? undefined
                     : strings.expertRuntime.status[phase];
                 const subtitle =
-                  phase === 'failed' && agent.last_error
-                    ? agent.last_error
-                    : (agent.description ?? undefined);
+                  (phase === 'failed'
+                    ? describeStartError(agent.last_error, strings.expertRuntime.startErrors)
+                    : null) ??
+                  agent.description ??
+                  undefined;
                 return (
                   <ListRow
                     tag={remoteExpertTag(agent, strings.experts.remoteTag)}

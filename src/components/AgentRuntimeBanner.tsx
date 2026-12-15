@@ -3,7 +3,7 @@ import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
 import { CircleAlert, CirclePause } from 'lucide-react-native';
 
 import { PressableScale } from '@/components/PressableScale';
-import { isAgentBlocked, type AgentRuntimePhase } from '@/core/agent-runtime';
+import { describeStartError, isAgentBlocked, type AgentRuntimePhase } from '@/core/agent-runtime';
 import { useI18n } from '@/i18n/I18nProvider';
 import { haptics } from '@/platform/haptics';
 import { continuousCorners, layout, motion, radius, typeScale, useTokens } from '@/theme';
@@ -50,7 +50,7 @@ export function AgentRuntimeBanner({
   const detail = pending
     ? null
     : failed && lastError
-      ? lastError
+      ? (describeStartError(lastError, copy.startErrors) ?? copy.startHint)
       : canManage
         ? copy.startHint
         : copy.ownerOnlyHint;

@@ -237,16 +237,12 @@ export default function ChatHomeScreen() {
           agents.find(a => a.agent_id === 'main') ??
           agents[0] ??
           null;
+        // An empty roster is loaded too: the sheet shows "no experts" instead
+        // of skeletons that never resolve.
+        setRosterLoaded(true);
+        setRosterError(null);
+        setAgents(agents);
         if (pick) {
-          // Both setStates run after awaits inside the loader — the rule
-          // cannot see past the IIFE, so disable per-call.
-
-          setRosterLoaded(true);
-
-          setRosterError(null);
-
-          setAgents(agents);
-
           setSelected(prev => prev ?? pick);
         }
       } catch (error) {

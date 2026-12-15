@@ -334,10 +334,17 @@ export default function ThreadScreen() {
       : undefined;
   const instantScrollRef = useRef(false);
   // Screen-reader announcements only speak for the thread on screen.
-  const focusedRef = useRef(navigation.isFocused());
-  useEffect(() => {
-    focusedRef.current = navigation.isFocused();
-  }, [navigation]);
+  // Tracked by focus effects: reading `navigation.isFocused()` during render
+  // can return a stale value (and React Navigation warns about it).
+  const focusedRef = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      focusedRef.current = true;
+      return () => {
+        focusedRef.current = false;
+      };
+    }, []),
+  );
   // Reply haptics: a tick as output starts, success at the end, a cue when
   // the reply stops to ask. Only for the reader looking at this thread — not
   // in the background, not while another screen covers this one.

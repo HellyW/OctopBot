@@ -945,6 +945,13 @@ const zh = {
     startA11y: (name: string) => `启动 ${name}`,
     startFailed: '没能启动，请重试',
     notAllowed: '你没有启动这位专家的权限',
+    startErrors: {
+      no_models_configured:
+        '服务器还没有配置可用模型。请在 Octop 网页端的「管理 → 模型」里添加模型，再重试。',
+      model_ref_unavailable: '这位专家的默认模型不可用或已停用。请在网页端检查模型设置，再重试。',
+      start_timeout: '启动超时，请重试。',
+      unknown: '启动时出错，请重试。',
+    },
   },
   usage: {
     title: 'Token 统计',
@@ -2067,6 +2074,14 @@ const en: Dict = {
     startA11y: (name: string) => `Start ${name}`,
     startFailed: 'Could not start it. Try again.',
     notAllowed: 'You do not have permission to start this expert',
+    startErrors: {
+      no_models_configured:
+        'The server has no models yet. Add one under Admin → Models in the Octop web console, then retry.',
+      model_ref_unavailable:
+        "This expert's default model is unavailable or disabled. Check the model settings in the web console, then retry.",
+      start_timeout: 'Starting took too long. Try again.',
+      unknown: 'Something went wrong while starting. Try again.',
+    },
   },
   usage: {
     title: 'Token usage',

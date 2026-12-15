@@ -1,6 +1,7 @@
 import {
   agentRuntimePhase,
   canManageAgent,
+  describeStartError,
   isAgentBlocked,
   isAgentTransient,
   isAgentUnavailableCode,
@@ -67,5 +68,32 @@ describe('isAgentUnavailableCode', () => {
     expect(isAgentUnavailableCode('AGENT_FAILED')).toBe(true);
     expect(isAgentUnavailableCode('AGENT_NOT_FOUND')).toBe(false);
     expect(isAgentUnavailableCode(undefined)).toBe(false);
+  });
+});
+
+describe('describeStartError', () => {
+  const messages = {
+    no_models_configured: 'no models',
+    model_ref_unavailable: 'model gone',
+    start_timeout: 'too slow',
+    unknown: 'something failed',
+  };
+
+  it("reads known server keys as the app's own sentence", () => {
+    expect(describeStartError('octop:agent_errors.no_models_configured', messages)).toBe(
+      'no models',
+    );
+    expect(describeStartError('octop:agent_errors.start_timeout', messages)).toBe('too slow');
+  });
+
+  it('never shows a raw key', () => {
+    expect(describeStartError('octop:agent_errors.brand_new', messages)).toBe('something failed');
+    expect(describeStartError('octop:other.key', messages)).toBe('something failed');
+  });
+
+  it('keeps prose and drops empty values', () => {
+    expect(describeStartError('Disk full', messages)).toBe('Disk full');
+    expect(describeStartError('  ', messages)).toBeNull();
+    expect(describeStartError(null, messages)).toBeNull();
   });
 });
