@@ -1,7 +1,8 @@
 # Release: a `v*` tag is the publish button.
-# Tag push → gates → Android APK, iOS IPA (signed if Apple secrets are set, else
-# unsigned fallback), and HarmonyOS HAP (unsigned unless signing secrets are set) →
-# attached to the GitHub Release → uploaded to COS at octopbot/release/<version>/.
+# Tag push → gates → create Draft Release → Android APK, iOS IPA (signed if Apple
+# secrets are set, else unsigned fallback), and HarmonyOS HAP (unsigned unless
+# signing secrets are set) in parallel → finalize notes →
+# upload to COS at octopbot/release/<version>/ → promote Draft to Published.
 #
 # Android signing secrets (required):
 #   ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
@@ -91,9 +92,30 @@ jobs:
       - name: Unit tests
         run: pnpm test --ci --coverage=false
 
+  create-draft:
+    name: Create draft Release
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Create or update draft GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="$TAG" --jq .body > "$RUNNER_TEMP/notes.md"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$TAG" --draft --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+
   build-android:
     name: Android release APK
-    needs: verify
+    needs: create-draft
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -221,29 +243,11 @@ jobs:
           path: ${{ runner.temp }}/*.apk
           retention-days: 30
 
-      - name: Attach APK to the GitHub Release
+      - name: Upload APK to draft Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
-        run: |
-          gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
-            -f tag_name="$TAG" --jq .body > "$RUNNER_TEMP/notes.md"
-          {
-            echo
-            echo "## Android"
-            echo
-            echo "- \`$(basename "$APK")\` — signed release APK, versionCode \`$VERSION_CODE\`"
-            echo "- SHA-256: \`$(shasum -a 256 "$APK" | cut -d' ' -f1)\`"
-            echo "- COS: \`octopbot/release/${GITHUB_REF_NAME#v}/$(basename "$APK")\` (public-read; full URL is in the upload job log)"
-            echo "- Install: \`adb install -r $(basename "$APK")\`"
-          } >> "$RUNNER_TEMP/notes.md"
-
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
-          else
-            gh release create "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
-          fi
-          gh release upload "$TAG" "$APK" --clobber
+        run: gh release upload "$TAG" "$APK" --clobber
 
   build-ios:
     name: iOS IPA
@@ -261,7 +265,7 @@ jobs:
 
   attach-ios:
     name: Attach iOS IPA to the GitHub Release
-    needs: build-ios
+    needs: [create-draft, build-ios]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -271,21 +275,18 @@ jobs:
           name: ios-release-${{ github.ref_name }}
           path: dist
 
-      - name: Attach IPA to the GitHub Release
+      - name: Upload IPA to draft Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
           IPA="$(find dist -name '*.ipa' | head -n 1)"
           test -f "$IPA"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "$TAG" --notes "Release $TAG"
-          fi
           gh release upload "$TAG" "$IPA" --clobber
 
   build-harmony:
     name: HarmonyOS HAP
-    needs: verify
+    needs: create-draft
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -360,22 +361,58 @@ jobs:
           path: dist/*.hap
           retention-days: 30
 
-      - name: Attach HAP to the GitHub Release
+      - name: Upload HAP to draft Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
           HAP="$(find dist -maxdepth 1 -name '*.hap' | head -n 1)"
           test -f "$HAP"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "$TAG" --notes "Release $TAG"
-          fi
           gh release upload "$TAG" "$HAP" --clobber
+
+  finalize-release:
+    name: Finalize release notes
+    needs: [build-android, attach-ios, build-harmony]
+    if: always() && needs.build-android.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download draft assets and update notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          VER="${VERSION#v}"
+          mkdir -p "$RUNNER_TEMP/assets"
+          gh release download "$TAG" \
+            --dir "$RUNNER_TEMP/assets" \
+            --pattern 'octopbot-*-android.apk' \
+            --pattern 'octopbot-*-ios*.ipa' \
+            --pattern 'octopbot-*-harmony*.hap' \
+            --clobber
+
+          gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="$TAG" --jq .body > "$RUNNER_TEMP/notes.md"
+          {
+            echo
+            echo "## Assets"
+            echo
+            find "$RUNNER_TEMP/assets" -maxdepth 1 -type f -print | LC_ALL=C sort | while read -r path; do
+              name="$(basename "$path")"
+              echo "- \`${name}\`"
+              echo "  - COS: \`octopbot/release/${VER}/${name}\` (public-read; full URL is in the upload job log)"
+            done
+            echo
+            echo "Android install: \`adb install -r octopbot-${VER}-android.apk\`"
+          } >> "$RUNNER_TEMP/notes.md"
+
+          gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
 
   upload-cos:
     name: Upload release assets to COS
-    needs: [build-android, attach-ios, build-harmony]
-    if: always() && needs.build-android.result == 'success'
+    needs: finalize-release
     uses: ./.github/workflows/upload-release-cos.yml
     with:
       tag: ${{ github.ref_name }}
@@ -386,3 +423,15 @@ jobs:
       RELEASE_COS_BUCKET: ${{ secrets.RELEASE_COS_BUCKET }}
       RELEASE_COS_REGION: ${{ secrets.RELEASE_COS_REGION }}
       RELEASE_COS_ENDPOINT: ${{ secrets.RELEASE_COS_ENDPOINT }}
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [finalize-release, upload-cos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Promote draft Release to published
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: gh release edit "$TAG" --draft=false
