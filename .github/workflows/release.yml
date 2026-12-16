@@ -33,6 +33,10 @@ permissions:
   contents: write # create / update the GitHub Release
 
 env:
+  # gh release * runs in jobs that never check out the repo (create-draft,
+  # attach-ios, finalize-release, publish-release). Without GH_REPO, gh tries
+  # to discover the repo from .git and exits with "not a git repository".
+  GH_REPO: ${{ github.repository }}
   # versionCode = VERSION_CODE_BASE + github.run_number. run_number restarts at 1 if
   # this workflow file is deleted and recreated, so raise the base to stay above
   # whatever versionCode is already installed or published.
