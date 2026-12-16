@@ -9,6 +9,8 @@
 # iOS signing secrets (optional — falls back to unsigned .ipa when absent):
 #   IOS_CERTIFICATE_BASE64, IOS_CERTIFICATE_PASSWORD, IOS_PROVISIONING_PROFILE_BASE64, IOS_TEAM_ID
 #   IOS_EXPORT_METHOD (optional, default: ad-hoc)
+# The IPA compile is ios-build.yml. Release calls it, then attaches the artifact
+# here. The iOS workflow calls the same build without creating a release.
 #
 # HarmonyOS CLI tools come from ErBWs/setup-ohos (no HARMONY_CLI_TOOLS_URL).
 # Signing secrets are optional; absent → unsigned .hap:
@@ -246,92 +248,35 @@ jobs:
   build-ios:
     name: iOS IPA
     needs: verify
-    runs-on: macos-26
-    timeout-minutes: 60
+    uses: ./.github/workflows/ios-build.yml
+    with:
+      artifact_name: ios-release-${{ github.ref_name }}
+      artifact_retention_days: 30
+    secrets:
+      IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+      IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+      IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+      IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+      IOS_EXPORT_METHOD: ${{ secrets.IOS_EXPORT_METHOD }}
+
+  attach-ios:
+    name: Attach iOS IPA to the GitHub Release
+    needs: build-ios
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v6
-
-      - name: Setup Node
-        uses: actions/setup-node@v7
-        with:
-          node-version: '22'
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-        env:
-          HUSKY: '0'
-
-      - name: Select Xcode 26 (Swift 6.2+)
-        run: |
-          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)"
-          if [ -z "$XCODE_APP" ]; then
-            echo "::error::Xcode 26.x not found on runner (required for Swift tools 6.2+)"
-            exit 1
-          fi
-          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
-          xcodebuild -version
-          swift --version
-
-      - name: Configure Apple signing (when secrets are present)
-        env:
-          CERT_B64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
-          CERT_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
-          PROFILE_B64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
-          TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
-        run: |
-          if [ -n "$CERT_B64" ] && [ -n "$CERT_PASS" ] && [ -n "$PROFILE_B64" ] && [ -n "$TEAM_ID" ]; then
-            KEYCHAIN_PATH="$RUNNER_TEMP/octop-signing.keychain-db"
-            KEYCHAIN_PASS="ci-temp-keychain"
-            CERT_PATH="$RUNNER_TEMP/ios-cert.p12"
-            PROFILE_PATH="$RUNNER_TEMP/ios-profile.mobileprovision"
-
-            echo "$CERT_B64" | base64 --decode > "$CERT_PATH"
-            echo "$PROFILE_B64" | base64 --decode > "$PROFILE_PATH"
-
-            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-            security import "$CERT_PATH" -P "$CERT_PASS" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
-            security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-            security list-keychains -d user -s "$KEYCHAIN_PATH"
-
-            mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
-            PROFILE_UUID="$(/usr/libexec/PlistBuddy -c 'Print :UUID' /dev/stdin <<< "$(security cms -D -i "$PROFILE_PATH")")"
-            PROFILE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :Name' /dev/stdin <<< "$(security cms -D -i "$PROFILE_PATH")")"
-            cp "$PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
-
-            echo "IOS_TEAM_ID=$TEAM_ID" >> "$GITHUB_ENV"
-            echo "IOS_PROVISIONING_PROFILE_SPECIFIER=$PROFILE_NAME" >> "$GITHUB_ENV"
-            echo "IOS_SIGNED=1" >> "$GITHUB_ENV"
-          else
-            echo "::notice::Apple signing secrets not fully configured; building unsigned IPA fallback."
-            echo "IOS_SIGNED=0" >> "$GITHUB_ENV"
-          fi
-
-      - name: Build iOS IPA
-        env:
-          EXPO_IOS_BUILD_NUMBER: ${{ github.run_number }}
-          IOS_EXPORT_METHOD: ${{ secrets.IOS_EXPORT_METHOD || 'ad-hoc' }}
-        run: bash ./scripts/build-ios-ipa.sh
-
-      - name: Keep IPA as a run artifact
-        uses: actions/upload-artifact@v7
+      - name: Download IPA
+        uses: actions/download-artifact@v8
         with:
           name: ios-release-${{ github.ref_name }}
-          path: dist/*.ipa
-          retention-days: 30
+          path: dist
 
       - name: Attach IPA to the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
-          IPA="$(find dist -maxdepth 1 -name '*.ipa' | head -n 1)"
+          IPA="$(find dist -name '*.ipa' | head -n 1)"
           test -f "$IPA"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --title "$TAG" --notes "Release $TAG"
@@ -429,7 +374,7 @@ jobs:
 
   upload-cos:
     name: Upload release assets to COS
-    needs: [build-android, build-ios, build-harmony]
+    needs: [build-android, attach-ios, build-harmony]
     if: always() && needs.build-android.result == 'success'
     uses: ./.github/workflows/upload-release-cos.yml
     with:

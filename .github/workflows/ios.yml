@@ -1,0 +1,39 @@
+# Build an iOS IPA without cutting a release tag.
+# Same build as the Release workflow, via ios-build.yml. The IPA stays a run
+# artifact: this workflow does not create a GitHub Release or upload to COS.
+name: iOS
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/ios.yml'
+      - '.github/workflows/ios-build.yml'
+      - '.github/workflows/release.yml'
+      - 'scripts/build-ios-ipa.sh'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'app.json'
+      - 'app.config.js'
+      - 'plugins/**'
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    name: iOS IPA
+    uses: ./.github/workflows/ios-build.yml
+    with:
+      artifact_name: ios-ipa
+      artifact_retention_days: 7
+    secrets:
+      IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+      IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+      IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+      IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+      IOS_EXPORT_METHOD: ${{ secrets.IOS_EXPORT_METHOD }}
