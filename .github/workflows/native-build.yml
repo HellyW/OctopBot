@@ -1,0 +1,358 @@
+# Shared native builds for Android (APK), iOS (IPA), and HarmonyOS (HAP).
+#
+# - pull_request: runs only when the PR title starts with `chore(release)`.
+#   Artifacts stay on the workflow run for 7 days.
+# - workflow_dispatch: manual build for all platforms or a single platform.
+# - workflow_call: called by release.yml after the draft Release exists;
+#   release.yml attaches the resulting artifacts to the draft.
+name: Native build
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Which platform(s) to build
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - android
+          - ios
+          - harmony
+  pull_request:
+    # Title edits re-check the chore(release) gate below.
+    types: [opened, synchronize, reopened, edited]
+    paths:
+      - '.github/workflows/native-build.yml'
+      - '.github/workflows/release.yml'
+      - 'scripts/configure-android-signing.py'
+      - 'scripts/build-ios-ipa.sh'
+      - 'scripts/build-harmony-hap.sh'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'app.json'
+      - 'app.config.js'
+      - 'plugins/**'
+  workflow_call:
+    inputs:
+      artifact_prefix:
+        description: Prefix for uploaded artifact names
+        required: false
+        default: pr
+        type: string
+      artifact_retention_days:
+        description: How long to keep uploaded artifacts
+        required: false
+        default: 7
+        type: number
+
+concurrency:
+  group: native-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
+
+permissions:
+  contents: read
+
+env:
+  VERSION_CODE_BASE: 0
+  REACT_NATIVE_ARCHITECTURES: arm64-v8a,armeabi-v7a
+
+jobs:
+  android:
+    name: Android APK
+    if: >-
+      github.event_name == 'workflow_call' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'android')) ||
+      (github.event_name == 'pull_request' && startsWith(github.event.pull_request.title, 'chore(release)'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          HUSKY: '0'
+
+      - name: Check signing secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=""
+          check() { [ -n "$2" ] || missing="$missing $1"; }
+          check ANDROID_KEYSTORE_BASE64 "$KEYSTORE_B64"
+          check ANDROID_KEYSTORE_PASSWORD "$KEYSTORE_PASSWORD"
+          check ANDROID_KEY_ALIAS "$KEY_ALIAS"
+          check ANDROID_KEY_PASSWORD "$KEY_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::missing repo secret(s):$missing"
+            echo "A release APK must be signed with the real keystore — a debug-signed build is not distributable."
+            exit 1
+          fi
+
+      - name: Decode keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          test -s "$RUNNER_TEMP/release.keystore"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+
+      - name: Set versionCode
+        run: |
+          VC=$(( VERSION_CODE_BASE + GITHUB_RUN_NUMBER ))
+          echo "versionCode=$VC (base $VERSION_CODE_BASE + run $GITHUB_RUN_NUMBER)"
+          echo "VERSION_CODE=$VC" >> "$GITHUB_ENV"
+          VC="$VC" node -e '
+            const fs = require("node:fs");
+            const config = JSON.parse(fs.readFileSync("app.json", "utf8"));
+            config.expo.android = config.expo.android || {};
+            config.expo.android.versionCode = Number(process.env.VC);
+            fs.writeFileSync("app.json", JSON.stringify(config, null, 2) + "\n");
+          '
+
+      - name: Prebuild native project
+        run: npx expo prebuild --platform android --no-install
+        env:
+          CI: '1'
+          EXPO_NO_TELEMETRY: '1'
+          EXPO_NO_GIT_STATUS: '1'
+
+      - name: Configure release signing
+        run: python3 scripts/configure-android-signing.py
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+      - name: Gradle assembleRelease
+        run: |
+          cd android
+          ./gradlew assembleRelease --no-daemon \
+            -PreactNativeArchitectures="$REACT_NATIVE_ARCHITECTURES"
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+      - name: Verify APK signature
+        run: |
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          test -f "$APK"
+          BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | tee "$RUNNER_TEMP/certs.txt"
+          if grep -qi "CN=Android Debug" "$RUNNER_TEMP/certs.txt"; then
+            echo "::error::APK is signed with the debug key — refusing to publish it"
+            exit 1
+          fi
+          cp "$APK" "$RUNNER_TEMP/octopbot-android.apk"
+          echo "APK=$RUNNER_TEMP/octopbot-android.apk" >> "$GITHUB_ENV"
+
+      - name: Job summary
+        run: |
+          {
+            echo "## Android APK"
+            echo
+            echo "- versionCode: \`$VERSION_CODE\` (base $VERSION_CODE_BASE + run $GITHUB_RUN_NUMBER)"
+            echo "- ABIs: \`$REACT_NATIVE_ARCHITECTURES\`"
+            echo "- APK SHA-256: \`$(shasum -a 256 "$APK" | cut -d' ' -f1)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact_prefix || 'pr' }}-android
+          path: ${{ runner.temp }}/octopbot-android.apk
+          retention-days: ${{ inputs.artifact_retention_days || 7 }}
+          if-no-files-found: error
+
+  ios:
+    name: iOS IPA
+    if: >-
+      github.event_name == 'workflow_call' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'ios')) ||
+      (github.event_name == 'pull_request' && startsWith(github.event.pull_request.title, 'chore(release)'))
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          HUSKY: '0'
+
+      - name: Select Xcode 26 (Swift 6.2+)
+        run: |
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$XCODE_APP" ]; then
+            echo "::error::Xcode 26.x not found on runner (required for Swift tools 6.2+)"
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          swift --version
+
+      - name: Configure Apple signing (when secrets are present)
+        env:
+          CERT_B64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          CERT_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          PROFILE_B64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+        run: |
+          if [ -n "$CERT_B64" ] && [ -n "$CERT_PASS" ] && [ -n "$PROFILE_B64" ] && [ -n "$TEAM_ID" ]; then
+            KEYCHAIN_PATH="$RUNNER_TEMP/octop-signing.keychain-db"
+            KEYCHAIN_PASS="ci-temp-keychain"
+            CERT_PATH="$RUNNER_TEMP/ios-cert.p12"
+            PROFILE_PATH="$RUNNER_TEMP/ios-profile.mobileprovision"
+
+            echo "$CERT_B64" | base64 --decode > "$CERT_PATH"
+            echo "$PROFILE_B64" | base64 --decode > "$PROFILE_PATH"
+
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" -P "$CERT_PASS" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH"
+
+            mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+            PROFILE_UUID="$(/usr/libexec/PlistBuddy -c 'Print :UUID' /dev/stdin <<< "$(security cms -D -i "$PROFILE_PATH")")"
+            PROFILE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :Name' /dev/stdin <<< "$(security cms -D -i "$PROFILE_PATH")")"
+            cp "$PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+
+            echo "IOS_TEAM_ID=$TEAM_ID" >> "$GITHUB_ENV"
+            echo "IOS_PROVISIONING_PROFILE_SPECIFIER=$PROFILE_NAME" >> "$GITHUB_ENV"
+            echo "IOS_SIGNED=1" >> "$GITHUB_ENV"
+          else
+            echo "::notice::Apple signing secrets not fully configured; building unsigned IPA fallback."
+            echo "IOS_SIGNED=0" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build iOS IPA
+        env:
+          EXPO_IOS_BUILD_NUMBER: ${{ github.run_number }}
+          IOS_EXPORT_METHOD: ${{ secrets.IOS_EXPORT_METHOD || 'ad-hoc' }}
+        run: bash ./scripts/build-ios-ipa.sh
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact_prefix || 'pr' }}-ios
+          path: dist/*.ipa
+          retention-days: ${{ inputs.artifact_retention_days || 7 }}
+          if-no-files-found: error
+
+  harmony:
+    name: HarmonyOS HAP
+    if: >-
+      github.event_name == 'workflow_call' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'harmony')) ||
+      (github.event_name == 'pull_request' && startsWith(github.event.pull_request.title, 'chore(release)'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install system deps
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxml2
+
+      - name: Setup HarmonyOS CLI tools
+        uses: ErBWs/setup-ohos@v2
+        with:
+          version: 26.0.1.450
+          cache: true
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Cache ohpm modules
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.ohpm
+            harmony/oh_modules
+          key: ohpm-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      # setup-ohos prepends its bundled Node. Install Node 22 after it so pnpm keeps 22.
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          HUSKY: '0'
+
+      - name: Configure HarmonyOS signing (when secrets are present)
+        env:
+          SIGN_JSON: ${{ secrets.HARMONY_SIGNING_CONFIG_JSON }}
+          KEYSTORE_B64: ${{ secrets.HARMONY_KEYSTORE_BASE64 }}
+          CERT_B64: ${{ secrets.HARMONY_CERT_BASE64 }}
+          PROFILE_B64: ${{ secrets.HARMONY_PROFILE_BASE64 }}
+        run: |
+          if [ -n "$SIGN_JSON" ]; then
+            mkdir -p "$RUNNER_TEMP/harmony-signing"
+            [ -n "$KEYSTORE_B64" ] && echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/harmony-signing/release.p12"
+            [ -n "$CERT_B64" ] && echo "$CERT_B64" | base64 -d > "$RUNNER_TEMP/harmony-signing/release.cer"
+            [ -n "$PROFILE_B64" ] && echo "$PROFILE_B64" | base64 -d > "$RUNNER_TEMP/harmony-signing/release.p7b"
+            printf '%s\n' "$SIGN_JSON" > "$RUNNER_TEMP/harmony-signing/signing.json"
+            echo "EXPO_HARMONY_SIGNING_CONFIG_FILE=$RUNNER_TEMP/harmony-signing/signing.json" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build HarmonyOS HAP
+        env:
+          EXPO_HARMONY_VERSION_CODE: ${{ github.run_number }}
+          EXPO_HARMONY_HVIGOR_BUILD_TIMEOUT_MS: 2700000
+          DEVECO_SDK_HOME: ${{ env.HOS_SDK_HOME }}
+        run: bash ./scripts/build-harmony-hap.sh
+
+      - name: Upload HAP artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact_prefix || 'pr' }}-harmony
+          path: dist/*.hap
+          retention-days: ${{ inputs.artifact_retention_days || 7 }}
+          if-no-files-found: error

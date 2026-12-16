@@ -80,7 +80,7 @@ done
 /publish 1.0.0-alpha.2
 ```
 
-版本号可省略：按当前版本推断（`1.0.0-alpha.N` → `1.0.0-alpha.N+1`），在步骤 1 一并确认。
+版本号可省略：按当前版本推断（`1.0.0-alpha.N` → `1.0.0-alpha.N+1`），写进步骤 1 的确认块后直接继续，不要提问。
 
 ## 发布流程
 
@@ -150,11 +150,9 @@ iOS:                             签名 IPA / unsigned IPA（按上面四个 sec
 Harmony:                         签名 HAP / unsigned HAP（按 HARMONY_SIGNING_CONFIG_JSON）
 构建:                            tag → 草稿 Release → APK ∥ IPA ∥ HAP → 说明 → COS octopbot/release/A.B.C/ → 发布草稿
 开源许可清单:                     依赖有变更则需 pnpm run licenses
-
-确认发布 X.Y.Z → A.B.C？[y/N]
 ```
 
-用户未输入 `y` 立即中止。
+展示确认块后直接进入步骤 2。不要提问，不要等 `y`。预检失败仍中止。
 
 ### 步骤 2 — 切出 chore 分支
 
@@ -218,15 +216,7 @@ pnpm run typecheck
 pnpm test --ci --coverage=false
 ```
 
-E2E 可选，不跑要如实记录：
-
-```
-Maestro 需要模拟器 + 真实 Octop 实例（Android 是基线）。
-现在跑 .maestro/smoke.yaml + .maestro/chat-round-trip.yaml？[y/N]
-```
-
-- `y` → `maestro test .maestro/smoke.yaml .maestro/chat-round-trip.yaml`，失败即中止。
-- `n` → 在最终汇报里写明"本次未跑 E2E"。
+E2E 不跑，也不要问。最终汇报写明「本次未跑 E2E」。
 
 ### 步骤 5 — 提交、推送、开 chore PR
 
@@ -274,7 +264,7 @@ Maestro 需要模拟器 + 真实 Octop 实例（Android 是基线）。
    ```bash
    gh pr checks {number} --watch        # 或 gh pr view {number} --json statusCheckRollup
    ```
-   `Lint, typecheck, test` 必须 pass；失败 → **中止**，不要合也不要在红的树上打 tag。
+   `Lint, typecheck, test` 必须 pass；失败 → **中止**，不要合也不要在红的树上打 tag。标题以 `chore(release)` 开头的 PR 还会编 Android、iOS、Harmony，其中任一步失败同样中止。
 
 ### 步骤 6 — 合入 develop（squash）
 
@@ -339,18 +329,16 @@ Maestro 需要模拟器 + 真实 Octop 实例（Android 是基线）。
    ```
    Tag matches version, gates pass
      └─ Create draft Release
-          ├─ Android release APK
-          ├─ iOS IPA / Build IPA
-          │    └─ Attach iOS IPA to the GitHub Release
-          └─ HarmonyOS HAP
-   Finalize release notes          # needs Android、Attach iOS、Harmony
-     └─ Upload release assets to COS / Upload vA.B.C
-          └─ Publish GitHub Release
+          └─ Native builds (Android APK ∥ iOS IPA ∥ HarmonyOS HAP)
+               └─ Attach assets to draft Release
+                    └─ Finalize release notes
+                         └─ Upload release assets to COS / Upload vA.B.C
+                              └─ Publish GitHub Release
    ```
 
-   Android、iOS、Harmony 都等草稿建好才开始编译，三者同一阶段。IPA 编完后 `Attach iOS IPA` 再上传；APK 和 HAP 在各自的构建 job 里上传。三个上传都落在草稿上之后，`Finalize release notes` 才下载资产并改 notes。COS 的 pattern 是 `octopbot-*-android.apk,octopbot-*-ios*.ipa,octopbot-*-harmony*.hap`。COS 成功后才把草稿改成已发布。不上传 `SHA256SUMS.txt`。
+   `Native builds`（`native-build.yml`）在草稿建好后并行编 APK、IPA、HAP；全部完成后 `Attach assets to draft Release` 统一上传到草稿；然后 `Finalize release notes` 改 notes，COS 上传（pattern 为 `octopbot-*-android.apk,octopbot-*-ios*.ipa,octopbot-*-harmony*.hap`），最后 `Publish GitHub Release` 把草稿改成已发布。不上传 `SHA256SUMS.txt`。
 
-   `Finalize release notes` 的条件是 Android 成功（`if: always() && needs.build-android.result == 'success'`），但下载步骤要求三条文件名 pattern 各至少命中一个文件。IPA 或 HAP 没传上时，这一步失败，COS 和发布都不会跑，草稿留着。不要把只有 APK 的草稿当成已发布。
+   三个原生构建任一失败时，后续的上传、改 notes、COS 和发布都不会跑，草稿留着。不要把缺资产的草稿当成已发布。
 
    同一个 tag 的运行排队，不会取消正在跑的那次。时限：verify 20 分钟，建草稿 10 分钟，Android 与 iOS 各 60 分钟，Harmony 90 分钟，改 notes 15 分钟，COS 120 分钟，发布 10 分钟。首次要下 NDK、Harmony CLI（setup-ohos）和 iOS 依赖，Harmony 那一档往往最久。
 
@@ -454,7 +442,7 @@ Maestro 需要模拟器 + 真实 Octop 实例（Android 是基线）。
 - 本地跑 Gradle、Xcode archive、hvigor 或 `eas build` 打正式包绕开 `{WORKFLOW_FILE}`——构建只有 Actions 一条路
 - 删掉 tag 重推同一个版本号来"重试"；代码类失败一律换新号
 - 分发 debug 签名 APK、仍是草稿的 Release，或把 `-unsigned` 的 IPA / HAP 说成商店签名包；也不分发本地 `prebuild` 出来的包
-- 跳过步骤 1 的版本确认、步骤 6 的合入确认
+- 跳过步骤 1 的预检、步骤 6 的合入确认
 - 任何步骤失败后继续往下（分支清理与 workflow 失败处理除外）
 - 在 `develop` 之外的 commit 上打发版 tag
 
