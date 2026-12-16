@@ -53,8 +53,10 @@ on:
       RELEASE_COS_ENDPOINT:
         required: true
 
+# Draft Releases are hidden from a contents:read token. This job downloads
+# assets while the Release is still a draft, so read permission is not enough.
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: upload-cos-${{ inputs.tag }}-${{ inputs.patterns }}
