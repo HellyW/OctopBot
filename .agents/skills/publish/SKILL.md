@@ -338,17 +338,17 @@ Maestro 需要模拟器 + 真实 Octop 实例（Android 是基线）。
 
    ```
    Tag matches version, gates pass
-     ├─ Create draft Release
-     │    ├─ Android release APK
-     │    └─ HarmonyOS HAP
-     └─ iOS IPA / Build IPA          # 只等 verify，和建草稿并行编译
-          └─ Attach iOS IPA to the GitHub Release
-               └─ Finalize release notes
-                    └─ Upload release assets to COS / Upload vA.B.C
-                         └─ Publish GitHub Release
+     └─ Create draft Release
+          ├─ Android release APK
+          ├─ iOS IPA / Build IPA
+          │    └─ Attach iOS IPA to the GitHub Release
+          └─ HarmonyOS HAP
+   Finalize release notes          # needs Android、Attach iOS、Harmony
+     └─ Upload release assets to COS / Upload vA.B.C
+          └─ Publish GitHub Release
    ```
 
-   Android、Harmony 要等草稿建好才开始编译；iOS 编译不等草稿，上传 IPA 的 `Attach iOS IPA` 等草稿和 IPA 都完成。三个上传都落在草稿上之后，`Finalize release notes` 才下载资产并改 notes。COS 的 pattern 是 `octopbot-*-android.apk,octopbot-*-ios*.ipa,octopbot-*-harmony*.hap`。COS 成功后才把草稿改成已发布。不上传 `SHA256SUMS.txt`。
+   Android、iOS、Harmony 都等草稿建好才开始编译，三者同一阶段。IPA 编完后 `Attach iOS IPA` 再上传；APK 和 HAP 在各自的构建 job 里上传。三个上传都落在草稿上之后，`Finalize release notes` 才下载资产并改 notes。COS 的 pattern 是 `octopbot-*-android.apk,octopbot-*-ios*.ipa,octopbot-*-harmony*.hap`。COS 成功后才把草稿改成已发布。不上传 `SHA256SUMS.txt`。
 
    `Finalize release notes` 的条件是 Android 成功（`if: always() && needs.build-android.result == 'success'`），但下载步骤要求三条文件名 pattern 各至少命中一个文件。IPA 或 HAP 没传上时，这一步失败，COS 和发布都不会跑，草稿留着。不要把只有 APK 的草稿当成已发布。
 

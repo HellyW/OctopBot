@@ -255,7 +255,8 @@ jobs:
 
   build-ios:
     name: iOS IPA
-    needs: verify
+    # Same stage as the APK and HAP: all three start after the draft exists.
+    needs: create-draft
     uses: ./.github/workflows/ios-build.yml
     with:
       artifact_name: ios-release-${{ github.ref_name }}
