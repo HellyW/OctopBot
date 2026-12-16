@@ -39,7 +39,7 @@ import {
   Headphones,
   Mic,
   MicOff,
-  PhoneOff,
+  Phone,
   RefreshCw,
   Smartphone,
   Speech,
@@ -364,7 +364,7 @@ export function VoiceCallScreen({ expert, thread, onClose, onOpenSettings }: Voi
             <View
               style={[styles.hangUp, { backgroundColor: t.callHangUp, shadowColor: t.callHangUp }]}
             >
-              <PhoneOff size={32} color={t.callHangUpGlyph} />
+              <Phone size={32} color={t.callHangUpGlyph} style={styles.hangUpGlyph} />
             </View>
             <Text style={[styles.controlLabel, { color: t.textSecondary }]} numberOfLines={1}>
               {strings.call.hangUp}
@@ -501,9 +501,23 @@ function Backdrop({ accent, live }: { accent: string; live: boolean }) {
     opacity.set(withTiming(live ? 1 : 0.6, { duration: reduceMotion ? 0 : 600 }));
   }, [live, opacity, reduceMotion]);
   const style = useAnimatedStyle(() => ({ opacity: opacity.get() }));
+  // Sized in points from layout, not "100%": on Android the full-screen modal
+  // first lays out above the system bars and then grows edge-to-edge, and a
+  // percentage-sized Svg kept the first size, leaving a bare strip at the
+  // bottom of the call screen.
+  const [size, setSize] = useState({ width: 0, height: 0 });
   return (
-    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, style]}>
-      <Svg width="100%" height="100%">
+    <Animated.View
+      pointerEvents="none"
+      style={[StyleSheet.absoluteFill, style]}
+      onLayout={event => {
+        const { width, height } = event.nativeEvent.layout;
+        setSize(prev =>
+          prev.width === width && prev.height === height ? prev : { width, height },
+        );
+      }}
+    >
+      <Svg width={size.width} height={size.height}>
         <Defs>
           <RadialGradient id="call-glow" cx="50%" cy="40%" rx="80%" ry="50%">
             <Stop offset="0" stopColor={accent} stopOpacity={dark ? 0.3 : 0.14} />
@@ -515,8 +529,8 @@ function Backdrop({ accent, live }: { accent: string; live: boolean }) {
             <Stop offset="1" stopColor={accent} stopOpacity={dark ? 0.1 : 0.05} />
           </LinearGradient>
         </Defs>
-        <Rect width="100%" height="100%" fill="url(#call-glow)" />
-        <Rect width="100%" height="100%" fill="url(#call-floor)" />
+        <Rect width={size.width} height={size.height} fill="url(#call-glow)" />
+        <Rect width={size.width} height={size.height} fill="url(#call-floor)" />
       </Svg>
     </Animated.View>
   );
@@ -1439,6 +1453,10 @@ const styles = StyleSheet.create({
     shadowRadius: 12,
     shadowOffset: { width: 0, height: 4 },
     elevation: 6,
+  },
+  // The handset turned down, the usual end-call glyph, without the slash.
+  hangUpGlyph: {
+    transform: [{ rotate: '135deg' }],
   },
   controlLabel: {
     ...typeScale.caption1,
