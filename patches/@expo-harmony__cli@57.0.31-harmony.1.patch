@@ -20,8 +20,55 @@ index 22103da5cd327d3ad6ddd8c1daf58df6ed0c8704..0d3870ffa36fa75069a101c17d3c0036
          if ((0, path_1.isInside)(root, file))
              return (0, path_1.toPosixPath)(node_path_1.default.relative(root, file));
          return packageSource(file) ?? source;
+diff --git a/build/native/build.js b/build/native/build.js
+index 9132851380378a35afebdf29943a3821ce67d548..8d9ee7c669979727bd0dc7c934e8d630a0a2e66d 100644
+--- a/build/native/build.js
++++ b/build/native/build.js
+@@ -23,6 +23,34 @@ const path_1 = require("../path");
+ const process_1 = require("../process");
+ const profile_1 = require("../profile");
+ const timeout_1 = require("../timeout");
++function ensureReanimatedSstream(root) {
++    // HarmonyOS 26 libc++ no longer includes <sstream> transitively. ohpm
++    // extracts its own reanimated sources, so patch them after install.
++    const fs = require('node:fs');
++    const dir = node_path_1.default.join(root, 'harmony/oh_modules/@react-native-ohos/react-native-reanimated');
++    if (!fs.existsSync(dir))
++        return;
++    const stack = [dir];
++    while (stack.length) {
++        const current = stack.pop();
++        for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
++            const file = node_path_1.default.join(current, entry.name);
++            if (entry.isDirectory()) {
++                stack.push(file);
++                continue;
++            }
++            if (!entry.isFile() || !/\.(cpp|h|hpp|cc)$/.test(entry.name))
++                continue;
++            const text = fs.readFileSync(file, 'utf8');
++            if (!text.includes('stringstream') || text.includes('#include <sstream>'))
++                continue;
++            const next = text.includes('#include <string>')
++                ? text.replace('#include <string>', '#include <sstream>\n#include <string>')
++                : `#include <sstream>\n${text}`;
++            fs.writeFileSync(file, next);
++        }
++    }
++}
+ async function buildNativeAsync(root, plan, tools, options, steps) {
+     let exported = null;
+     const embedded = plan.buildMode === 'release' || (0, project_config_1.getHarmonyProjectConfig)(root).exp.updates?.useNativeDebug === true;
+@@ -44,6 +72,7 @@ async function buildNativeAsync(root, plan, tools, options, steps) {
+     }
+     (0, log_1.progress)(options, 'Installing Harmony project dependencies');
+     await (0, profile_1.timedAsync)(steps, 'ohpm', () => (0, install_1.installHarmonyDependenciesAsync)(plan, tools));
++    ensureReanimatedSstream(root);
+     (0, log_1.progress)(options, 'Checking Harmony native dependency cache');
+     const cache = await (0, profile_1.timedAsync)(steps, 'nativeCache', () => (0, cache_1.prepareHarmonyNativeBuildCacheAsync)(root, plan));
+     if (cache.changed)
 diff --git a/build/prebuild/template.js b/build/prebuild/template.js
-index 1111111111111111111111111111111111111111..2222222222222222222222222222222222222222 100644
+index dc79ed0295d81162930ff1178d569db76a4cc572..962f257320fa9d464ec78627da10db6ffe13310b 100644
 --- a/build/prebuild/template.js
 +++ b/build/prebuild/template.js
 @@ -61,8 +61,6 @@ async function stageWorkspaceTemplateAsync(project, root, temp) {

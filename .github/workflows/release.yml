@@ -1,6 +1,6 @@
 # Release: a `v*` tag is the publish button.
 # Tag push → gates → Android APK, iOS IPA (signed if Apple secrets are set, else
-# unsigned fallback), and HarmonyOS HAP (when HARMONY_CLI_TOOLS_URL is set) →
+# unsigned fallback), and HarmonyOS HAP (unsigned unless signing secrets are set) →
 # attached to the GitHub Release → uploaded to COS at octopbot/release/<version>/.
 #
 # Android signing secrets (required):
@@ -10,8 +10,8 @@
 #   IOS_CERTIFICATE_BASE64, IOS_CERTIFICATE_PASSWORD, IOS_PROVISIONING_PROFILE_BASE64, IOS_TEAM_ID
 #   IOS_EXPORT_METHOD (optional, default: ad-hoc)
 #
-# HarmonyOS build & signing secrets (optional):
-#   HARMONY_CLI_TOOLS_URL        tarball/zip URL of Huawei Command Line Tools (ohpm + hvigorw + SDK)
+# HarmonyOS CLI tools come from ErBWs/setup-ohos (no HARMONY_CLI_TOOLS_URL).
+# Signing secrets are optional; absent → unsigned .hap:
 #   HARMONY_SIGNING_CONFIG_JSON  JSON signing config (optional; unsigned .hap when absent)
 #   HARMONY_KEYSTORE_BASE64      .p12 keystore referenced by signing config (optional)
 #   HARMONY_CERT_BASE64          .cer certificate referenced by signing config (optional)
@@ -50,13 +50,13 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: pnpm
@@ -96,25 +96,25 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: pnpm
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -213,7 +213,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep APK as a run artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-release-${{ github.ref_name }}
           path: ${{ runner.temp }}/*.apk
@@ -250,13 +250,13 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: pnpm
@@ -320,7 +320,7 @@ jobs:
         run: bash ./scripts/build-ios-ipa.sh
 
       - name: Keep IPA as a run artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ios-release-${{ github.ref_name }}
           path: dist/*.ipa
@@ -341,17 +341,41 @@ jobs:
   build-harmony:
     name: HarmonyOS HAP
     needs: verify
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
+      - name: Install system deps
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxml2
+
+      - name: Setup HarmonyOS CLI tools
+        uses: ErBWs/setup-ohos@v2
+        with:
+          version: 26.0.1.450
+          cache: true
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Cache ohpm modules
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.ohpm
+            harmony/oh_modules
+          key: ohpm-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      # setup-ohos prepends its bundled Node. Install Node 22 after it so pnpm keeps 22.
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: pnpm
@@ -361,37 +385,7 @@ jobs:
         env:
           HUSKY: '0'
 
-      - name: Check HarmonyOS CLI tools
-        id: tools
-        env:
-          TOOLS_URL: ${{ secrets.HARMONY_CLI_TOOLS_URL }}
-        run: |
-          if [ -z "$TOOLS_URL" ]; then
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::HARMONY_CLI_TOOLS_URL secret is not set; skipping HAP compilation (running prebuild check only)."
-            exit 0
-          fi
-          mkdir -p "$RUNNER_TEMP/harmony-tools"
-          curl -fsSL "$TOOLS_URL" -o "$RUNNER_TEMP/harmony-tools/tools.archive"
-          if file "$RUNNER_TEMP/harmony-tools/tools.archive" | grep -qi zip; then
-            unzip -q "$RUNNER_TEMP/harmony-tools/tools.archive" -d "$RUNNER_TEMP/harmony-tools"
-          else
-            tar -xf "$RUNNER_TEMP/harmony-tools/tools.archive" -C "$RUNNER_TEMP/harmony-tools"
-          fi
-          OHPM_BIN="$(find "$RUNNER_TEMP/harmony-tools" -type f -name ohpm | head -n 1 | xargs dirname)"
-          HVIGOR_BIN="$(find "$RUNNER_TEMP/harmony-tools" -type f -name hvigorw | head -n 1 | xargs dirname)"
-          echo "$OHPM_BIN" >> "$GITHUB_PATH"
-          echo "$HVIGOR_BIN" >> "$GITHUB_PATH"
-          echo "available=true" >> "$GITHUB_OUTPUT"
-
-      - name: Prebuild HarmonyOS project (when CLI tools absent)
-        if: steps.tools.outputs.available != 'true'
-        run: |
-          npx expo-harmony prebuild --no-install
-          npx expo-harmony doctor || true
-
       - name: Configure HarmonyOS signing (when secrets are present)
-        if: steps.tools.outputs.available == 'true'
         env:
           SIGN_JSON: ${{ secrets.HARMONY_SIGNING_CONFIG_JSON }}
           KEYSTORE_B64: ${{ secrets.HARMONY_KEYSTORE_BASE64 }}
@@ -408,21 +402,20 @@ jobs:
           fi
 
       - name: Build HarmonyOS HAP
-        if: steps.tools.outputs.available == 'true'
         env:
           EXPO_HARMONY_VERSION_CODE: ${{ github.run_number }}
+          EXPO_HARMONY_HVIGOR_BUILD_TIMEOUT_MS: 2700000
+          DEVECO_SDK_HOME: ${{ env.HOS_SDK_HOME }}
         run: bash ./scripts/build-harmony-hap.sh
 
       - name: Keep HAP as a run artifact
-        if: steps.tools.outputs.available == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: harmony-release-${{ github.ref_name }}
           path: dist/*.hap
           retention-days: 30
 
       - name: Attach HAP to the GitHub Release
-        if: steps.tools.outputs.available == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
