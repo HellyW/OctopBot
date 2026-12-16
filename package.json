@@ -1,6 +1,6 @@
 {
   "name": "octopbot",
-  "version": "1.0.0-alpha.8",
+  "version": "1.0.0-alpha.9",
   "packageManager": "pnpm@10.34.9",
   "main": "expo-router/entry",
   "dependencies": {
