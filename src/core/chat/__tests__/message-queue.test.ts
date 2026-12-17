@@ -2,6 +2,8 @@ import {
   initialMessageQueueState,
   MESSAGE_QUEUE_LIMIT,
   nextQueuedMessage,
+  parseMessageQueue,
+  serializeMessageQueue,
   reduceMessageQueue,
   shouldQueue,
   type MessageQueueAction,
@@ -250,5 +252,23 @@ describe('shouldQueue', () => {
   it('never lets a new message jump ahead of waiting ones', () => {
     const waiting = run([{ type: 'enqueue', text: 'a' }, { type: 'deliveryFailed' }]);
     expect(shouldQueue(waiting, false)).toBe(true);
+  });
+});
+
+describe('queue persistence', () => {
+  it('round-trips text and attachments', () => {
+    const items = [
+      { id: 'q-1', text: 'hello' },
+      { id: 'q-2', text: '', attachments: [{ type: 'image' as const, workspace_path: 'inbound/a.png' }] },
+    ];
+    const parsed = parseMessageQueue(serializeMessageQueue(items));
+    expect(parsed.map(i => i.text)).toEqual(['hello', '']);
+    expect(parsed[1]?.attachments?.[0]?.workspace_path).toBe('inbound/a.png');
+    expect(new Set(parsed.map(i => i.id)).size).toBe(2);
+  });
+  it('drops garbage', () => {
+    expect(parseMessageQueue(null)).toEqual([]);
+    expect(parseMessageQueue('nope')).toEqual([]);
+    expect(parseMessageQueue('[{"text":""},{"x":1},42]')).toEqual([]);
   });
 });

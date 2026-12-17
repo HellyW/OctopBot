@@ -165,3 +165,47 @@ export function nextQueuedMessage(state: MessageQueueState, busy: boolean): Queu
   }
   return state.items[0] ?? null;
 }
+
+/** Serialized offline queue for one thread (text + attachment refs only). */
+export function serializeMessageQueue(items: readonly QueuedMessage[]): string {
+  return JSON.stringify(
+    items.slice(0, MESSAGE_QUEUE_LIMIT).map(item => ({
+      id: item.id,
+      text: item.text,
+      attachments: item.attachments,
+    })),
+  );
+}
+
+/** Parse a persisted queue; garbage rows drop, ids are re-seeded unique. */
+export function parseMessageQueue(raw: string | null): QueuedMessage[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: QueuedMessage[] = [];
+    for (const row of parsed) {
+      if (typeof row !== 'object' || row === null) continue;
+      const rec = row as Record<string, unknown>;
+      const text = typeof rec.text === 'string' ? rec.text : '';
+      const attachments = Array.isArray(rec.attachments)
+        ? (rec.attachments.filter(
+            a =>
+              typeof a === 'object' &&
+              a !== null &&
+              typeof (a as { workspace_path?: unknown }).workspace_path === 'string',
+          ) as TurnAttachment[])
+        : undefined;
+      if (!text.trim() && !(attachments && attachments.length > 0)) continue;
+      out.push({
+        id: `q-restored-${out.length + 1}`,
+        text,
+        attachments: attachments && attachments.length > 0 ? attachments : undefined,
+      });
+      if (out.length >= MESSAGE_QUEUE_LIMIT) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}

@@ -54,6 +54,16 @@ import { IconButton } from '@/components/IconButton';
 import { PlanReadyCard } from '@/components/PlanReadyCard';
 import { PressableScale } from '@/components/PressableScale';
 import { TypingDots } from '@/components/TypingDots';
+import { QueuedDrafts } from '@/components/QueuedDrafts';
+import {
+  initialMessageQueueState,
+  nextQueuedMessage,
+  parseMessageQueue,
+  reduceMessageQueue,
+  serializeMessageQueue,
+  shouldQueue,
+} from '@/core/chat/message-queue';
+import { expoSecureStorage } from '@/platform/secure-store';
 import { mediaPreviewPath } from '@/core/api/attachments';
 import { ChatApi, type HitlDecision } from '@/core/api/chat';
 import { OctopApiError } from '@/core/api/errors';
@@ -328,12 +338,33 @@ export default function ThreadScreen() {
   }, [handoff]);
 
   const [chat, dispatch] = useReducer(reduceChatTurn, undefined, initialChatTurnState);
+  const [queue, dispatchQueue] = useReducer(reduceMessageQueue, undefined, initialMessageQueueState);
+  const [hitlSubmitting, setHitlSubmitting] = useState(false);
+  const [connection, setConnection] = useState<ChatConnectionStatus>('idle');
   // Unsent composer text is kept per conversation once the thread has an id.
   const draftThreadId = existingThreadId ?? chat.threadId;
   const composerDraftKey =
     baseUrl && user && draftThreadId
       ? draftKey({ server: baseUrl, userId: user.id, agentId, threadId: draftThreadId })
       : undefined;
+  const queueStorageKey = composerDraftKey ? `chat.queue.${composerDraftKey}` : undefined;
+  const queueRestoredRef = useRef<string | null>(null);
+  useEffect(() => {
+    dispatchQueue({ type: 'connection', status: connection });
+  }, [connection]);
+  useEffect(() => {
+    if (!queueStorageKey || queueRestoredRef.current === queueStorageKey) return;
+    queueRestoredRef.current = queueStorageKey;
+    void expoSecureStorage.get(queueStorageKey).then(raw => {
+      for (const item of parseMessageQueue(raw)) {
+        dispatchQueue({ type: 'enqueue', text: item.text, attachments: item.attachments });
+      }
+    }).catch(() => undefined);
+  }, [queueStorageKey]);
+  useEffect(() => {
+    if (!queueStorageKey || queueRestoredRef.current !== queueStorageKey) return;
+    void expoSecureStorage.set(queueStorageKey, serializeMessageQueue(queue.items)).catch(() => undefined);
+  }, [queueStorageKey, queue.items]);
   const instantScrollRef = useRef(false);
   // Screen-reader announcements only speak for the thread on screen.
   // Tracked by focus effects: reading `navigation.isFocused()` during render
@@ -421,7 +452,6 @@ export default function ThreadScreen() {
   const hitlPolicy =
     policyState !== null && policyState.threadId === chat.threadId ? policyState.policy : undefined;
   const [policyResetting, setPolicyResetting] = useState(false);
-  const [connection, setConnection] = useState<ChatConnectionStatus>('idle');
   // Reopening a thread: skeleton while the history loads, inline Retry when
   // it cannot be read (the header only reports the socket).
   const [historyStatus, setHistoryStatus] = useState<'idle' | 'loading' | 'failed'>(() =>
@@ -796,6 +826,7 @@ export default function ThreadScreen() {
         typeof frameThread === 'string' &&
         threadRef.current !== null &&
         frameThread !== threadRef.current;
+      if (!foreign) dispatchQueue({ type: 'frame', frame });
       if (!foreign && hitlSyncNeeded(frame, chatRef.current.hitl !== null)) {
         // The pause was reported without its card: `hitl_required` was
         // missed while the socket was down or the app backgrounded.
@@ -1384,7 +1415,7 @@ export default function ThreadScreen() {
     return at;
   }, []);
 
-  const send = (text: string, attachments?: TurnAttachment[]) => {
+  const sendNow = (text: string, attachments?: TurnAttachment[]) => {
     instantScrollRef.current = false;
     nearBottomRef.current = true;
     setAtBottom(true);
@@ -1411,6 +1442,7 @@ export default function ThreadScreen() {
       ) {
         return;
       }
+      dispatchQueue({ type: 'deliveryFailed' });
       dispatch({
         type: 'sendFailed',
         message: stringsRef.current.chat.sendFailed,
@@ -1419,6 +1451,30 @@ export default function ThreadScreen() {
       });
     })();
   };
+
+  const send = (text: string, attachments?: TurnAttachment[]) => {
+    // Busy reply or dead link: park it in the offline queue (persisted per
+    // thread) and drain in order once idle and reconnected — never lost,
+    // never sent twice (removed from the queue before it goes out).
+    if (shouldQueue(queue, chat.busy) || connection === 'closed') {
+      dispatchQueue({ type: 'enqueue', text, attachments });
+      askPermissionInContext();
+      return;
+    }
+    sendNow(text, attachments);
+  };
+
+  // Drain the offline queue one at a time when idle and connected.
+  useEffect(() => {
+    const next = nextQueuedMessage(queue, chat.busy);
+    if (!next) return;
+    dispatchQueue({ type: 'sent', id: next.id });
+    // Draining is the external-system sync: the queued turn leaves now.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    sendNow(next.text, next.attachments);
+    // sendNow is recreated per render; queue/busy changes drive the drain.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queue, chat.busy]);
 
   const stop = () => {
     if (chatRef.current.stopRequested) {
@@ -1490,6 +1546,7 @@ export default function ThreadScreen() {
       return;
     }
     decidingRef.current = true;
+    setHitlSubmitting(true);
     nearBottomRef.current = true;
     setAtBottom(true);
     // One decision per action request — the server checks
@@ -1594,6 +1651,7 @@ export default function ThreadScreen() {
           hitlAbortRef.current = null;
         }
         decidingRef.current = false;
+        setHitlSubmitting(false);
       }
     })();
   };
@@ -2486,6 +2544,31 @@ export default function ThreadScreen() {
                 />
               </View>
             ) : null}
+            {hitlSubmitting ? (
+              <Text style={[styles.hitlSubmitting, { color: tokens.textSecondary }]} testID="hitl-submitting">
+                {strings.chat.hitlSubmitting}
+              </Text>
+            ) : null}
+            <QueuedDrafts
+              items={queue.items}
+              title={strings.chat.queued}
+              steerLabel={strings.chat.steer}
+              editLabel={strings.chat.steerEdit}
+              cancelLabel={strings.chat.queuedCancel}
+              onSteer={id => {
+                const item = queue.items.find(q => q.id === id);
+                if (!item || chat.busy) return;
+                dispatchQueue({ type: 'sent', id });
+                sendNow(item.text, item.attachments);
+              }}
+              onEdit={id => {
+                const item = queue.items.find(q => q.id === id);
+                if (!item) return;
+                dispatchQueue({ type: 'cancel', id });
+                composerRef.current?.fill(item.text);
+              }}
+              onCancel={id => dispatchQueue({ type: 'cancel', id })}
+            />
             <ChatInput
               ref={composerRef}
               onSend={sendWithAttachments}
@@ -2499,14 +2582,7 @@ export default function ThreadScreen() {
               streaming={chat.streaming || chat.stopRequested}
               initialText={draftText ?? undefined}
               draftKey={composerDraftKey}
-              canSend={
-                !chat.busy &&
-                !runtime.blocked &&
-                (connection === 'open' ||
-                  connection === 'connecting' ||
-                  connection === 'reconnecting' ||
-                  connection === 'idle')
-              }
+              canSend={!runtime.blocked}
               // Voice conversation needs the server to speak the replies too.
               onVoiceMode={readAloud.available ? () => setVoiceMode(true) : undefined}
               menuItems={composerOptions.items}
@@ -3330,6 +3406,7 @@ const styles = StyleSheet.create({
   },
   inputWrap: { paddingHorizontal: layout.screenMargin },
   planReady: { paddingBottom: 8 },
+  hitlSubmitting: { ...typeScale.footnote, paddingVertical: 6 },
   errorCard: {
     alignSelf: 'stretch',
     gap: 10,
