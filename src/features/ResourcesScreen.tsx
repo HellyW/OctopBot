@@ -1,0 +1,274 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, FlatList, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useRouter } from 'expo-router';
+import { Check, File, Film, Image as ImageIcon, Music } from 'lucide-react-native';
+
+import { AssistantFiles, fileSourceFor, viewerImageFor, type ViewerImage } from '@/components/ChatFiles';
+import { ImageViewer } from '@/components/ImageViewer';
+import { PressableScale } from '@/components/PressableScale';
+import { SearchField } from '@/components/SearchField';
+import { SegmentedControl } from '@/components/SegmentedControl';
+import { ThreadsApi, historyAttachments } from '@/core/api/threads';
+import { chatFileFromUserAttachment, chatFilesFromHistory } from '@/core/chat/chat-files';
+import {
+  filterResources,
+  makeResourceItem,
+  mergeResources,
+  parseHiddenResources,
+  type ResourceCategory,
+  type ResourceItem,
+} from '@/core/resources';
+import { useAppShell } from '@/features/app-shell';
+import { useAuth } from '@/features/auth';
+import { useI18n } from '@/i18n/I18nProvider';
+import { shareFile } from '@/platform/file-opener';
+import { haptics } from '@/platform/haptics';
+import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
+import { expoSecureStorage } from '@/platform/secure-store';
+import { useTabBarFootprint } from '@/platform/tab-bar';
+import { continuousCorners, layout, radius, typeScale, useReadableGutters, useTokens } from '@/theme';
+
+const HIDDEN_KEY = 'resources.hidden';
+
+/**
+ * Resource library: aggregates delivered/attached files across every
+ * expert's recent conversations. Pure client aggregation over thread
+ * history; removing an item only hides it from this library (the server
+ * file and conversation stay untouched).
+ */
+export function ResourcesScreen() {
+  const tokens = useTokens();
+  const { t: strings } = useI18n();
+  const router = useRouter();
+  const tabBarFootprint = useTabBarFootprint();
+  const gutters = useReadableGutters();
+  const { drawerGroups } = useAppShell();
+  const { baseUrl, token, httpClient, user } = useAuth();
+  const [items, setItems] = useState<ResourceItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [category, setCategory] = useState<ResourceCategory>('all');
+  const [query, setQuery] = useState('');
+  const [agentId, setAgentId] = useState<string | null>(null);
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [viewer, setViewer] = useState<ViewerImage | null>(null);
+
+  const access = useMemo(
+    () => ({
+      baseUrl: baseUrl ?? '',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      scope: `${baseUrl ?? ''}\n${user?.id ?? ''}`,
+    }),
+    [baseUrl, token, user?.id],
+  );
+
+  useEffect(() => {
+    void expoSecureStorage.get(HIDDEN_KEY).then(raw => setHidden(parseHiddenResources(raw))).catch(() => undefined);
+  }, []);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    const api = new ThreadsApi(httpClient);
+    const collected: ResourceItem[] = [];
+    const agents = drawerGroups.length > 0 ? drawerGroups : [{ agentId: 'main', name: strings.chat.agentName, items: [] }];
+    for (const group of agents) {
+      let threads = group.items.map(t => ({ thread_id: t.threadId, title: t.title }));
+      if (threads.length === 0) {
+        try {
+          threads = (await api.list(group.agentId, 30)).map(t => ({ thread_id: t.thread_id, title: t.title ?? '' }));
+        } catch {
+          continue;
+        }
+      }
+      for (const thread of threads.slice(0, 30)) {
+        try {
+          const page = await api.history(group.agentId, thread.thread_id, { limit: 100 });
+          for (const message of page.messages) {
+            const at = message.timestamp ?? (message.created_at ? Date.parse(message.created_at) : 0);
+            for (const file of chatFilesFromHistory(message, group.agentId)) {
+              collected.push(makeResourceItem({ file, agentId: group.agentId, agentName: group.name, threadId: thread.thread_id, threadTitle: thread.title, at: Number.isFinite(at) ? at : 0 }));
+            }
+            for (const attachment of historyAttachments(group.agentId, message) ?? []) {
+              const file = chatFileFromUserAttachment(group.agentId, attachment);
+              if (file) {
+                collected.push(makeResourceItem({ file, agentId: group.agentId, agentName: group.name, threadId: thread.thread_id, threadTitle: thread.title, at: Number.isFinite(at) ? at : 0 }));
+              }
+            }
+          }
+        } catch {
+          // One unreadable thread must not blank the library.
+        }
+      }
+    }
+    setItems(mergeResources(collected));
+    setLoading(false);
+  }, [drawerGroups, httpClient, strings.chat.agentName]);
+
+  useEffect(() => {
+    // Loading the library is the external-system sync.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load();
+  }, [load]);
+
+  const visible = useMemo(
+    () => filterResources(items, { category, query, agentId, hidden }),
+    [items, category, query, agentId, hidden],
+  );
+  const agents = useMemo(() => [...new Map(items.map(i => [i.agentId, i.agentName])).entries()], [items]);
+
+  const persistHidden = (next: Set<string>) => {
+    setHidden(next);
+    void expoSecureStorage.set(HIDDEN_KEY, JSON.stringify([...next])).catch(() => undefined);
+  };
+
+  const toggleSelect = (id: string) => {
+    haptics.selection();
+    setSelected(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const removeSelected = () => {
+    persistHidden(new Set([...hidden, ...selected]));
+    setSelected(new Set());
+  };
+
+  const shareSelected = async () => {
+    for (const item of visible.filter(i => selected.has(i.id))) {
+      try {
+        await shareFile(fileSourceFor(item.file, access));
+      } catch {
+        // Keep sharing the rest.
+      }
+    }
+  };
+
+  const iconFor = (item: ResourceItem) =>
+    item.category === 'image' ? (
+      <ImageIcon size={20} color={tokens.accent} />
+    ) : item.category === 'video' ? (
+      <Film size={20} color={tokens.accent} />
+    ) : item.category === 'audio' ? (
+      <Music size={20} color={tokens.accent} />
+    ) : (
+      <File size={20} color={tokens.accent} />
+    );
+
+  return (
+    <View style={[styles.screen, { backgroundColor: tokens.bg }]}>
+      <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
+        <ScreenHeader title={strings.resources.title} onBack={() => router.back()} />
+        <View style={[styles.controls, gutters]}>
+          <SearchField value={query} onChangeText={setQuery} placeholder={strings.resources.search} clearLabel={strings.common.cancel} />
+          <SegmentedControl
+            accessibilityLabel={strings.resources.title}
+            value={category}
+            onChange={setCategory}
+            options={[
+              { id: 'all', label: strings.resources.all },
+              { id: 'image', label: strings.resources.images },
+              { id: 'video', label: strings.resources.videos },
+              { id: 'audio', label: strings.resources.audio },
+              { id: 'file', label: strings.resources.files },
+            ]}
+          />
+          {agents.length > 1 ? (
+            <View style={styles.chips}>
+              <PressableScale accessibilityRole="button" testID="resources-agent-all" onPress={() => setAgentId(null)} style={[styles.chip, { backgroundColor: agentId === null ? tokens.accent : tokens.overlaySubtle }]}>
+                <Text style={{ color: agentId === null ? tokens.textInverse : tokens.textPrimary }}>{strings.resources.all}</Text>
+              </PressableScale>
+              {agents.map(([id, name]) => (
+                <PressableScale key={id} accessibilityRole="button" testID={`resources-agent-${id}`} onPress={() => setAgentId(id)} style={[styles.chip, { backgroundColor: agentId === id ? tokens.accent : tokens.overlaySubtle }]}>
+                  <Text style={{ color: agentId === id ? tokens.textInverse : tokens.textPrimary }}>{name}</Text>
+                </PressableScale>
+              ))}
+            </View>
+          ) : null}
+          {selected.size > 0 ? (
+            <View style={styles.actions}>
+              <Text style={{ color: tokens.textSecondary }}>{strings.resources.selected(selected.size)}</Text>
+              <PressableScale accessibilityRole="button" testID="resources-share" onPress={() => void shareSelected()} style={styles.action}>
+                <Text style={{ color: tokens.accent }}>{strings.resources.share}</Text>
+              </PressableScale>
+              <PressableScale accessibilityRole="button" testID="resources-remove" onPress={removeSelected} style={styles.action}>
+                <Text style={{ color: tokens.danger }}>{strings.resources.remove}</Text>
+              </PressableScale>
+            </View>
+          ) : null}
+        </View>
+        {loading ? (
+          <ActivityIndicator style={styles.loading} color={tokens.accent} />
+        ) : visible.length === 0 ? (
+          <Text style={[styles.empty, { color: tokens.textSecondary }]}>{strings.resources.empty}</Text>
+        ) : (
+          <FlatList
+            data={visible}
+            keyExtractor={item => item.id}
+            contentContainerStyle={[styles.list, gutters, { paddingBottom: tabBarFootprint + 24 }]}
+            showsVerticalScrollIndicator={false}
+            showsHorizontalScrollIndicator={false}
+            renderItem={({ item }) => (
+              <PressableScale
+                accessibilityRole="button"
+                testID={`resource-${item.id}`}
+                onLongPress={() => toggleSelect(item.id)}
+                onPress={() => {
+                  if (selected.size > 0) toggleSelect(item.id);
+                  else if (item.category === 'image') setViewer(viewerImageFor(item.file, access, item.file.name || strings.chat.image));
+                }}
+                style={[styles.row, { backgroundColor: tokens.surface, borderColor: tokens.borderSubtle }]}
+              >
+                <View style={styles.rowHead}>
+                  {iconFor(item)}
+                  <View style={styles.rowTitles}>
+                    <Text numberOfLines={1} style={[styles.name, { color: tokens.textPrimary }]}>{item.file.name || strings.resources.unnamed}</Text>
+                    <Text numberOfLines={1} style={[styles.meta, { color: tokens.textSecondary }]}>
+                      {item.agentName} · {item.threadTitle}
+                      {item.at > 0 ? ` · ${new Date(item.at).toLocaleDateString()}` : ''}
+                    </Text>
+                  </View>
+                  {selected.has(item.id) ? <Check size={20} color={tokens.accent} /> : null}
+                </View>
+                {item.category !== 'image' ? (
+                  <AssistantFiles files={[item.file]} access={access} onOpenImage={setViewer} />
+                ) : null}
+                <PressableScale
+                  accessibilityRole="button"
+                  testID={`resource-open-thread-${item.threadId}`}
+                  onPress={() => router.push({ pathname: '/chat/[threadId]', params: { threadId: item.threadId, agent: item.agentId, title: item.threadTitle } })}
+                  style={styles.openThread}
+                >
+                  <Text style={{ color: tokens.accent }}>{strings.resources.openThread}</Text>
+                </PressableScale>
+              </PressableScale>
+            )}
+          />
+        )}
+      </SafeAreaView>
+      {viewer ? <ImageViewer image={viewer} onClose={() => setViewer(null)} /> : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1 },
+  safe: { flex: 1 },
+  controls: { gap: 12, paddingTop: 8 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: { minHeight: layout.hitTarget, paddingHorizontal: 14, borderRadius: radius.pill, ...continuousCorners, alignItems: 'center', justifyContent: 'center' },
+  actions: { flexDirection: 'row', alignItems: 'center', gap: 16 },
+  action: { minHeight: layout.hitTarget, justifyContent: 'center' },
+  loading: { marginTop: 48 },
+  empty: { ...typeScale.body, textAlign: 'center', marginTop: 48, paddingHorizontal: 24 },
+  list: { gap: 12, paddingTop: 16 },
+  row: { borderRadius: radius.card, ...continuousCorners, borderWidth: StyleSheet.hairlineWidth, padding: 14, gap: 10 },
+  rowHead: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  rowTitles: { flex: 1, gap: 2 },
+  name: { ...typeScale.body, fontWeight: '600' },
+  meta: { ...typeScale.footnote },
+  openThread: { minHeight: layout.hitTarget, justifyContent: 'center', alignSelf: 'flex-start' },
+});

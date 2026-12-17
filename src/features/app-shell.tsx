@@ -613,6 +613,10 @@ export function AppShellProvider({ children }: { children: ReactNode }) {
           router.push('/connect');
           return;
         }
+        if (route === 'resources') {
+          router.push('/resources');
+          return;
+        }
         router.push('/settings');
       },
       loadGroupThreads,
