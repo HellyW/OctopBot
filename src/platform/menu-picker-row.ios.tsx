@@ -34,7 +34,8 @@ export function MenuPickerRow<T extends string>({
         <Text style={[styles.title, { color: t.textBody }]} importantForAccessibility="no">
           {title}
         </Text>
-        <Host matchContents colorScheme={resolvedMode}>
+        {/* ignoreSafeArea: keyboard avoidance is RN's job (see attach-button). */}
+        <Host matchContents ignoreSafeArea="keyboard" colorScheme={resolvedMode}>
           <Picker
             testID={testID}
             selection={value}

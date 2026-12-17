@@ -21,7 +21,10 @@ export function AttachButton({ onPick, settings, disabled: isDisabled }: AttachB
   const { t: strings } = useI18n();
 
   return (
-    <Host matchContents colorScheme={resolvedMode}>
+    // ignoreSafeArea: RN already rides the composer above the keyboard
+    // (KeyboardInsetView); without this the SwiftUI host applies its own
+    // keyboard inset on top and the "+" floats up out of the composer.
+    <Host matchContents ignoreSafeArea="keyboard" colorScheme={resolvedMode}>
       <Menu
         testID="composer-attach"
         label={
