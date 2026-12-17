@@ -9,14 +9,19 @@ import {
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useMemo } from 'react';
-import { View } from 'react-native';
-import Animated from 'react-native-reanimated';
+import { StyleSheet, View } from 'react-native';
+import Animated, {
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+} from 'react-native-reanimated';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { enableFreeze } from 'react-native-screens';
 
 import { AppDrawer } from '@/components/AppDrawer';
 import { DrawerEdgeGesture } from '@/components/DrawerEdgeGesture';
 import { drawerSection } from '@/utils/drawer-section';
+import { drawerMainTransform } from '@/utils/drawer-gesture';
 import { LaunchSplash } from '@/components/LaunchSplash';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { AuthProvider, useAuth } from '@/features/auth';
@@ -78,6 +83,7 @@ function RootNavigator() {
     drawerOpen,
     drawerPresented,
     openDrawer,
+    beginDrawerDrag,
     closeDrawer,
     finishDrawerClose,
     drawerGroups,
@@ -123,6 +129,22 @@ function RootNavigator() {
 
   // Stable across the pathname/drawer re-renders RootNavigator sees.
   const rootStyle = useMemo(() => [APP_ROOT_STYLE, { backgroundColor: tokens.bg }], [tokens.bg]);
+
+  // One open fraction drives drawer panel, scrim and the main surface, so
+  // an edge drag moves all three in the same frame (Muse-style recede:
+  // slight shrink, shift and rounded corners as the drawer arrives).
+  const drawerProgress = useSharedValue(0);
+  const reduceMotion = useReducedMotion();
+  const mainStyle = useAnimatedStyle(() => {
+    if (reduceMotion) {
+      return { transform: [{ scale: 1 }, { translateX: 0 }], borderRadius: 0 };
+    }
+    const t = drawerMainTransform(drawerProgress.get());
+    return {
+      transform: [{ scale: t.scale }, { translateX: t.translateX }],
+      borderRadius: t.borderRadius,
+    };
+  });
 
   const [fontsLoaded, fontError] = useFonts({ SpaceMono_400Regular });
   // A missing font asset must not trap the app behind the splash/gate —
@@ -172,9 +194,9 @@ function RootNavigator() {
           <Animated.View key="app" entering={branchEntering} style={APP_ROOT_STYLE}>
             {/* While the drawer is open the screen behind it is out of reach
                 for VoiceOver and TalkBack, the same as for touch. */}
-            <View
+            <Animated.View
               collapsable={false}
-              style={APP_ROOT_STYLE}
+              style={[APP_ROOT_STYLE, styles.mainSurface, mainStyle]}
               accessibilityElementsHidden={drawerOpen}
               importantForAccessibility={drawerOpen ? 'no-hide-descendants' : 'auto'}
             >
@@ -191,15 +213,21 @@ function RootNavigator() {
               </Stack>
               {/* Device actions waiting on a thread that is not on screen. */}
               <DeviceApprovalBanner />
-            </View>
+            </Animated.View>
             {/* Edge swipe opens the drawer on section roots only: pushed
                 screens keep the system back gesture on the same edge. */}
-            {!drawerPresented && drawerSection(segments) !== null && segments.length <= 2 ? (
-              <DrawerEdgeGesture onOpen={openDrawer} />
+            {!drawerOpen && drawerSection(segments) !== null && segments.length <= 2 ? (
+              <DrawerEdgeGesture
+                progress={drawerProgress}
+                onDragStart={beginDrawerDrag}
+                onOpen={openDrawer}
+                onCancel={finishDrawerClose}
+              />
             ) : null}
             {drawerPresented ? (
               <AppDrawer
                 visible={drawerOpen}
+                progress={drawerProgress}
                 onClose={closeDrawer}
                 onDismissed={finishDrawerClose}
                 activeChat={drawerActiveChat}
@@ -281,3 +309,10 @@ export default function RootLayout() {
     </GestureHandlerRootView>
   );
 }
+
+const styles = StyleSheet.create({
+  // Clips the stack to the animated corner radius while the drawer drags.
+  mainSurface: {
+    overflow: 'hidden',
+  },
+});

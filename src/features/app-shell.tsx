@@ -528,9 +528,8 @@ export function AppShellProvider({ children }: { children: ReactNode }) {
     ],
   );
 
-  const openDrawer = useCallback(() => {
+  const presentDrawer = useCallback(() => {
     setDrawerPresented(true);
-    setDrawerOpen(true);
     // The open conversation's expert, plus every expert whose rows still
     // show a reply or an approval from the last read — those may be over.
     const agentIds = new Set(agentsWithActivity(groupsRef.current));
@@ -543,6 +542,11 @@ export function AppShellProvider({ children }: { children: ReactNode }) {
       refreshAgentThreads(agentId);
     }
   }, [refreshAgentThreads]);
+
+  const openDrawer = useCallback(() => {
+    presentDrawer();
+    setDrawerOpen(true);
+  }, [presentDrawer]);
 
   // While the drawer is up, keep re-reading the experts that have a live row
   // until those states settle. Keyed on the agent list, not the tree, so a
@@ -580,6 +584,7 @@ export function AppShellProvider({ children }: { children: ReactNode }) {
       drawerOpen,
       drawerPresented,
       openDrawer,
+      beginDrawerDrag: presentDrawer,
       closeDrawer,
       finishDrawerClose,
       // Render-level gate keeps the tree empty when signed out.
@@ -623,6 +628,7 @@ export function AppShellProvider({ children }: { children: ReactNode }) {
       drawerOpen,
       drawerPresented,
       openDrawer,
+      presentDrawer,
       closeDrawer,
       finishDrawerClose,
       groups,

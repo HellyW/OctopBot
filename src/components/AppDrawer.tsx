@@ -22,7 +22,9 @@ import Animated, {
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
+  withSpring,
   withTiming,
+  type SharedValue,
 } from 'react-native-reanimated';
 import {
   Blocks,
@@ -53,7 +55,7 @@ import { useI18n } from '@/i18n/I18nProvider';
 import { haptics } from '@/platform/haptics';
 import { TextPrompt } from '@/platform/text-prompt';
 import { countUnreadThreads } from '@/utils/count-unread';
-import { drawerDragProgress, shouldCloseDrawer } from '@/utils/drawer-gesture';
+import { DRAWER_SPRING, drawerDragProgress, drawerSnapTarget } from '@/utils/drawer-gesture';
 import type { DrawerSection } from '@/utils/drawer-section';
 import { filterThreadGroups, isDrawerGroupExpanded, sectionThreads } from '@/utils/drawer-threads';
 import {
@@ -152,6 +154,11 @@ export type DrawerRoute = DrawerSection | 'knowledge' | 'usage' | 'settings' | '
 interface AppDrawerProps {
   /** Requested state; the drawer animates toward it. */
   visible: boolean;
+  /**
+   * Open fraction shared with the edge gesture and the main surface, so a
+   * drag moves panel, scrim and content in the same frame.
+   */
+  progress: SharedValue<number>;
   onClose: () => void;
   /** Fired once the close animation has finished — the parent unmounts then. */
   onDismissed: () => void;
@@ -199,6 +206,7 @@ const chevronTransition = {
  */
 export function AppDrawer({
   visible,
+  progress,
   onClose,
   onDismissed,
   activeChat,
@@ -220,7 +228,6 @@ export function AppDrawer({
   // cutout never sits over the rows.
   const panelWidth = drawerWidth(windowWidth, insets.left);
   const reduceMotion = useReducedMotion();
-  const progress = useSharedValue(0);
   // Open fraction when the current drag began.
   const dragStart = useSharedValue(1);
   const [expandedByAgent, setExpandedByAgent] = useState<Record<string, boolean>>({});
@@ -252,21 +259,38 @@ export function AppDrawer({
     [groups, query, strings.chat.newThread],
   );
 
+  // Mounted closed for an edge drag: do not run the close settle (which
+  // would unmount mid-drag) until the drawer has actually been open.
+  const wasVisible = useRef(false);
   useEffect(() => {
     if (visible) {
-      progress.set(withTiming(1, { duration: motion.sheet, easing: EASE_SHEET }));
+      wasVisible.current = true;
+      // Spring settle: a drag release hands its velocity to the panel
+      // instead of restarting from a fixed curve. Reduce Motion fades.
+      progress.set(
+        reduceMotion
+          ? withTiming(1, { duration: motion.sheet, easing: EASE_SHEET })
+          : withSpring(1, DRAWER_SPRING),
+      );
+      return;
+    }
+    if (!wasVisible.current) {
       return;
     }
     // The search keyboard must not outlive the panel.
     Keyboard.dismiss();
+    const settle = (finished?: boolean) => {
+      'worklet';
+      if (finished) {
+        scheduleOnRN(onDismissed);
+      }
+    };
     progress.set(
-      withTiming(0, { duration: 240, easing: EASE_SHEET }, finished => {
-        if (finished) {
-          scheduleOnRN(onDismissed);
-        }
-      }),
+      reduceMotion
+        ? withTiming(0, { duration: 240, easing: EASE_SHEET }, settle)
+        : withSpring(0, DRAWER_SPRING, settle),
     );
-  }, [visible, progress, onDismissed]);
+  }, [visible, progress, onDismissed, reduceMotion]);
 
   // Android hardware back closes the drawer before it leaves the screen.
   useEffect(() => {
@@ -305,13 +329,12 @@ export function AppDrawer({
         })
         .onEnd(event => {
           'worklet';
-          const dragged = (dragStart.get() - progress.get()) * panelWidth;
-          if (shouldCloseDrawer(dragged, event.velocityX)) {
-            // `visible` flips and the effect above animates the rest of the way.
+          if (drawerSnapTarget(progress.get(), event.velocityX, panelWidth) === 0) {
+            // `visible` flips and the effect above springs the rest shut.
             scheduleOnRN(onClose);
             return;
           }
-          progress.set(withTiming(1, { duration: motion.state, easing: EASE_SHEET }));
+          progress.set(withSpring(1, { ...DRAWER_SPRING, velocity: event.velocityX / panelWidth }));
         })
         .onFinalize((_event, success) => {
           'worklet';
@@ -319,7 +342,7 @@ export function AppDrawer({
           // winning) never reaches onEnd — without this the panel would
           // stay parked mid-drag.
           if (!success) {
-            progress.set(withTiming(1, { duration: motion.state, easing: EASE_SHEET }));
+            progress.set(withSpring(1, DRAWER_SPRING));
           }
         }),
     [dragStart, onClose, panelWidth, progress, visible],

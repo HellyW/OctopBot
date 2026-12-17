@@ -20,6 +20,8 @@ export interface AppShellValue {
    */
   drawerPresented: boolean;
   openDrawer: () => void;
+  /** Edge drag began: mount the drawer (still closed) so it can follow. */
+  beginDrawerDrag: () => void;
   closeDrawer: () => void;
   /** Called by the drawer once its close animation completes. */
   finishDrawerClose: () => void;
