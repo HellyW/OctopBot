@@ -107,3 +107,24 @@ export function hitlFromHistory(
     calls: parsed.calls,
   };
 }
+
+/**
+ * True when a live frame says the turn paused for the user but this screen
+ * holds no approval card to answer it with — the `hitl_required` frame was
+ * missed (socket down or app backgrounded while the pause happened) and the
+ * pause must be re-read from history (`hitl_pending`) to sync the card.
+ * With a card already on screen there is nothing to sync.
+ */
+export function hitlSyncNeeded(frame: unknown, hasPendingCard: boolean): boolean {
+  if (hasPendingCard || typeof frame !== 'object' || frame === null) {
+    return false;
+  }
+  const fields = frame as { type?: unknown; phase?: unknown; hitl_paused?: unknown };
+  if (fields.type === 'turn.resumed') {
+    return fields.phase === 'hitl_paused';
+  }
+  if (fields.type === 'done' || fields.type === 'turn.ended') {
+    return fields.hitl_paused === true;
+  }
+  return false;
+}
