@@ -2,6 +2,7 @@ import {
   HISTORY_RETRY_MAX_ATTEMPTS,
   historyRetryDelay,
   hitlFromHistory,
+  hitlSyncNeeded,
   normalizeHistoryPage,
 } from '../history-load';
 import { emptyProcessCounts } from '../process-counts';
@@ -336,5 +337,28 @@ describe('reopening a thread while a reply is running', () => {
     });
     expect(state.resumed).toBeNull();
     expect(state.turns[state.turns.length - 1]).toMatchObject({ kind: 'user', text: 'go' });
+  });
+});
+
+describe('hitlSyncNeeded', () => {
+  it('asks for a history re-read when a pause is reported without a card', () => {
+    // The subscribe baseline after a reconnect that missed `hitl_required`.
+    expect(hitlSyncNeeded({ type: 'turn.resumed', phase: 'hitl_paused' }, false)).toBe(true);
+    expect(hitlSyncNeeded({ type: 'done', hitl_paused: true }, false)).toBe(true);
+    expect(hitlSyncNeeded({ type: 'turn.ended', hitl_paused: true }, false)).toBe(true);
+  });
+
+  it('stays quiet when the card is already on screen', () => {
+    expect(hitlSyncNeeded({ type: 'turn.resumed', phase: 'hitl_paused' }, true)).toBe(false);
+    expect(hitlSyncNeeded({ type: 'done', hitl_paused: true }, true)).toBe(false);
+  });
+
+  it('ignores frames that do not report a pause', () => {
+    expect(hitlSyncNeeded({ type: 'turn.resumed', phase: 'streaming' }, false)).toBe(false);
+    expect(hitlSyncNeeded({ type: 'done' }, false)).toBe(false);
+    expect(hitlSyncNeeded({ type: 'done', hitl_paused: false }, false)).toBe(false);
+    expect(hitlSyncNeeded({ type: 'token', content: 'hi' }, false)).toBe(false);
+    expect(hitlSyncNeeded(null, false)).toBe(false);
+    expect(hitlSyncNeeded('hitl_paused', false)).toBe(false);
   });
 });

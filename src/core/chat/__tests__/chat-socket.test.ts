@@ -54,7 +54,7 @@ function closeEvent(code: number): CloseEvent {
   return event as CloseEvent;
 }
 
-function makeSocket() {
+function makeSocket(overrides: Partial<ConstructorParameters<typeof ChatSocket>[0]> = {}) {
   const statuses: { status: ChatConnectionStatus; detail?: string }[] = [];
   const frames: unknown[] = [];
   const socket = new ChatSocket({
@@ -68,6 +68,7 @@ function makeSocket() {
     // Pinned so the scenarios below do not depend on production defaults.
     heartbeatMs: 30_000,
     pongTimeoutMs: 10_000,
+    ...overrides,
   });
   return { socket, statuses, frames };
 }
@@ -757,6 +758,85 @@ describe('ChatSocket heartbeat', () => {
       call_id: 'c1',
       output: { events: [] },
     });
+    socket.close();
+  });
+
+  it('treats a handshake that never completes as refused and retries', async () => {
+    jest.useFakeTimers();
+    const { socket, statuses } = makeSocket({ handshakeTimeoutMs: 5_000 });
+    const connecting = socket.connect();
+    const rejected = expect(connecting).rejects.toThrow('connection refused');
+    await Promise.resolve();
+    expect(FakeSocket.created).toHaveLength(1);
+    // Neither open nor close ever arrives (stalled upgrade).
+    await jest.advanceTimersByTimeAsync(5_000);
+    await rejected;
+    expect(statuses.at(-1)?.status).toBe('reconnecting');
+    await jest.advanceTimersByTimeAsync(10);
+    expect(FakeSocket.created).toHaveLength(2);
+    FakeSocket.created[1].open();
+    expect(statuses.at(-1)?.status).toBe('open');
+    socket.close();
+  });
+
+  it('keeps backing off while the connection flaps, resets after a stable run', async () => {
+    jest.useFakeTimers();
+    const { socket, statuses } = makeSocket({ stableConnectionMs: 1_000 });
+    const connecting = socket.connect();
+    await Promise.resolve();
+    FakeSocket.created[0].open();
+    await connecting;
+    // Opens then drops at once, twice: delays grow 10ms -> 20ms instead of
+    // restarting at 10ms on every accept-then-drop cycle.
+    FakeSocket.created[0].serverClose(1006);
+    expect(statuses.at(-1)?.detail).toContain('in 10ms');
+    await jest.advanceTimersByTimeAsync(10);
+    FakeSocket.created[1].open();
+    FakeSocket.created[1].serverClose(1006);
+    expect(statuses.at(-1)?.detail).toContain('in 20ms');
+    await jest.advanceTimersByTimeAsync(20);
+    FakeSocket.created[2].open();
+    // This one stays up past the stable window: backoff resets.
+    await jest.advanceTimersByTimeAsync(1_500);
+    FakeSocket.created[2].serverClose(1006);
+    expect(statuses.at(-1)?.detail).toContain('in 10ms');
+    socket.close();
+  });
+
+  it('recovers after the token lookup fails instead of caching the rejection', async () => {
+    let calls = 0;
+    const { socket, statuses } = makeSocket({
+      tokenFactory: () => {
+        calls += 1;
+        return calls === 1
+          ? Promise.reject(new Error('storage unavailable'))
+          : Promise.resolve('t');
+      },
+    });
+    await expect(socket.connect()).rejects.toThrow('storage unavailable');
+    expect(statuses.at(-1)?.status).toBe('closed');
+    const connecting = socket.connect();
+    await Promise.resolve();
+    expect(FakeSocket.created).toHaveLength(1);
+    FakeSocket.created[0].open();
+    await connecting;
+    expect(statuses.at(-1)?.status).toBe('open');
+    socket.close();
+  });
+
+  it('reports a frame unsent instead of throwing when the platform socket is closing', async () => {
+    const { socket, statuses } = makeSocket();
+    const connecting = socket.connect();
+    await Promise.resolve();
+    const first = FakeSocket.created[0];
+    first.open();
+    await connecting;
+    first.send = () => {
+      throw new Error('InvalidStateError');
+    };
+    expect(socket.ping()).toBe(false);
+    // The forced close schedules a reconnect rather than leaving a zombie.
+    expect(statuses.at(-1)?.status).toBe('reconnecting');
     socket.close();
   });
 });

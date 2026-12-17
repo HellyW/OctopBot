@@ -21,6 +21,14 @@ export interface ChatSocketOptions {
   pongTimeoutMs?: number;
   /** Retries for a socket that has never opened (blip at connect, server restarting). */
   initialAttempts?: number;
+  /** How long a handshake may stay unfinished before it counts as refused. */
+  handshakeTimeoutMs?: number;
+  /**
+   * How long a connection must stay open before the reconnect backoff resets.
+   * A socket that opens and drops again inside this window is flapping, so
+   * its next retry keeps backing off instead of restarting at the first delay.
+   */
+  stableConnectionMs?: number;
   /** Label used in the connection diagnostics log; defaults to the chat socket. */
   name?: ConnectionSocket;
   /**
@@ -39,6 +47,11 @@ const AUTH_CLOSE_CODE = 4001;
 const HEARTBEAT_MS = 20_000;
 const PONG_TIMEOUT_MS = 8_000;
 const INITIAL_ATTEMPTS = 6;
+// A handshake that never completes (proxy accepted the TCP connection but
+// the upgrade stalls, radio half-up) would otherwise sit in `connecting`
+// forever: no open, no close, no retry. Bound it like a refused handshake.
+const HANDSHAKE_TIMEOUT_MS = 15_000;
+const STABLE_CONNECTION_MS = 10_000;
 
 /**
  * Chat WebSocket with application-level heartbeat and backoff reconnect.
@@ -58,7 +71,13 @@ export class ChatSocket {
   private readonly options: Required<
     Pick<
       ChatSocketOptions,
-      'reconnectDelaysMs' | 'heartbeatMs' | 'pongTimeoutMs' | 'initialAttempts' | 'name'
+      | 'reconnectDelaysMs'
+      | 'heartbeatMs'
+      | 'pongTimeoutMs'
+      | 'initialAttempts'
+      | 'handshakeTimeoutMs'
+      | 'stableConnectionMs'
+      | 'name'
     >
   > &
     ChatSocketOptions;
@@ -68,6 +87,9 @@ export class ChatSocket {
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private pongTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When the current socket opened; null while it has not (or no longer). */
+  private openedAt: number | null = null;
   /** Set after a ping; cleared on pong. True at the next tick ⇒ dead socket. */
   private awaitingPong = false;
   private state: ChatConnectionStatus = 'idle';
@@ -93,6 +115,8 @@ export class ChatSocket {
       heartbeatMs: HEARTBEAT_MS,
       pongTimeoutMs: PONG_TIMEOUT_MS,
       initialAttempts: INITIAL_ATTEMPTS,
+      handshakeTimeoutMs: HANDSHAKE_TIMEOUT_MS,
+      stableConnectionMs: STABLE_CONNECTION_MS,
       name: 'chat',
       ...options,
     };
@@ -161,7 +185,20 @@ export class ChatSocket {
   private async openSocket(): Promise<void> {
     const generation = this.connectGeneration;
     this.setStatus('connecting');
-    const token = await this.options.tokenFactory();
+    let token: string | null;
+    try {
+      token = await this.options.tokenFactory();
+    } catch (error) {
+      // A token lookup failure must not poison the shared connect promise:
+      // every later connect() would re-throw the same rejection and the
+      // socket could never recover without being rebuilt.
+      if (generation === this.connectGeneration) {
+        this.clearConnectPromiseIfCurrent(generation);
+        this.closedBy = 'retries';
+        this.setStatus('closed', 'connection setup failed');
+      }
+      throw error;
+    }
     if (generation !== this.connectGeneration) {
       this.clearConnectPromiseIfCurrent(generation);
       throw new Error('connect aborted');
@@ -171,9 +208,17 @@ export class ChatSocket {
       this.setStatus('unauthorized');
       throw new Error('no access token');
     }
-    const url = this.wsUrl(this.options.baseUrl, this.options.path, token);
-    const factory = this.options.socketFactory ?? ((u: string) => new WebSocket(u));
-    const socket = factory(url);
+    let socket: WebSocket;
+    try {
+      const url = this.wsUrl(this.options.baseUrl, this.options.path, token);
+      const factory = this.options.socketFactory ?? ((u: string) => new WebSocket(u));
+      socket = factory(url);
+    } catch (error) {
+      this.clearConnectPromiseIfCurrent(generation);
+      this.closedBy = 'retries';
+      this.setStatus('closed', 'connection setup failed');
+      throw error;
+    }
     if (generation !== this.connectGeneration) {
       this.clearConnectPromiseIfCurrent(generation);
       try {
@@ -206,10 +251,14 @@ export class ChatSocket {
         return;
       }
       opened = true;
+      this.clearHandshakeTimer();
+      this.openedAt = Date.now();
       this.openCount += 1;
       this.everOpened = true;
       this.closedBy = null;
-      this.attempt = 0;
+      // The backoff resets only once this connection proves stable (see
+      // the close handler): resetting here would let an accept-then-drop
+      // server be retried at the first delay forever.
       this.awaitingPong = false;
       this.setStatus('open');
       this.startHeartbeat();
@@ -237,7 +286,13 @@ export class ChatSocket {
       }
     });
 
-    socket.addEventListener('close', event => {
+    let closeHandled = false;
+    const handleClose = (event: CloseEvent) => {
+      if (closeHandled) {
+        return;
+      }
+      closeHandled = true;
+      this.clearHandshakeTimer();
       if (!isCurrent() && generation !== this.connectGeneration) {
         // Stale socket from an aborted generation — ignore entirely.
         settleFail(new Error('connect aborted'));
@@ -284,9 +339,39 @@ export class ChatSocket {
       // network switch, server restarting): reject the caller so the UI is
       // not blocked, but keep retrying in the background so the thread
       // recovers on its own.
+      // A connection that stayed up past the stable window earns a fresh
+      // backoff; a flap keeps the attempt count it had.
+      if (
+        opened &&
+        this.openedAt !== null &&
+        Date.now() - this.openedAt >= this.options.stableConnectionMs
+      ) {
+        this.attempt = 0;
+      }
+      this.openedAt = null;
       settleFail(new Error('connection refused'));
       this.scheduleReconnect(closeDetail(event));
-    });
+    };
+    socket.addEventListener('close', handleClose);
+
+    // Bound the handshake: a socket stuck in `connecting` gets closed and,
+    // if the platform never delivers the close event for it, the refusal
+    // path runs anyway so the retry loop takes over.
+    this.clearHandshakeTimer();
+    this.handshakeTimer = setTimeout(() => {
+      this.handshakeTimer = null;
+      if (opened || closeHandled || !isCurrent()) {
+        return;
+      }
+      try {
+        socket.close();
+      } catch {
+        // ignore — the forced refusal below still runs
+      }
+      if (!closeHandled && isCurrent()) {
+        handleClose({ code: 1006, reason: 'handshake timeout' } as CloseEvent);
+      }
+    }, this.options.handshakeTimeoutMs);
 
     socket.addEventListener('error', () => {
       // The close event follows with the actionable code; nothing to do here.
@@ -346,6 +431,8 @@ export class ChatSocket {
     this.closedBy = 'client';
     this.setStatus('closed');
     this.stopHeartbeat();
+    this.clearHandshakeTimer();
+    this.openedAt = null;
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -451,6 +538,8 @@ export class ChatSocket {
       this.reconnectTimer = null;
     }
     this.stopHeartbeat();
+    this.clearHandshakeTimer();
+    this.openedAt = null;
     const socket = this.socket;
     this.socket = null;
     try {
@@ -473,8 +562,28 @@ export class ChatSocket {
     if (this.state !== 'open' || this.socket === null) {
       return false;
     }
-    this.socket.send(JSON.stringify(frame));
+    try {
+      this.socket.send(JSON.stringify(frame));
+    } catch {
+      // The platform socket is already closing/closed even though no close
+      // event landed yet. Report the frame as unsent and force the close
+      // path so a reconnect is scheduled instead of throwing into callers
+      // (heartbeat, send) that only expect a boolean.
+      try {
+        this.socket.close();
+      } catch {
+        // ignore
+      }
+      return false;
+    }
     return true;
+  }
+
+  private clearHandshakeTimer(): void {
+    if (this.handshakeTimer !== null) {
+      clearTimeout(this.handshakeTimer);
+      this.handshakeTimer = null;
+    }
   }
 
   private scheduleReconnect(reason?: string): void {

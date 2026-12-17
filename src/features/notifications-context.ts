@@ -32,6 +32,13 @@ export interface NotificationsValue {
    */
   notifyReply: (agentId: string, threadId: string, markdown: string, title?: string | null) => void;
   /**
+   * Posts a system notification for a turn paused on approval while the user
+   * is not looking at that thread (app backgrounded or another screen up).
+   * Tapping it opens the thread, where the approval card can be answered.
+   * Never prompts for permission, same as `notifyReply`.
+   */
+  notifyApproval: (agentId: string, threadId: string, title?: string | null) => void;
+  /**
    * Contextual one-shot permission ask while the app is foregrounded —
    * called when the user has a reason to want notifications (just sent a
    * message, a push arrived).

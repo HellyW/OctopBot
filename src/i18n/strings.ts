@@ -327,6 +327,8 @@ const zh = {
   },
   notifications: {
     defaultTitle: 'Octop 提醒',
+    approvalTitle: '等待你的审批',
+    approvalBody: '有操作暂停等待确认，点开处理。',
     askTitle: '开启通知？',
     askBody: '专家有新消息或定时任务有结果时提醒你。',
     notNow: '暂不',
@@ -1428,6 +1430,8 @@ const en: Dict = {
   },
   notifications: {
     defaultTitle: 'Octop alert',
+    approvalTitle: 'Approval needed',
+    approvalBody: 'An action is paused waiting for your confirmation. Tap to review.',
     askTitle: 'Enable notifications?',
     askBody: 'Get notified when an expert replies or a routine finishes.',
     notNow: 'Not now',

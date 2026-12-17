@@ -70,6 +70,7 @@ import { forkRequest } from '@/core/chat/fork';
 import {
   historyRetryDelay,
   hitlFromHistory,
+  hitlSyncNeeded,
   normalizeHistoryPage,
   type HistorySnapshot,
 } from '@/core/chat/history-load';
@@ -257,7 +258,8 @@ export default function ThreadScreen() {
     drawerGroups,
     reportThreadActivity,
   } = useAppShell();
-  const { clearLiveUnread, notifyReply, askPermissionInContext } = useNotifications();
+  const { clearLiveUnread, notifyReply, notifyApproval, askPermissionInContext } =
+    useNotifications();
   const deviceTools = useDeviceTools();
   const readAloud = useReadAloud();
   const [voiceMode, setVoiceMode] = useState(false);
@@ -506,6 +508,7 @@ export default function ThreadScreen() {
   const [notice, setNotice] = useState<string | null>(null);
   const ensureThreadRef = useRef<(() => Promise<string | null>) | null>(null);
   const reloadHistoryRef = useRef<(() => Promise<void>) | null>(null);
+  const lastStatusRef = useRef<ChatConnectionStatus>('idle');
   const nearBottomRef = useRef(true);
   const contentHeightRef = useRef(0);
   const scrollEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -793,6 +796,21 @@ export default function ThreadScreen() {
         typeof frameThread === 'string' &&
         threadRef.current !== null &&
         frameThread !== threadRef.current;
+      if (!foreign && hitlSyncNeeded(frame, chatRef.current.hitl !== null)) {
+        // The pause was reported without its card: `hitl_required` was
+        // missed while the socket was down or the app backgrounded.
+        // Re-read history so `hitl_pending` restores the answerable card.
+        void reloadHistoryRef.current?.();
+      }
+      if (
+        !foreign &&
+        frame.type === 'hitl_required' &&
+        (AppState.currentState !== 'active' || !navigation.isFocused())
+      ) {
+        // Paused for approval while the user is not looking at this thread:
+        // announce it, or the action waits silently inside the conversation.
+        notifyApproval(agentId, threadRef.current ?? '', replyTitleRef.current);
+      }
       if (!foreign) {
         const cue = replyHapticsRef.current.onFrame(frame);
         if (cue) {
@@ -878,7 +896,15 @@ export default function ThreadScreen() {
         receivedAt: Date.now(),
       });
     },
-    [flushTokens, notifyReply, agentId, playReplyHaptic, refreshRuntime, navigation],
+    [
+      flushTokens,
+      notifyReply,
+      notifyApproval,
+      agentId,
+      playReplyHaptic,
+      refreshRuntime,
+      navigation,
+    ],
   );
 
   // httpClient flows through a ref: identity changes (logout, URL switch)
@@ -938,8 +964,22 @@ export default function ThreadScreen() {
         }
       },
       onStatus: status => {
-        if (!disposed) {
-          setConnection(status);
+        if (disposed) {
+          return;
+        }
+        const previous = lastStatusRef.current;
+        lastStatusRef.current = status;
+        setConnection(status);
+        if (
+          previous === 'reconnecting' &&
+          status === 'open' &&
+          threadRef.current &&
+          !chatRef.current.busy
+        ) {
+          // Back after a drop with nothing streaming: frames missed while
+          // down (a finished reply, an approval pause) only exist in
+          // history now, so resync instead of showing the stale snapshot.
+          void reloadHistoryRef.current?.();
         }
       },
     });
@@ -969,11 +1009,13 @@ export default function ThreadScreen() {
 
     // A reply that was running when the thread opened has finished: its
     // prompt and stored answer are in history now, so read the newest page.
+    let reloadInFlight = false;
     const reloadHistory = async () => {
       const threadId = threadRef.current;
-      if (!threadId) {
+      if (!threadId || reloadInFlight) {
         return;
       }
+      reloadInFlight = true;
       try {
         const page = normalizeHistoryPage(
           await new ThreadsApi(httpClientRef.current).history(agentId, threadId, {
@@ -986,6 +1028,8 @@ export default function ThreadScreen() {
         }
       } catch {
         // The streamed reply stays on screen; reopening the thread shows its prompt.
+      } finally {
+        reloadInFlight = false;
       }
     };
     reloadHistoryRef.current = reloadHistory;

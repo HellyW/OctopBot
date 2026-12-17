@@ -268,6 +268,32 @@ export function NotificationsProvider({
     [enabled, strings.notifications],
   );
 
+  // A turn paused for approval while the user is elsewhere: without this
+  // the pause only exists inside the thread, so nothing tells them an
+  // action is waiting. The tap deep-links back to the approval card.
+  const notifyApproval = useCallback(
+    (agentId: string, threadId: string, title?: string | null) => {
+      if (!enabled || !threadId) {
+        return;
+      }
+      void (async () => {
+        const status = await localNotifications.getPermissionStatus();
+        setPermission(status);
+        if (status !== 'granted') {
+          return;
+        }
+        await localNotifications.presentLocal({
+          title: strings.notifications.approvalTitle,
+          body: title?.trim()
+            ? `${title.trim()} · ${strings.notifications.approvalBody}`
+            : strings.notifications.approvalBody,
+          data: { agentId, threadId, title: title ?? '' },
+        });
+      })();
+    },
+    [enabled, strings.notifications],
+  );
+
   // Latest handler into the ref after commit — never during render.
   useEffect(() => {
     handlePushRef.current = handlePush;
@@ -325,6 +351,7 @@ export function NotificationsProvider({
       liveUnread,
       clearLiveUnread,
       notifyReply,
+      notifyApproval,
       askPermissionInContext,
     }),
     [
@@ -336,6 +363,7 @@ export function NotificationsProvider({
       liveUnread,
       clearLiveUnread,
       notifyReply,
+      notifyApproval,
       askPermissionInContext,
     ],
   );

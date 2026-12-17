@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Alert } from 'react-native';
+import { Alert, AppState } from 'react-native';
 import { useNavigationContainerRef, useRouter } from 'expo-router';
 
 import type { DrawerRoute, DrawerTaskGroup, DrawerThread } from '@/components/AppDrawer';
@@ -560,6 +560,18 @@ export function AppShellProvider({ children }: { children: ReactNode }) {
     }, LIVE_REFRESH_MS);
     return () => clearInterval(timer);
   }, [drawerPresented, liveAgentsKey, refreshAgentThreads]);
+  // Foreground return: approvals and replies that landed while the app was
+  // backgrounded were never announced on the session socket, so the drawer
+  // badges (needs-answer included) would stay stale until the drawer opens.
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') {
+        reload();
+      }
+    });
+    return () => subscription.remove();
+  }, [reload]);
+
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
   const finishDrawerClose = useCallback(() => setDrawerPresented(false), []);
 
