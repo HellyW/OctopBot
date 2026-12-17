@@ -126,3 +126,15 @@ export function confirmOpenAppActionUrl(url: string, copy: LinkConfirmCopy): boo
   ]);
   return false;
 }
+
+/** Open an https/app URL after the in-conversation approval card. */
+export function openExternalUrl(url: string): Promise<'opened' | 'unsupported'> {
+  const target = url.trim();
+  if (!/^(https?:|[a-z][a-z0-9+.-]*:)/i.test(target) || /^(javascript|data|file):/i.test(target)) {
+    return Promise.resolve('unsupported');
+  }
+  return Linking.openURL(target).then(
+    () => 'opened' as const,
+    () => 'unsupported' as const,
+  );
+}

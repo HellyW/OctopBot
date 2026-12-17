@@ -29,6 +29,14 @@ export interface DeviceToolCardCopy {
   days: string;
   limit: string;
   allDay: string;
+  listReminders: string;
+  createReminder: string;
+  completeReminder: string;
+  scheduleNotify: string;
+  readClipboard: string;
+  writeClipboard: string;
+  openUrl: string;
+  navigate: string;
 }
 
 export interface DeviceToolCardText {
@@ -187,6 +195,29 @@ export function formatDeviceToolCall(
       }
       break;
     }
+    case 'reminders.list': summary = copy.listReminders; break;
+    case 'reminders.create': {
+      summary = fill(copy.createReminder, { title: str(rec, 'title') ?? '' });
+      const due = str(rec, 'due'); const parts = due ? localParts(due) : null;
+      if (parts) lines.push(fill(copy.time, { range: `${parts.date} ${parts.clock}` }));
+      break;
+    }
+    case 'reminders.complete': summary = fill(copy.completeReminder, { id: str(rec, 'id') ?? '' }); break;
+    case 'notify.schedule': {
+      summary = fill(copy.scheduleNotify, { title: str(rec, 'title') ?? '' });
+      const at = str(rec, 'at'); const parts = at ? localParts(at) : null;
+      if (parts) lines.push(fill(copy.time, { range: `${parts.date} ${parts.clock}` }));
+      const body = str(rec, 'body'); if (body) lines.push(fill(copy.body, { body }));
+      break;
+    }
+    case 'clipboard.read': summary = copy.readClipboard; break;
+    case 'clipboard.write': {
+      summary = copy.writeClipboard;
+      const text = str(rec, 'text'); if (text) lines.push(fill(copy.body, { body: text }));
+      break;
+    }
+    case 'app.open_url': summary = fill(copy.openUrl, { url: str(rec, 'url') ?? '' }); break;
+    case 'maps.navigate': summary = fill(copy.navigate, { destination: str(rec, 'destination') ?? '' }); break;
     case 'sms.read': {
       summary = copy.readSms;
       const query = str(rec, 'query');

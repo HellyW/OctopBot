@@ -34,8 +34,16 @@ describe('device tool specs', () => {
       'sms.read',
       'sms.send',
       'mail.compose',
+      'reminders.list',
+      'reminders.create',
+      'reminders.complete',
+      'notify.schedule',
+      'clipboard.read',
+      'clipboard.write',
+      'app.open_url',
+      'maps.navigate',
     ]);
-    const reads = new Set(['calendar.list_events', 'contacts.search', 'sms.read']);
+    const reads = new Set(['calendar.list_events', 'contacts.search', 'sms.read', 'reminders.list']);
     for (const spec of DEVICE_TOOL_SPECS) {
       expect(spec.requiresConfirmation).toBe(!reads.has(spec.name));
     }
@@ -67,6 +75,14 @@ describe('device tool specs', () => {
         readSms: async () => [],
         sendSms: async () => ({ status: 'sent' }),
         call: async () => ({ status: 'placed' }),
+        listReminders: async () => [],
+        createReminder: async () => ({ id: 'r1' }),
+        completeReminder: async () => ({ id: 'r1' }),
+        scheduleNotify: async () => ({ id: 'n1' }),
+        readClipboard: async () => ({ text: '' }),
+        writeClipboard: async () => ({ status: 'copied' as const }),
+        openUrl: async () => ({ status: 'opened' as const }),
+        navigate: async () => ({ status: 'opened' as const }),
       }),
     );
     expect(full.map(tool => tool.name)).toEqual(DEVICE_TOOL_SPECS.map(spec => spec.name));
@@ -243,7 +259,7 @@ describe('dispatchDeviceTool', () => {
 });
 
 describe('consentedDeviceTools', () => {
-  const none = { calendar: false, contacts: false, sms: false, actions: false };
+  const none = { calendar: false, contacts: false, sms: false, actions: false, reminders: false, notify: false, clipboard: false };
 
   it('advertises nothing when every capability is off', () => {
     expect(consentedDeviceTools(DEVICE_TOOL_SPECS, none)).toEqual([]);
@@ -253,7 +269,7 @@ describe('consentedDeviceTools', () => {
     const names = consentedDeviceTools(DEVICE_TOOL_SPECS, { ...none, actions: true }).map(
       tool => tool.name,
     );
-    expect(names).toEqual(['phone.dial', 'phone.call', 'sms.compose', 'mail.compose']);
+    expect(names).toEqual(['phone.dial', 'phone.call', 'sms.compose', 'mail.compose', 'app.open_url', 'maps.navigate']);
   });
 
   it('maps each other switch to its own tools', () => {
@@ -267,5 +283,8 @@ describe('consentedDeviceTools', () => {
     ]);
     expect(names({ ...none, contacts: true })).toEqual(['contacts.search']);
     expect(names({ ...none, sms: true })).toEqual(['sms.read', 'sms.send']);
+    expect(names({ ...none, reminders: true })).toEqual(['reminders.list', 'reminders.create', 'reminders.complete']);
+    expect(names({ ...none, notify: true })).toEqual(['notify.schedule']);
+    expect(names({ ...none, clipboard: true })).toEqual(['clipboard.read', 'clipboard.write']);
   });
 });

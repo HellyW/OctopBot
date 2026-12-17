@@ -22,6 +22,14 @@ const copy: DeviceToolCardCopy = {
   days: 'Next {days} days',
   limit: 'Newest {limit} messages',
   allDay: 'all day',
+  listReminders: 'Read reminders',
+  createReminder: 'Create reminder: {title}',
+  completeReminder: 'Complete reminder {id}',
+  scheduleNotify: 'Schedule notification: {title}',
+  readClipboard: 'Read clipboard',
+  writeClipboard: 'Copy to clipboard',
+  openUrl: 'Open link: {url}',
+  navigate: 'Navigate to: {destination}',
 };
 
 describe('formatDeviceToolCall', () => {
@@ -104,5 +112,12 @@ describe('formatDeviceToolCall', () => {
     expect(
       formatDeviceToolCall('calendar.create_event', { title: 'X', start: 'nope' }, copy),
     ).toEqual({ summary: 'Create event: X' });
+  });
+});
+
+describe('new device tools copy', () => {
+  it('renders reminder and notify cards', () => {
+    expect(formatDeviceToolCall('reminders.create', { title: 'Buy milk' }, copy).summary).toBe('Create reminder: Buy milk');
+    expect(formatDeviceToolCall('maps.navigate', { destination: 'Home' }, copy).summary).toBe('Navigate to: Home');
   });
 });

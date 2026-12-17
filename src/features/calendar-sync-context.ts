@@ -15,6 +15,9 @@ export interface DeviceConsent {
   contacts: boolean;
   actions: boolean;
   sms: boolean;
+  reminders: boolean;
+  notify: boolean;
+  clipboard: boolean;
 }
 
 export interface CalendarSyncValue {

@@ -13,3 +13,7 @@ export async function copyText(text: string): Promise<boolean> {
     return false;
   }
 }
+
+export async function readClipboardText(): Promise<string> {
+  try { return await Clipboard.getStringAsync(); } catch { return ''; }
+}

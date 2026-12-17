@@ -36,6 +36,7 @@ export interface LocalNotifications {
   requestPermission: () => Promise<NotificationPermissionState>;
   getPermissionStatus: () => Promise<NotificationPermissionState>;
   presentLocal: (payload: LocalNotificationPayload) => Promise<void>;
+  scheduleLocal: (payload: LocalNotificationPayload & { at: Date }) => Promise<string>;
   setBadgeCount: (count: number) => Promise<void>;
   /** Fires when the user taps a notification (warm or cold start). */
   onTap: (callback: (tap: NotificationTap) => void) => () => void;
@@ -76,6 +77,7 @@ const noopNotifications: LocalNotifications = {
   requestPermission: async () => 'denied',
   getPermissionStatus: async () => 'denied',
   presentLocal: async () => undefined,
+  scheduleLocal: async () => { throw new Error('notifications unsupported'); },
   setBadgeCount: async () => undefined,
   onTap: () => () => undefined,
   getInitialTap: async () => null,
@@ -149,6 +151,15 @@ const expoNotifications: LocalNotifications = {
     } catch {
       // Presentation is best-effort; the in-app signal already fired.
     }
+  },
+  scheduleLocal: async payload => {
+    if (!supported) throw new Error('notifications unsupported');
+    const perm = await ExpoNotifications.getPermissionsAsync();
+    if (perm.status !== 'granted') throw new Error('notification permission not granted');
+    return ExpoNotifications.scheduleNotificationAsync({
+      content: { title: payload.title, body: payload.body, data: payload.data ?? {} },
+      trigger: { type: ExpoNotifications.SchedulableTriggerInputTypes.DATE, date: payload.at, channelId: 'alerts' },
+    });
   },
   setBadgeCount: async count => {
     if (!supported) {

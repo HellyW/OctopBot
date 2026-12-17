@@ -21,7 +21,15 @@ export type DeviceToolName =
   | 'sms.compose'
   | 'sms.read'
   | 'sms.send'
-  | 'mail.compose';
+  | 'mail.compose'
+  | 'reminders.list'
+  | 'reminders.create'
+  | 'reminders.complete'
+  | 'notify.schedule'
+  | 'clipboard.read'
+  | 'clipboard.write'
+  | 'app.open_url'
+  | 'maps.navigate';
 
 export interface ListEventsInput {
   /** Window length in days from now (1..30). Defaults to 7. */
@@ -85,6 +93,10 @@ export interface ComposeMailInput {
   body?: string;
 }
 
+export interface CreateReminderInput { title: string; due?: string; notes?: string }
+export interface ScheduleNotifyInput { title: string; body?: string; at: string }
+export interface DeviceReminder { id: string; title: string; due: number | null; completed: boolean }
+
 export interface DeviceCalendarEvent {
   id: string;
   title: string;
@@ -129,6 +141,14 @@ export interface DeviceToolHandlers {
   readSms?: (input: ReadSmsInput) => Promise<DeviceSmsMessage[]>;
   sendSms?: (input: SendSmsInput) => Promise<{ status: 'sent' }>;
   call?: (input: DialInput) => Promise<{ status: 'placed' }>;
+  listReminders?: () => Promise<DeviceReminder[]>;
+  createReminder?: (input: CreateReminderInput) => Promise<{ id: string }>;
+  completeReminder?: (input: { id: string }) => Promise<{ id: string }>;
+  scheduleNotify?: (input: ScheduleNotifyInput) => Promise<{ id: string }>;
+  readClipboard?: () => Promise<{ text: string }>;
+  writeClipboard?: (input: { text: string }) => Promise<{ status: 'copied' }>;
+  openUrl?: (input: { url: string }) => Promise<DeviceActionResult>;
+  navigate?: (input: { destination: string }) => Promise<DeviceActionResult>;
 }
 
 export interface DeviceToolSpec {
@@ -254,6 +274,14 @@ export const DEVICE_TOOL_SPECS: DeviceToolSpec[] = [
     inputSchema: schema({ to: STRING, subject: STRING, body: STRING }, ['to']),
     requiresConfirmation: true,
   },
+  { name: 'reminders.list', description: "List the user's incomplete device reminders. Read-only.", inputSchema: schema({}), requiresConfirmation: false },
+  { name: 'reminders.create', description: "Create a device reminder. Inline approval card first.", inputSchema: schema({ title: STRING, due: STRING, notes: STRING }, ['title']), requiresConfirmation: true },
+  { name: 'reminders.complete', description: "Mark a device reminder complete by id. Inline approval card first.", inputSchema: schema({ id: STRING }, ['id']), requiresConfirmation: true },
+  { name: 'notify.schedule', description: "Schedule a local notification on the user's phone at an ISO time. Inline approval card first.", inputSchema: schema({ title: STRING, body: STRING, at: STRING }, ['title', 'at']), requiresConfirmation: true },
+  { name: 'clipboard.read', description: "Read the current clipboard text. Inline approval card first.", inputSchema: schema({}), requiresConfirmation: true },
+  { name: 'clipboard.write', description: "Copy text to the clipboard. Inline approval card first.", inputSchema: schema({ text: STRING }, ['text']), requiresConfirmation: true },
+  { name: 'app.open_url', description: "Open an https URL or app deep link on the phone. Inline approval card first.", inputSchema: schema({ url: STRING }, ['url']), requiresConfirmation: true },
+  { name: 'maps.navigate', description: "Open maps navigation to a destination. Inline approval card first.", inputSchema: schema({ destination: STRING }, ['destination']), requiresConfirmation: true },
 ];
 
 export interface DeviceTool extends DeviceToolSpec {
@@ -353,10 +381,32 @@ export function validateDeviceToolInput(name: DeviceToolName, input: unknown): s
       }
       return null;
     case 'mail.compose':
-      if (!str(rec.to)) {
-        return 'to is required';
-      }
+      if (!str(rec.to)) return 'to is required';
       return null;
+    case 'reminders.list':
+    case 'clipboard.read':
+      return null;
+    case 'reminders.create':
+      if (!str(rec.title)) return 'title is required';
+      if (rec.due !== undefined && Number.isNaN(Date.parse(str(rec.due) ?? ''))) return 'due must be a parseable ISO date';
+      return null;
+    case 'reminders.complete':
+      return str(rec.id) ? null : 'id is required';
+    case 'notify.schedule': {
+      if (!str(rec.title)) return 'title is required';
+      const at = str(rec.at);
+      if (!at || Number.isNaN(Date.parse(at))) return 'at must be a parseable ISO date';
+      return null;
+    }
+    case 'clipboard.write':
+      return str(rec.text) ? null : 'text is required';
+    case 'app.open_url': {
+      const url = str(rec.url);
+      if (!url || !/^(https?:|[a-z][a-z0-9+.-]*:)/i.test(url)) return 'url must be an absolute URL';
+      return null;
+    }
+    case 'maps.navigate':
+      return str(rec.destination) ? null : 'destination is required';
   }
 }
 
@@ -440,6 +490,30 @@ export function createDeviceToolRegistry(handlers: DeviceToolHandlers): DeviceTo
           subject: str(rec.subject) ?? undefined,
           body: str(rec.body) ?? undefined,
         });
+      case 'reminders.list':
+        if (!handlers.listReminders) throw new Error('reminders.list unsupported on this platform');
+        return handlers.listReminders();
+      case 'reminders.create':
+        if (!handlers.createReminder) throw new Error('reminders.create unsupported on this platform');
+        return handlers.createReminder({ title: str(rec.title) ?? '', due: str(rec.due) ?? undefined, notes: str(rec.notes) ?? undefined });
+      case 'reminders.complete':
+        if (!handlers.completeReminder) throw new Error('reminders.complete unsupported on this platform');
+        return handlers.completeReminder({ id: str(rec.id) ?? '' });
+      case 'notify.schedule':
+        if (!handlers.scheduleNotify) throw new Error('notify.schedule unsupported on this platform');
+        return handlers.scheduleNotify({ title: str(rec.title) ?? '', body: str(rec.body) ?? undefined, at: str(rec.at) ?? '' });
+      case 'clipboard.read':
+        if (!handlers.readClipboard) throw new Error('clipboard.read unsupported on this platform');
+        return handlers.readClipboard();
+      case 'clipboard.write':
+        if (!handlers.writeClipboard) throw new Error('clipboard.write unsupported on this platform');
+        return handlers.writeClipboard({ text: str(rec.text) ?? '' });
+      case 'app.open_url':
+        if (!handlers.openUrl) throw new Error('app.open_url unsupported on this platform');
+        return handlers.openUrl({ url: str(rec.url) ?? '' });
+      case 'maps.navigate':
+        if (!handlers.navigate) throw new Error('maps.navigate unsupported on this platform');
+        return handlers.navigate({ destination: str(rec.destination) ?? '' });
     }
   };
   const hasHandler = (name: DeviceToolName): boolean => {
@@ -454,6 +528,14 @@ export function createDeviceToolRegistry(handlers: DeviceToolHandlers): DeviceTo
         return handlers.sendSms !== undefined;
       case 'phone.call':
         return handlers.call !== undefined;
+      case 'reminders.list': return handlers.listReminders !== undefined;
+      case 'reminders.create': return handlers.createReminder !== undefined;
+      case 'reminders.complete': return handlers.completeReminder !== undefined;
+      case 'notify.schedule': return handlers.scheduleNotify !== undefined;
+      case 'clipboard.read': return handlers.readClipboard !== undefined;
+      case 'clipboard.write': return handlers.writeClipboard !== undefined;
+      case 'app.open_url': return handlers.openUrl !== undefined;
+      case 'maps.navigate': return handlers.navigate !== undefined;
       default:
         return true;
     }
@@ -511,6 +593,9 @@ export interface DeviceToolConsent {
   sms: boolean;
   /** Phone & email: dial, call, SMS compose and mail compose. */
   actions: boolean;
+  reminders: boolean;
+  notify: boolean;
+  clipboard: boolean;
 }
 
 /** The tools the user has consented to advertise to their experts. */
@@ -528,6 +613,9 @@ export function consentedDeviceTools<T extends { name: string }>(
     if (tool.name === 'sms.read' || tool.name === 'sms.send') {
       return consent.sms;
     }
+    if (tool.name.startsWith('reminders.')) return consent.reminders;
+    if (tool.name.startsWith('notify.')) return consent.notify;
+    if (tool.name.startsWith('clipboard.')) return consent.clipboard;
     return consent.actions;
   });
 }

@@ -8,8 +8,10 @@ import { mailtoUrl } from '@/utils/safe-url';
 
 import { calendarReader } from './calendar';
 import { contactsReader } from './contacts';
-import { openAppAction } from './linking';
+import { openAppAction, openExternalUrl } from './linking';
 import { telephony } from './telephony';
+import { copyText, readClipboardText } from './clipboard';
+import { localNotifications } from './notifications';
 
 /**
  * Concrete device-tool handlers — the ONLY place the device-tool registry
@@ -82,6 +84,31 @@ export function buildDeviceTools(): DeviceTool[] {
     composeSms: ({ number, body }) =>
       action(`sms:${encodeURIComponent(number)}${body ? `?body=${encodeURIComponent(body)}` : ''}`),
     composeMail: input => action(mailtoUrl(input)),
+    listReminders: async () => {
+      if ((await calendarReader.getRemindersPermissionStatus()) !== 'granted') throw new Error('reminders permission not granted on the device');
+      return calendarReader.listReminders();
+    },
+    createReminder: async input => {
+      if ((await calendarReader.getRemindersPermissionStatus()) !== 'granted') throw new Error('reminders permission not granted on the device');
+      return calendarReader.createReminder(input);
+    },
+    completeReminder: async ({ id }) => {
+      if ((await calendarReader.getRemindersPermissionStatus()) !== 'granted') throw new Error('reminders permission not granted on the device');
+      return calendarReader.completeReminder(id);
+    },
+    scheduleNotify: async input => {
+      const at = new Date(input.at);
+      if (at.getTime() <= Date.now()) throw new Error('notification time must be in the future');
+      const id = await localNotifications.scheduleLocal({ title: input.title, body: input.body ?? '', at });
+      return { id };
+    },
+    readClipboard: async () => ({ text: await readClipboardText() }),
+    writeClipboard: async ({ text }) => {
+      if (!(await copyText(text))) throw new Error('clipboard write failed');
+      return { status: 'copied' as const };
+    },
+    openUrl: ({ url }) => openExternalUrl(url).then(status => ({ status })),
+    navigate: ({ destination }) => openExternalUrl(`https://maps.apple.com/?daddr=${encodeURIComponent(destination)}`).then(status => ({ status })),
     ...(telephony.supported
       ? {
           readSms: async (input: { query?: string; limit?: number }) => {

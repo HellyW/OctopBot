@@ -2,7 +2,7 @@ import { useCallback } from 'react';
 import { ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { CalendarDays, ChevronRight, MessageSquare, Phone, Users } from 'lucide-react-native';
+import { Bell, CalendarDays, ChevronRight, Clipboard, ListChecks, MessageSquare, Phone, Users } from 'lucide-react-native';
 
 import { PressableHighlight } from '@/components/PressableHighlight';
 import { useCalendarSync } from '@/features/calendar-sync-context';
@@ -213,6 +213,40 @@ export function ConnectAppsScreen() {
               ) : null}
             </View>
           ) : null}
+
+
+          <View style={[styles.card, { backgroundColor: tokens.surface, borderColor: tokens.borderSubtle }]} testID="connect-reminders-card">
+            <View style={styles.cardHeader}>
+              <View style={[styles.cardIcon, { backgroundColor: tokens.accentSoft }]}><ListChecks size={20} color={tokens.accent} /></View>
+              <View style={styles.cardTitles}>
+                <Text style={[styles.cardName, { color: tokens.textPrimary }]}>{strings.connectApps.reminders}</Text>
+                <Text style={[styles.cardScope, { color: tokens.textSecondary }]}>{strings.connectApps.remindersScope}</Text>
+              </View>
+              <Switch accessibilityRole="switch" accessibilityLabel={strings.connectApps.reminders} accessibilityHint={strings.connectApps.remindersScope} value={consent.reminders} onValueChange={next => toggle({ reminders: next })} trackColor={{ true: tokens.accent, false: tokens.overlayPressed }} thumbColor={tokens.surfaceRaised} ios_backgroundColor={tokens.overlayPressed} testID="connect-reminders-switch" />
+            </View>
+          </View>
+
+          <View style={[styles.card, { backgroundColor: tokens.surface, borderColor: tokens.borderSubtle }]} testID="connect-notify-card">
+            <View style={styles.cardHeader}>
+              <View style={[styles.cardIcon, { backgroundColor: tokens.accentSoft }]}><Bell size={20} color={tokens.accent} /></View>
+              <View style={styles.cardTitles}>
+                <Text style={[styles.cardName, { color: tokens.textPrimary }]}>{strings.connectApps.notify}</Text>
+                <Text style={[styles.cardScope, { color: tokens.textSecondary }]}>{strings.connectApps.notifyScope}</Text>
+              </View>
+              <Switch accessibilityRole="switch" accessibilityLabel={strings.connectApps.notify} accessibilityHint={strings.connectApps.notifyScope} value={consent.notify} onValueChange={next => toggle({ notify: next })} trackColor={{ true: tokens.accent, false: tokens.overlayPressed }} thumbColor={tokens.surfaceRaised} ios_backgroundColor={tokens.overlayPressed} testID="connect-notify-switch" />
+            </View>
+          </View>
+
+          <View style={[styles.card, { backgroundColor: tokens.surface, borderColor: tokens.borderSubtle }]} testID="connect-clipboard-card">
+            <View style={styles.cardHeader}>
+              <View style={[styles.cardIcon, { backgroundColor: tokens.accentSoft }]}><Clipboard size={20} color={tokens.accent} /></View>
+              <View style={styles.cardTitles}>
+                <Text style={[styles.cardName, { color: tokens.textPrimary }]}>{strings.connectApps.clipboard}</Text>
+                <Text style={[styles.cardScope, { color: tokens.textSecondary }]}>{strings.connectApps.clipboardScope}</Text>
+              </View>
+              <Switch accessibilityRole="switch" accessibilityLabel={strings.connectApps.clipboard} accessibilityHint={strings.connectApps.clipboardScope} value={consent.clipboard} onValueChange={next => toggle({ clipboard: next })} trackColor={{ true: tokens.accent, false: tokens.overlayPressed }} thumbColor={tokens.surfaceRaised} ios_backgroundColor={tokens.overlayPressed} testID="connect-clipboard-switch" />
+            </View>
+          </View>
 
           {/* Phone & mail — confirmed in conversation, direct or OS hand-off */}
           <View

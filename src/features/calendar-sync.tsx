@@ -16,6 +16,9 @@ const CALENDAR_KEY = 'calendar.enabled';
 const CONTACTS_KEY = 'contacts.enabled';
 const ACTIONS_KEY = 'actions.enabled';
 const SMS_KEY = 'sms.enabled';
+const REMINDERS_KEY = 'reminders.enabled';
+const NOTIFY_KEY = 'notify.enabled';
+const CLIPBOARD_KEY = 'clipboard.enabled';
 
 /**
  * Device-capability consent. The Connect switches decide which device tools
@@ -35,6 +38,9 @@ export function CalendarSyncProvider({
     contacts: false,
     actions: false,
     sms: false,
+    reminders: false,
+    notify: false,
+    clipboard: false,
   });
   const [permission, setPermission] = useState<'granted' | 'denied' | 'undetermined'>(
     'undetermined',
@@ -54,8 +60,11 @@ export function CalendarSyncProvider({
       storage.get(CONTACTS_KEY),
       storage.get(ACTIONS_KEY),
       storage.get(SMS_KEY),
+      storage.get(REMINDERS_KEY),
+      storage.get(NOTIFY_KEY),
+      storage.get(CLIPBOARD_KEY),
     ])
-      .then(([calendarValue, contactsValue, actionsValue, smsValue]) => {
+      .then(([calendarValue, contactsValue, actionsValue, smsValue, remindersValue, notifyValue, clipboardValue]) => {
         if (cancelled) {
           return;
         }
@@ -64,6 +73,9 @@ export function CalendarSyncProvider({
           contacts: contactsValue === 'true',
           actions: actionsValue === 'true',
           sms: smsValue === 'true',
+          reminders: remindersValue === 'true',
+          notify: notifyValue === 'true',
+          clipboard: clipboardValue === 'true',
         });
       })
       .catch(() => undefined);
@@ -157,6 +169,9 @@ export function CalendarSyncProvider({
         if (patch.sms !== undefined) {
           void storage.set(SMS_KEY, String(next.sms)).catch(() => undefined);
         }
+        if (patch.reminders !== undefined) void storage.set(REMINDERS_KEY, String(next.reminders)).catch(() => undefined);
+        if (patch.notify !== undefined) void storage.set(NOTIFY_KEY, String(next.notify)).catch(() => undefined);
+        if (patch.clipboard !== undefined) void storage.set(CLIPBOARD_KEY, String(next.clipboard)).catch(() => undefined);
         return next;
       });
       if (patch.calendar === true) {

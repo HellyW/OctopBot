@@ -62,6 +62,11 @@ export interface CalendarReader {
     notes?: string;
   }) => Promise<{ id: string }>;
   deleteEvent: (id: string) => Promise<{ id: string }>;
+  getRemindersPermissionStatus: () => Promise<CalendarPermissionState>;
+  requestRemindersPermissions: () => Promise<CalendarPermissionState>;
+  listReminders: () => Promise<{ id: string; title: string; due: number | null; completed: boolean }[]>;
+  createReminder: (input: { title: string; due?: string; notes?: string }) => Promise<{ id: string }>;
+  completeReminder: (id: string) => Promise<{ id: string }>;
 }
 
 const supported = Platform.OS === 'ios' || Platform.OS === 'android';
@@ -90,6 +95,11 @@ const noopReader: CalendarReader = {
   deleteEvent: async () => {
     throw new Error('calendar unsupported on this platform');
   },
+  getRemindersPermissionStatus: async () => 'denied',
+  requestRemindersPermissions: async () => 'denied',
+  listReminders: async () => { throw new Error('reminders unsupported on this platform'); },
+  createReminder: async () => { throw new Error('reminders unsupported on this platform'); },
+  completeReminder: async () => { throw new Error('reminders unsupported on this platform'); },
 };
 
 const expoReader: CalendarReader = {
@@ -202,6 +212,37 @@ const expoReader: CalendarReader = {
   deleteEvent: async id => {
     const event = await ExpoCalendar.ExpoCalendarEvent.get(id);
     await event.delete();
+    return { id };
+  },
+  getRemindersPermissionStatus: async () => {
+    try { return toState(await ExpoCalendar.getRemindersPermissions()); } catch { return 'denied'; }
+  },
+  requestRemindersPermissions: async () => {
+    try { return toState(await ExpoCalendar.requestRemindersPermissions()); } catch { return 'denied'; }
+  },
+  listReminders: async () => {
+    const calendars = await ExpoCalendar.getCalendars(ExpoCalendar.EntityTypes.REMINDER);
+    const pages = await Promise.all(calendars.map(c => c.listReminders(null, null, ExpoCalendar.ReminderStatus.INCOMPLETE)));
+    return pages.flat().map(r => ({
+      id: r.id ?? '', title: r.title ?? '',
+      due: r.dueDate ? new Date(r.dueDate).getTime() : null,
+      completed: r.completed === true,
+    })).filter(r => !r.completed);
+  },
+  createReminder: async input => {
+    const calendars = await ExpoCalendar.getCalendars(ExpoCalendar.EntityTypes.REMINDER);
+    const target = calendars.find(c => c.allowsModifications) ?? calendars[0];
+    if (!target) throw new Error('no reminders list on this device');
+    const created = await target.createReminder({
+      title: input.title,
+      notes: input.notes ?? '',
+      ...(input.due ? { dueDate: new Date(input.due).toISOString() } : {}),
+    });
+    return { id: created.id ?? '' };
+  },
+  completeReminder: async id => {
+    const reminder = await ExpoCalendar.ExpoCalendarReminder.get(id);
+    await reminder.update({ completed: true, completionDate: new Date().toISOString() });
     return { id };
   },
 };
