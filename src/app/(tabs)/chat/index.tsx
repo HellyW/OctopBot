@@ -465,6 +465,7 @@ export default function ChatHomeScreen() {
           {holdForResume ? null : (
             <RiseIn replayKey={freshKey} style={styles.fill}>
               <ScrollView
+                scrollsToTop={false}
                 contentInsetAdjustmentBehavior="automatic"
                 style={styles.fill}
                 contentContainerStyle={[styles.body, gutters]}

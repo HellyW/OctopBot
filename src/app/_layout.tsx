@@ -15,6 +15,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { enableFreeze } from 'react-native-screens';
 
 import { AppDrawer } from '@/components/AppDrawer';
+import { DrawerEdgeGesture } from '@/components/DrawerEdgeGesture';
 import { drawerSection } from '@/utils/drawer-section';
 import { LaunchSplash } from '@/components/LaunchSplash';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
@@ -76,6 +77,7 @@ function RootNavigator() {
   const {
     drawerOpen,
     drawerPresented,
+    openDrawer,
     closeDrawer,
     finishDrawerClose,
     drawerGroups,
@@ -190,6 +192,11 @@ function RootNavigator() {
               {/* Device actions waiting on a thread that is not on screen. */}
               <DeviceApprovalBanner />
             </View>
+            {/* Edge swipe opens the drawer on section roots only: pushed
+                screens keep the system back gesture on the same edge. */}
+            {!drawerPresented && drawerSection(segments) !== null && segments.length <= 2 ? (
+              <DrawerEdgeGesture onOpen={openDrawer} />
+            ) : null}
             {drawerPresented ? (
               <AppDrawer
                 visible={drawerOpen}

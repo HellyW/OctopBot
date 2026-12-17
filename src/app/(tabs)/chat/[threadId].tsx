@@ -2348,6 +2348,10 @@ export default function ThreadScreen() {
           />
           <View style={styles.listWrap}>
             <FlatList
+              // No status-bar tap scroll-to-top: the menu button sits in
+              // that corner, and opening the drawer must not fling the
+              // transcript to its start. Jump-to-latest covers the rest.
+              scrollsToTop={false}
               contentInsetAdjustmentBehavior="automatic"
               ref={scrollRef}
               data={chat.turns}

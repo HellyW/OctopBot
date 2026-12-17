@@ -17,7 +17,10 @@ export const NATIVE_HEADERS = true;
 /** The navigation bar already clears the status bar. */
 export const TOP_EDGES: Edge[] = [];
 
-const HIT_SLOP = { top: 12, bottom: 12, left: 12, right: 12 };
+// Keep the top slop inside the bar: reaching into the status-bar strip
+// makes iOS read the tap as a status-bar tap and scroll the list to top.
+// The extra bottom slop keeps the target 44pt tall.
+const HIT_SLOP = { top: 4, bottom: 20, left: 12, right: 12 };
 // Trailing glyphs sit in 36pt frames; 4pt of slop makes each target 44pt.
 const TRAILING_SLOP = { top: 4, bottom: 4, left: 4, right: 4 };
 
