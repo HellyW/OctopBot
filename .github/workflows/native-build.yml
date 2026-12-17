@@ -75,7 +75,7 @@ jobs:
   android:
     name: Android APK
     if: >-
-      (github.event_name == 'workflow_call' && (inputs.platforms == 'all' || contains(inputs.platforms, 'android'))) ||
+      (inputs.platforms == 'all' || contains(inputs.platforms, 'android')) ||
       (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'android')) ||
       (github.event_name == 'pull_request' && startsWith(github.event.pull_request.title, 'chore(release)'))
     runs-on: ubuntu-latest
@@ -221,7 +221,7 @@ jobs:
   ios:
     name: iOS IPA
     if: >-
-      (github.event_name == 'workflow_call' && (inputs.platforms == 'all' || contains(inputs.platforms, 'ios'))) ||
+      (inputs.platforms == 'all' || contains(inputs.platforms, 'ios')) ||
       (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'ios')) ||
       (github.event_name == 'pull_request' && startsWith(github.event.pull_request.title, 'chore(release)'))
     runs-on: macos-26
@@ -308,7 +308,7 @@ jobs:
   harmony:
     name: HarmonyOS HAP
     if: >-
-      (github.event_name == 'workflow_call' && (inputs.platforms == 'all' || contains(inputs.platforms, 'harmony'))) ||
+      (inputs.platforms == 'all' || contains(inputs.platforms, 'harmony')) ||
       (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'harmony')) ||
       (github.event_name == 'pull_request' && startsWith(github.event.pull_request.title, 'chore(release)'))
     runs-on: ubuntu-24.04
