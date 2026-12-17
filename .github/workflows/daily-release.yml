@@ -1,0 +1,166 @@
+# Daily fork release: one version per day, only when there is something new.
+name: Daily release
+
+on:
+  schedule:
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Publish even if HEAD has not moved since the last daily tag
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: daily-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    name: Decide whether today gets a version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      proceed: ${{ steps.plan.outputs.proceed }}
+      tag: ${{ steps.plan.outputs.tag }}
+      previous_tag: ${{ steps.plan.outputs.previous_tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Plan
+        id: plan
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          previous_tag="$(git tag --list 'daily-*' --sort=-creatordate | head -n 1)"
+          echo "previous_tag=$previous_tag" >> "$GITHUB_OUTPUT"
+          if [ -n "$previous_tag" ] && [ "$FORCE" != "true" ]; then
+            if [ "$(git rev-list -n 1 "$previous_tag")" = "$(git rev-parse HEAD)" ]; then
+              echo "HEAD is already published as $previous_tag; skipping today's version."
+              echo "proceed=false" >> "$GITHUB_OUTPUT"
+              echo "tag=$previous_tag" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          today="$(TZ=Asia/Shanghai date +%Y%m%d)"
+          tag="daily-$today"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            tag="daily-$today-r$GITHUB_RUN_NUMBER"
+          fi
+          echo "Publishing $tag (previous: ${previous_tag:-none})"
+          echo "proceed=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  check:
+    name: Lint, typecheck, test
+    needs: plan
+    if: needs.plan.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          HUSKY: '0'
+      - name: Version sync
+        run: pnpm run check:version
+      - name: Lint
+        run: pnpm run lint
+      - name: Typecheck
+        run: pnpm run typecheck
+      - name: Unit tests
+        run: pnpm test --ci --coverage=false
+
+  build:
+    name: Native builds
+    needs: [plan, check]
+    if: needs.plan.outputs.proceed == 'true'
+    uses: ./.github/workflows/native-build.yml
+    with:
+      artifact_prefix: daily
+      artifact_retention_days: 7
+      platforms: ios,android
+      allow_debug_signing: true
+
+  publish:
+    name: Publish daily release
+    needs: [plan, build]
+    if: needs.plan.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      PREVIOUS_TAG: ${{ needs.plan.outputs.previous_tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Download build artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: daily-*
+          path: artifacts
+          merge-multiple: true
+      - name: Collect assets
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ipa="$(find artifacts -name '*.ipa' | head -n 1)"
+          apk="$(find artifacts -name '*.apk' | head -n 1)"
+          test -n "$ipa" && test -f "$ipa"
+          test -n "$apk" && test -f "$apk"
+          unzip -l "$ipa" | grep -Eq 'Payload/[^/]+\.app/' || {
+            echo "::error::IPA has no Payload/*.app bundle"
+            exit 1
+          }
+          cp "$ipa" "dist/octopbot-$TAG-ios-unsigned.ipa"
+          cp "$apk" "dist/octopbot-$TAG-android-debug.apk"
+          ls -lh dist
+      - name: Release notes
+        run: |
+          set -euo pipefail
+          {
+            echo "Daily build of develop at $(git rev-parse --short HEAD)."
+            echo
+            echo "- iOS: unsigned IPA - re-sign with your own Apple ID before installing."
+            echo "- Android: debug-signed APK - sideload only."
+            echo
+            if [ -n "$PREVIOUS_TAG" ]; then
+              echo "## Changes since $PREVIOUS_TAG"
+              echo
+              git log --no-merges --pretty='- %s (%h)' "$PREVIOUS_TAG..HEAD" | head -n 100
+            else
+              echo "## Recent changes"
+              echo
+              git log --no-merges --pretty='- %s (%h)' -n 30
+            fi
+          } > notes.md
+          cat notes.md
+      - name: Create release
+        run: |
+          gh release create "$TAG" dist/* \
+            --title "OctopBot $TAG" \
+            --notes-file notes.md \
+            --prerelease \
+            --target "$GITHUB_SHA"
