@@ -55,6 +55,9 @@ import { PlanReadyCard } from '@/components/PlanReadyCard';
 import { PressableScale } from '@/components/PressableScale';
 import { TypingDots } from '@/components/TypingDots';
 import { QueuedDrafts } from '@/components/QueuedDrafts';
+import { AssistantFiles, type FileAccess, type ViewerImage } from '@/components/ChatFiles';
+import { ImageViewer } from '@/components/ImageViewer';
+import { chatFilesFromMentionedPaths, mergeChatFiles, type ChatFile } from '@/core/chat/chat-files';
 import {
   initialMessageQueueState,
   nextQueuedMessage,
@@ -324,6 +327,15 @@ export default function ThreadScreen() {
   const navigation = useNavigation<TransitionAwareNavigation>();
   // Defaults to the default expert on a fresh server install.
   const agentId = params.agent ?? 'main';
+  const [fileViewer, setFileViewer] = useState<ViewerImage | null>(null);
+  const fileAccess = useMemo<FileAccess>(
+    () => ({
+      baseUrl: baseUrl ?? '',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      scope: `${baseUrl ?? ''}\n${user?.id ?? ''}`,
+    }),
+    [baseUrl, token, user?.id],
+  );
   // A stopped or failed expert rejects turns; the banner over the composer
   // says so and offers Start / Retry to its owner.
   const runtime = useAgentRuntime(agentId);
@@ -2212,6 +2224,10 @@ export default function ThreadScreen() {
             id={item.id}
             speaker={speakerName}
             text={item.text}
+            files={item.files}
+            agentId={agentId}
+            fileAccess={fileAccess}
+            onOpenImage={setFileViewer}
             streaming={chat.streaming && isLast}
             mdStyles={mdStyles}
             mdRules={mdRules}
@@ -2612,6 +2628,7 @@ export default function ThreadScreen() {
         onDismissed={onMessageMenuDismissed}
         testID="share-actions"
       />
+      {fileViewer ? <ImageViewer image={fileViewer} onClose={() => setFileViewer(null)} /> : null}
       <SelectTextSheet
         visible={selectSheet.open}
         text={selectSheet.text}
@@ -2752,6 +2769,10 @@ const UserTurnItem = memo(function UserTurnItem({
 const AssistantTurnItem = memo(function AssistantTurnItem({
   id,
   text,
+  files,
+  agentId,
+  fileAccess,
+  onOpenImage,
   streaming,
   mdStyles,
   mdRules,
@@ -2769,6 +2790,11 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
 }: {
   id: string;
   text: string;
+  /** Files a delivery tool sent with this reply. */
+  files?: ChatFile[];
+  agentId: string;
+  fileAccess: FileAccess;
+  onOpenImage: (image: ViewerImage) => void;
   streaming: boolean;
   mdStyles: Record<string, object>;
   mdRules: MdRules;
@@ -2795,6 +2821,16 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   const [copied, setCopied] = useState(false);
   // A citation marker the model echoed is machinery, not prose.
   const visibleText = stripCitationMarkers(text, streaming);
+  // Delivered files, plus cards for workspace paths the reply merely
+  // names (no delivery tool ran). Mentioned cards wait for the finished
+  // reply so a half-streamed path never flashes a broken card.
+  const replyFiles = useMemo(
+    () =>
+      streaming
+        ? (files ?? [])
+        : mergeChatFiles(files ?? [], chatFilesFromMentionedPaths(agentId, visibleText, files)),
+    [agentId, files, streaming, visibleText],
+  );
 
   // Copy the source, not the rendering: pasting it back keeps the markdown.
   const copy = useCallback(() => {
@@ -2865,6 +2901,7 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
       {citations && citations.length > 0 ? (
         <CitationChips citations={citations} onOpen={onOpenCitation} />
       ) : null}
+      <AssistantFiles files={replyFiles} access={fileAccess} onOpenImage={onOpenImage} />
       {showActions ? (
         <View style={styles.replyActions}>
           <IconButton

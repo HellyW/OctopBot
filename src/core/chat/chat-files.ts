@@ -41,6 +41,12 @@ export interface ChatFile {
    * opens the cached copy of an earlier one.
    */
   delivery?: string;
+  /**
+   * Not delivered, only named in the reply text (`outbound/report.docx`).
+   * The card says so, because the file may not exist if the expert only
+   * described a plan.
+   */
+  mentioned?: boolean;
 }
 
 /** Lowercased extension, or '' (no dot, dotfile, spaces, or longer than 8 characters). */
@@ -470,4 +476,123 @@ export function cacheKeyFor(
 ): string {
   const source = file.url ? `url:${file.url}` : file.key;
   return `${hashKey(scope)}-${hashKey(`${source}\n${file.delivery ?? ''}`)}`;
+}
+
+/** Top folders an expert writes deliverables into, relative to the workspace. */
+const MENTIONED_DIRS = [
+  'outbound',
+  'inbound',
+  'output',
+  'outputs',
+  'files',
+  'documents',
+  'docs',
+  'data',
+  'artifacts',
+  'generated',
+  'media',
+  'uploads',
+  'downloads',
+  'reports',
+  'exports',
+  'attachments',
+  'shared',
+  'tmp',
+  'temp',
+];
+
+/** Extensions worth a card when merely mentioned; documents and media only. */
+const MENTIONED_EXTENSIONS = new Set([
+  ...Object.keys(EXTENSION_KINDS),
+  'txt',
+  'md',
+  'markdown',
+  'json',
+  'html',
+  'htm',
+  'xml',
+  'yaml',
+  'yml',
+  'toml',
+  'epub',
+  'mobi',
+  'log',
+  'svg',
+]);
+
+const MENTIONED_PATH = new RegExp(
+  String.raw`(?<![\w/.-])(?:\./|workspace/)?((?:${MENTIONED_DIRS.join('|')})(?:/[\w\u4e00-\u9fff\-().\[\]【】（）]+)*?/[\w\u4e00-\u9fff\-()\[\]【】（）]+(?: [\w\u4e00-\u9fff\-()\[\]【】（）]+)*?\.(?:${[...MENTIONED_EXTENSIONS].join('|')}))(?![\w])`,
+  'gi',
+);
+
+/** Placeholder spellings in instructions and examples, never real files. */
+const PLACEHOLDER = /example|sample|placeholder|xxx|your[-_]|\.\.\.|[<>{}$*]/i;
+
+/**
+ * Workspace paths an assistant reply merely names, for files that never
+ * went through a delivery tool. Conservative on purpose: a known top
+ * folder and a whitelisted extension are both required, fenced code
+ * blocks and URLs are ignored, and placeholder spellings are rejected.
+ * Inline code stays — that is where a real path is usually quoted.
+ */
+export function mentionedWorkspacePaths(text: string): string[] {
+  const prose = text.replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/https?:\/\/\S+/gi, ' ');
+  const paths: string[] = [];
+  const seen = new Set<string>();
+  for (const match of prose.matchAll(MENTIONED_PATH)) {
+    const path = match[1].replace(/\.+$/, '');
+    const name = basename(path);
+    if (
+      !MENTIONED_EXTENSIONS.has(fileExtension(name)) ||
+      PLACEHOLDER.test(path) ||
+      seen.has(path)
+    ) {
+      continue;
+    }
+    seen.add(path);
+    paths.push(path);
+    if (paths.length >= 12) {
+      break;
+    }
+  }
+  return paths;
+}
+
+/**
+ * Cards for the files a reply mentions, skipping any the turn already
+ * delivered (same workspace path, however its card was built).
+ */
+export function chatFilesFromMentionedPaths(
+  agentId: string,
+  text: string,
+  existing: readonly ChatFile[] = [],
+): ChatFile[] {
+  const delivered = new Set(
+    existing.flatMap(file => {
+      const keys = [file.key];
+      if (file.url) {
+        try {
+          keys.push(`path:${decodeURIComponent(file.url)}`);
+        } catch {
+          // A malformed escape in a server URL only loses this dedupe hint.
+        }
+      }
+      return keys;
+    }),
+  );
+  return mentionedWorkspacePaths(text)
+    .filter(
+      path => !delivered.has(`path:${path}`) && ![...delivered].some(key => key.includes(path)),
+    )
+    .map(path => {
+      const name = basename(path);
+      const kind = fileKindOf(name);
+      return {
+        key: `path:${path}`,
+        name,
+        kind,
+        url: deliveredUrl(agentId, path, kind === 'image' ? 'image' : 'file', undefined, kind),
+        mentioned: true,
+      };
+    });
 }

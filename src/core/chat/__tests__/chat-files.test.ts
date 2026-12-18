@@ -5,12 +5,14 @@ import {
   chatFileFromFrame,
   chatFileFromUserAttachment,
   chatFilesFromHistory,
+  chatFilesFromMentionedPaths,
   fileExtension,
   fileKindOf,
   fileTypeLabel,
   formatFileSize,
   hashKey,
   mediaPreviewForPath,
+  mentionedWorkspacePaths,
   mergeChatFiles,
   middleTruncate,
   safeFileName,
@@ -374,5 +376,76 @@ describe('chatFileFromFrame download links', () => {
       'room',
     );
     expect(file?.url).toBe(url);
+  });
+});
+
+describe('mentionedWorkspacePaths', () => {
+  it('finds paths an expert names without a delivery tool', () => {
+    expect(
+      mentionedWorkspacePaths(
+        '报告已生成：outbound/季度报告.docx，图表在 `outbound/charts/趋势.png`。',
+      ),
+    ).toEqual(['outbound/季度报告.docx', 'outbound/charts/趋势.png']);
+  });
+
+  it('strips ./ and workspace/ prefixes and dedupes', () => {
+    expect(
+      mentionedWorkspacePaths('./outbound/a.pdf 与 workspace/outbound/a.pdf 与 outbound/a.pdf'),
+    ).toEqual(['outbound/a.pdf']);
+  });
+
+  it('ignores fenced code blocks and URLs', () => {
+    const text = [
+      '示例：',
+      '```',
+      'save("outbound/example.docx")',
+      '```',
+      '链接 https://example.com/outbound/report.docx 不是本地文件。',
+      '真文件 outbound/real.docx',
+    ].join('\n');
+    expect(mentionedWorkspacePaths(text)).toEqual(['outbound/real.docx']);
+  });
+
+  it('rejects placeholders, unknown folders and unlisted extensions', () => {
+    expect(
+      mentionedWorkspacePaths(
+        'outbound/your-report.docx outbound/.../x.pdf src/index.ts outbound/run.exe outbound/noext',
+      ),
+    ).toEqual([]);
+  });
+
+  it('keeps spaces inside a file name but stops at the extension', () => {
+    expect(mentionedWorkspacePaths('见 outbound/my report final.pdf，后续再说')).toEqual([
+      'outbound/my report final.pdf',
+    ]);
+  });
+});
+
+describe('chatFilesFromMentionedPaths', () => {
+  it('builds mentioned cards through the download and preview channels', () => {
+    const files = chatFilesFromMentionedPaths(
+      'main',
+      '文件 outbound/report.docx 和 outbound/chart.png',
+    );
+    expect(files).toHaveLength(2);
+    expect(files[0]).toMatchObject({
+      key: 'path:outbound/report.docx',
+      name: 'report.docx',
+      kind: 'word',
+      mentioned: true,
+    });
+    expect(files[0].url).toContain('/workspace/download?path=outbound%2Freport.docx');
+    expect(files[1].kind).toBe('image');
+    expect(files[1].url).toContain('/media/preview?');
+  });
+
+  it('skips files the turn already delivered', () => {
+    const delivered = chatFilesFromMentionedPaths('main', 'outbound/report.docx').map(file => ({
+      ...file,
+      mentioned: undefined,
+    }));
+    expect(
+      chatFilesFromMentionedPaths('main', '见 outbound/report.docx 与 outbound/new.pdf', delivered),
+    ).toHaveLength(1);
   });
 });

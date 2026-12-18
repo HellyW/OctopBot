@@ -155,7 +155,11 @@ function FileCardFace({
   const { t: strings } = useI18n();
   const name = file.name || strings.chat.fileGeneric;
   const typeLabel = fileTypeLabel(file.name);
-  const detail = busy ? strings.chat.fileOpening : (typeLabel ?? strings.chat.fileGeneric);
+  const detail = busy
+    ? strings.chat.fileOpening
+    : file.mentioned
+      ? `${typeLabel ?? strings.chat.fileGeneric} · ${strings.chat.fileMentioned}`
+      : (typeLabel ?? strings.chat.fileGeneric);
   if (file.kind === 'image') {
     const image = viewerImageFor(file, access, name);
     return (
