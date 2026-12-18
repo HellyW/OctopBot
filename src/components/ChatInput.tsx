@@ -38,6 +38,7 @@ import { PromptTemplatePanel } from '@/components/PromptTemplates';
 import { composerDrafts } from '@/features/composer-drafts';
 import { useI18n } from '@/i18n/I18nProvider';
 import { INPUT_TEXT_METRICS } from '@/platform/font-metrics';
+import { GlassSurface } from '@/platform/glass';
 import { haptics } from '@/platform/haptics';
 import { RemoteImage } from '@/platform/remote-image';
 import { EASE_OUT, continuousCorners, layout, motion, radius, typeScale, useTokens } from '@/theme';
@@ -481,18 +482,19 @@ export function ChatInput({
   })();
 
   return (
-    <View
-      style={[
-        styles.card,
+    <GlassSurface
+      glassStyle="regular"
+      interactive
+      style={[styles.card, SYSTEM_CHROME ? styles.cardSystem : null]}
+      fallbackStyle={
         SYSTEM_CHROME
           ? {
               backgroundColor: t.surface,
               borderColor: t.borderSubtle,
               shadowColor: t.shadowSoft,
             }
-          : { backgroundColor: t.surface, shadowColor: t.shadow, shadowOpacity: 1 },
-        SYSTEM_CHROME ? styles.cardSystem : null,
-      ]}
+          : { backgroundColor: t.surface, shadowColor: t.shadow, shadowOpacity: 1 }
+      }
     >
       {options}
       {hasPending ? (
@@ -605,7 +607,7 @@ export function ChatInput({
         </View>
         {trailing ? <View style={styles.trailingSlot}>{trailing}</View> : null}
       </View>
-    </View>
+    </GlassSurface>
   );
 }
 /** Thumbnail chip with upload state overlay and a remove control. */

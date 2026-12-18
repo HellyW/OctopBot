@@ -11,6 +11,7 @@ import {
 import Animated, { FadeIn, FadeOut, ZoomIn, useReducedMotion } from 'react-native-reanimated';
 
 import { PressableScale } from '@/components/PressableScale';
+import { GlassSurface } from '@/platform/glass';
 import { EASE_OUT, continuousCorners, layout, motion, radius, typeScale, useTokens } from '@/theme';
 
 export interface PopoverMenuItem {
@@ -103,46 +104,56 @@ export function PopoverMenu({
             );
           }}
           style={[
-            styles.menu,
+            styles.menuWrap,
             {
               top,
               left,
               minWidth: MENU_MIN_WIDTH,
-              backgroundColor: t.surfaceRaised,
-              borderColor: t.borderSubtle,
-              shadowColor: t.shadow,
             },
           ]}
           accessibilityRole="menu"
         >
-          {items.map((item, index) => (
-            <View key={item.label}>
-              {index > 0 ? (
-                <View style={[styles.separator, { backgroundColor: t.borderSubtle }]} />
-              ) : null}
-              <PressableScale
-                accessibilityRole="menuitem"
-                accessibilityLabel={item.label}
-                testID={item.testID}
-                onPress={() => {
-                  onClose();
-                  requestAnimationFrame(() => {
-                    item.onPress();
-                  });
-                }}
-                scaleTo={1}
-                dimTo={0.6}
-                style={styles.row}
-              >
-                <Text
-                  style={[styles.rowLabel, { color: item.destructive ? t.danger : t.textPrimary }]}
-                  numberOfLines={1}
+          <GlassSurface
+            glassStyle="regular"
+            style={styles.menu}
+            fallbackStyle={{
+              backgroundColor: t.surfaceRaised,
+              borderColor: t.borderSubtle,
+              shadowColor: t.shadow,
+            }}
+          >
+            {items.map((item, index) => (
+              <View key={item.label}>
+                {index > 0 ? (
+                  <View style={[styles.separator, { backgroundColor: t.borderSubtle }]} />
+                ) : null}
+                <PressableScale
+                  accessibilityRole="menuitem"
+                  accessibilityLabel={item.label}
+                  testID={item.testID}
+                  onPress={() => {
+                    onClose();
+                    requestAnimationFrame(() => {
+                      item.onPress();
+                    });
+                  }}
+                  scaleTo={1}
+                  dimTo={0.6}
+                  style={styles.row}
                 >
-                  {item.label}
-                </Text>
-              </PressableScale>
-            </View>
-          ))}
+                  <Text
+                    style={[
+                      styles.rowLabel,
+                      { color: item.destructive ? t.danger : t.textPrimary },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {item.label}
+                  </Text>
+                </PressableScale>
+              </View>
+            ))}
+          </GlassSurface>
         </Animated.View>
       </View>
     </Modal>
@@ -153,8 +164,10 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
   },
-  menu: {
+  menuWrap: {
     position: 'absolute',
+  },
+  menu: {
     borderRadius: radius.card,
     ...continuousCorners,
     borderWidth: StyleSheet.hairlineWidth,

@@ -29,6 +29,7 @@ import {
   type CallLine,
   type PersonaFile,
 } from '@/core/voice-call/prompts';
+import { MicGate, sensitivityProfile } from '@/core/voice-call/mic-gate';
 import type { CallErrorCode } from '@/core/voice-call/realtime';
 import { voiceFor } from '@/core/voice-call/settings';
 import { sameTaskEvent, threadTaskEvent, type ThreadTaskView } from '@/core/voice-call/thread-task';
@@ -187,6 +188,7 @@ export function useVoiceCall({
   const [botLevel, setBotLevel] = useState(0);
 
   const engineRef = useRef<CallEngine | null>(null);
+  const micGate = useRef(new MicGate(sensitivityProfile(settings.prefs.sensitivity).gate));
   const releaseAudio = useRef<(() => void) | null>(null);
   const stateRef = useRef<CallState>('listening');
   const phaseRef = useRef<CallPhase>('connecting');
@@ -282,13 +284,15 @@ export function useVoiceCall({
           setStartedAt(Date.now());
           setConnectedCount(count => count + 1);
           callAudio.stopDialing();
+          micGate.current.reset();
           const engine = engineRef.current;
           void startCallAudio(
             settingsRef.current.prefs.speaker,
             {
               onFrame: (pcm, level) => {
-                engineRef.current?.audio(pcm);
-                setMicLevel(levelStep(level));
+                const gated = micGate.current.push(pcm);
+                engineRef.current?.audio(gated.pcm);
+                setMicLevel(levelStep(gated.audible ? level : 0));
               },
               onBotLevel: level => setBotLevel(level),
               onInterrupted: (on, micFailed) => {
@@ -298,6 +302,7 @@ export function useVoiceCall({
                 }
                 setAudioInterrupted(on);
                 if (on) {
+                  micGate.current.reset();
                   setMicLevel(0);
                   setBotLevel(0);
                 }
@@ -358,6 +363,7 @@ export function useVoiceCall({
           return;
         case 'notice':
           if (event.code === 'reconnecting') {
+            micGate.current.reset();
             setUpstreamReconnecting(true);
             cue('reconnecting');
             announce(stringsRef.current.call.reconnecting);
@@ -438,6 +444,7 @@ export function useVoiceCall({
         timezone: timezone ?? deviceTimezone(),
         persona,
         recent: threadLines(threadRef.current.view.turns),
+        vadThreshold: sensitivityProfile(current.prefs.sensitivity).vadThreshold,
         connect: connectRealtimeSocket,
         startTask,
         onEvent: onEngineEvent,
@@ -499,6 +506,7 @@ export function useVoiceCall({
     (next: boolean) => {
       mutedRef.current = next;
       setMutedState(next);
+      micGate.current.reset();
       callAudio.setMuted(next);
       cue(next ? 'mute_on' : 'mute_off');
     },

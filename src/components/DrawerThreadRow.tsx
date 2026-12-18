@@ -76,7 +76,7 @@ export function DrawerThreadRow({
         testID={`drawer-thread-${thread.threadId}`}
         highlightInset="flush"
         highlightRadius={radius.card}
-        style={[styles.childRow, { backgroundColor: active ? t.overlaySubtle : t.bg }]}
+        style={[styles.childRow, active ? { backgroundColor: t.overlaySubtle } : null]}
         onPress={onOpen}
         onLongPress={() => {
           haptics.selection();

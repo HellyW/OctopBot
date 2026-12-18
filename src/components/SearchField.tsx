@@ -2,6 +2,7 @@ import type { ComponentRef, Ref } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { CircleX, Search } from 'lucide-react-native';
 
+import { GlassSurface } from '@/platform/glass';
 import { haptics } from '@/platform/haptics';
 import { continuousCorners, radius, typeScale, useTokens } from '@/theme';
 
@@ -56,8 +57,11 @@ export function SearchField({
   // 36pt at the default size: the text line plus 7pt of air above and below.
   const fieldHeight = Math.max(36, lineHeight + 14);
   return (
-    <View
-      style={[styles.field, continuousCorners, { height: fieldHeight, backgroundColor: t.fill }]}
+    <GlassSurface
+      glassStyle="regular"
+      interactive
+      style={[styles.field, continuousCorners, { height: fieldHeight }]}
+      fallbackStyle={{ backgroundColor: t.fill }}
     >
       <Search size={16} color={t.textTertiary} strokeWidth={2.4} />
       <View style={[styles.inputWrap, { height: fieldHeight }]}>
@@ -101,7 +105,7 @@ export function SearchField({
           <CircleX size={16} color={t.textPlaceholder} strokeWidth={2.2} />
         </Pressable>
       ) : null}
-    </View>
+    </GlassSurface>
   );
 }
 

@@ -1,31 +1,234 @@
-import { createContext, useContext } from 'react';
+import { Alert } from 'react-native';
+import { create } from 'zustand';
+import { useShallow } from 'zustand/react/shallow';
+import type { useRouter } from 'expo-router';
 
-import type { DrawerRoute, DrawerTaskGroup, DrawerThread } from '@/components/AppDrawer';
+import type { DrawerRoute, DrawerTaskGroup } from '@/components/AppDrawer';
 import type { AgentSummary } from '@/core/api/types';
-import type { ThreadActivity } from '@/core/chat/thread-activity';
+import { agentsWithActivity } from '@/core/chat/thread-activity';
+import { cacheScope } from '@/core/data-cache';
+import { readDataCache } from '@/platform/data-cache';
+import {
+  useAppShell as useAppShellStoreHook,
+  useAppShellStore,
+  type ActiveChat,
+} from '@/store/app-shell-store';
+import { fetchAgents, useAuthStore } from '@/store/auth-store';
+
+export type { ActiveChat };
 
 /**
- * Isolated from `app-shell.tsx` so Fast Refresh of provider logic does not
- * recreate the context object (which would make consumers see `null`).
+ * App-shell state lives in the Zustand store (`src/store/app-shell-store.ts`,
+ * upstream #105). The fork's expert panel, finger-following drawer drag and
+ * drawer-tree cache have no store fields yet, so they ride in this small
+ * extension store and `useAppShell` below composes both into the fork's
+ * original value shape — existing callers keep working unchanged. Fold this
+ * extension into `src/store/app-shell-store.ts` when that file is next
+ * touched; nothing outside this module and `app-shell.tsx` should import it.
  */
+interface AppShellExtensionState {
+  /** Requested expert-panel state — the panel animates toward it. */
+  expertOpen: boolean;
+  /** True while the expert panel is mounted (open or animating shut). */
+  expertPresented: boolean;
+  /** Full expert summaries for the profile panel (drawer groups carry less). */
+  agents: AgentSummary[];
+  /** True once `agents` came from the network, not the drawer-tree cache. */
+  agentsFresh: boolean;
+  /** Reactive mirror of the store's active-chat ref, for the expert panel. */
+  activeChat: ActiveChat | null;
+  setAgents: (agents: AgentSummary[], fresh: boolean) => void;
+  setActiveChatMirror: (chat: ActiveChat | null) => void;
+  resetExtension: () => void;
+}
 
-/** The conversation currently on screen (non-reactive ref reads). */
-export type ActiveChat = { agentId: string; threadId: string };
+export const useAppShellExtensionStore = create<AppShellExtensionState>(set => ({
+  expertOpen: false,
+  expertPresented: false,
+  agents: [],
+  agentsFresh: false,
+  activeChat: null,
+  setAgents: (agents, fresh) => set({ agents, agentsFresh: fresh }),
+  setActiveChatMirror: chat => set({ activeChat: chat }),
+  resetExtension: () =>
+    set({
+      expertOpen: false,
+      expertPresented: false,
+      agents: [],
+      agentsFresh: false,
+      activeChat: null,
+    }),
+}));
 
-export interface AppShellValue {
-  /** Requested drawer state — the drawer animates toward it. */
-  drawerOpen: boolean;
-  /**
-   * True from the moment the drawer opens until its close animation has
-   * finished. Chrome that must not overlap the drawer keys on this.
-   */
-  drawerPresented: boolean;
-  openDrawer: () => void;
+type AppRouter = ReturnType<typeof useRouter>;
+
+interface AppShellExtensionDeps {
+  router: AppRouter | null;
+  loadError: { title: string; refreshFailed: string; retry: string; cancel: string };
+}
+
+const deps: AppShellExtensionDeps = {
+  router: null,
+  loadError: { title: '', refreshFailed: '', retry: '', cancel: '' },
+};
+
+/** Bound by AppShellBootstrap (router + i18n live in React, state does not). */
+export function bindAppShellExtensionRouter(router: AppRouter): void {
+  deps.router = router;
+}
+
+export function bindAppShellLoadErrorStrings(strings: AppShellExtensionDeps['loadError']): void {
+  deps.loadError = strings;
+}
+
+function closeExpertPanel(): void {
+  useAppShellExtensionStore.setState({ expertOpen: false });
+}
+
+/** Panels are mutually exclusive: opening one closes the other. */
+function openDrawer(): void {
+  closeExpertPanel();
+  useAppShellStore.getState().openDrawer();
+}
+
+/**
+ * Edge drag began: mount the drawer (still closed) so it can follow the
+ * finger, and refresh the rows that may have settled since the last read —
+ * the store's `openDrawer` without flipping `drawerOpen`.
+ */
+function beginDrawerDrag(): void {
+  const store = useAppShellStore.getState();
+  const active = store.getActiveChat();
+  useAppShellStore.setState({ drawerPresented: true, drawerActiveChat: active });
+  const agentIds = new Set(agentsWithActivity(store.drawerGroups));
+  if (active) {
+    agentIds.add(active.agentId);
+  }
+  for (const agentId of agentIds) {
+    store.refreshAgentThreads(agentId);
+  }
+}
+
+function openExpert(): void {
+  useAppShellStore.getState().closeDrawer();
+  useAppShellExtensionStore.setState({ expertPresented: true, expertOpen: true });
+}
+
+/** Chat swipe locked leftward: mount the panel so it can follow the finger. */
+function beginExpertDrag(): void {
+  useAppShellStore.getState().closeDrawer();
+  useAppShellExtensionStore.setState({ expertPresented: true });
+}
+
+function closeExpert(): void {
+  closeExpertPanel();
+}
+
+/** Called by the panel once its close animation completes. */
+function finishExpertClose(): void {
+  useAppShellExtensionStore.setState({ expertPresented: false });
+}
+
+/** Opens the active expert's detail/settings screen. */
+function openActiveExpertDetail(): void {
+  const { activeChat, agents } = useAppShellExtensionStore.getState();
+  const agentId = activeChat?.agentId ?? useAppShellStore.getState().getActiveChat()?.agentId;
+  if (!agentId || !deps.router) {
+    return;
+  }
+  closeExpertPanel();
+  deps.router.push({
+    pathname: '/experts/[agentId]',
+    params: { agentId, name: agents.find(a => a.agent_id === agentId)?.name ?? '' },
+  });
+}
+
+/**
+ * Drawer navigation. The store knows the upstream routes; the fork's
+ * 资源库 route is handled here so it does not fall through to Settings.
+ */
+function navigate(route: DrawerRoute): void {
+  if (route === 'resources' && deps.router) {
+    useAppShellStore.getState().closeDrawer();
+    deps.router.push('/resources');
+    return;
+  }
+  useAppShellStore.getState().navigate(route);
+}
+
+function setActiveChat(chat: ActiveChat | null): void {
+  useAppShellStore.getState().setActiveChat(chat);
+  useAppShellExtensionStore.getState().setActiveChatMirror(chat);
+}
+
+function clearActiveChatIf(chat: ActiveChat): void {
+  useAppShellStore.getState().clearActiveChatIf(chat);
+  const mirror = useAppShellExtensionStore.getState().activeChat;
+  if (mirror && mirror.agentId === chat.agentId && mirror.threadId === chat.threadId) {
+    useAppShellExtensionStore.getState().setActiveChatMirror(null);
+  }
+}
+
+let lastLoadAlertAt = 0;
+
+/**
+ * Drawer-tree reload with the fork's stale-while-revalidate cache: paint the
+ * cached tree first so the drawer is never blank, then let the store's
+ * network reload replace it. The store does not expose its agent list or a
+ * completion signal, so the full summaries are fetched alongside (one extra
+ * agents request per reload) and a failure with rows already on screen
+ * alerts with retry, throttled — instead of failing silently behind stale
+ * rows. Cache writes happen in AppShellBootstrap, which watches the tree.
+ */
+export function reloadAppShell(): void {
+  const { ready, user, baseUrl, httpClient } = useAuthStore.getState();
+  if (!ready || !user) {
+    return;
+  }
+  const forUserId = user.id;
+  const scope = cacheScope(baseUrl, user.id);
+  if (scope && useAppShellStore.getState().drawerGroups.length === 0) {
+    void readDataCache<{ agents: AgentSummary[]; groups: DrawerTaskGroup[] }>(
+      scope,
+      'drawer-tree',
+    ).then(cached => {
+      if (
+        cached &&
+        useAuthStore.getState().user?.id === forUserId &&
+        useAppShellStore.getState().drawerGroups.length === 0
+      ) {
+        useAppShellExtensionStore.getState().setAgents(cached.agents, false);
+        useAppShellStore.setState({ drawerGroups: cached.groups });
+      }
+    });
+  }
+  useAppShellStore.getState().reload();
+  void fetchAgents(httpClient, user).then(
+    agents => {
+      if (useAuthStore.getState().user?.id === forUserId) {
+        useAppShellExtensionStore.getState().setAgents(agents, true);
+      }
+    },
+    () => {
+      const now = Date.now();
+      if (
+        useAppShellStore.getState().drawerGroups.length > 0 &&
+        now - lastLoadAlertAt > 60_000 &&
+        deps.loadError.title
+      ) {
+        lastLoadAlertAt = now;
+        Alert.alert(deps.loadError.title, deps.loadError.refreshFailed, [
+          { text: deps.loadError.cancel, style: 'cancel' },
+          { text: deps.loadError.retry, onPress: () => reloadAppShell() },
+        ]);
+      }
+    },
+  );
+}
+
+export type AppShellValue = ReturnType<typeof useAppShellStoreHook> & {
   /** Edge drag began: mount the drawer (still closed) so it can follow. */
   beginDrawerDrag: () => void;
-  closeDrawer: () => void;
-  /** Called by the drawer once its close animation completes. */
-  finishDrawerClose: () => void;
   /** Requested expert-panel state — the panel animates toward it. */
   expertOpen: boolean;
   /** True while the expert panel is mounted (open or animating shut). */
@@ -40,46 +243,41 @@ export interface AppShellValue {
   activeAgent: AgentSummary | null;
   /** Opens the active expert's detail/settings screen. */
   openActiveExpertDetail: () => void;
-  drawerGroups: DrawerTaskGroup[];
-  /** The conversation on screen when the drawer opened, if any. */
-  drawerActiveChat: ActiveChat | null;
-  /** Refetches the drawer tree (agents + threads) from the server. */
-  reload: () => void;
-  /** The conversation currently on screen, if any. */
-  getActiveChat: () => ActiveChat | null;
-  navigate: (route: DrawerRoute) => void;
-  /** Loads an expert's threads into the drawer tree (first expand). */
-  loadGroupThreads: (group: DrawerTaskGroup) => void;
-  /** Opens an existing conversation thread. */
-  openThread: (group: DrawerTaskGroup, thread: { threadId: string; title: string }) => void;
-  /**
-   * Opens a conversation from anywhere (drawer, notification tap) without
-   * stacking a second conversation screen.
-   */
-  openConversation: (agentId: string, threadId: string, title?: string) => void;
-  /** Chat screens register the conversation currently on screen. */
-  setActiveChat: (chat: ActiveChat | null) => void;
-  /** Clear only if `chat` is still the registered active conversation. */
-  clearActiveChatIf: (chat: ActiveChat) => void;
-  /** Zeroes a thread's local unread badge after the server confirm arrives. */
-  markThreadRead: (agentId: string, threadId: string) => void;
-  /**
-   * The conversation on screen reports a reply starting or ending, or an
-   * approval appearing, so its drawer row changes without a refetch.
-   */
-  reportThreadActivity: (agentId: string, threadId: string, activity: ThreadActivity) => void;
-  pinThread: (group: DrawerTaskGroup, thread: DrawerThread) => void;
-  /** Optimistic rename; rolls back and alerts when the server refuses. */
-  renameThread: (group: DrawerTaskGroup, thread: DrawerThread, title: string) => void;
-  deleteThread: (group: DrawerTaskGroup, thread: DrawerThread) => void;
-}
+};
 
-export const AppShellContext = createContext<AppShellValue | null>(null);
-
+/**
+ * Compatibility hook: the upstream store value plus the fork extension,
+ * in the shape fork callers already destructure. Action identities are
+ * module-stable so effect dependencies on them do not churn.
+ */
 export function useAppShell(): AppShellValue {
-  const value = useContext(AppShellContext);
-  if (!value) {
-    throw new Error('useAppShell must be used inside AppShellProvider');
-  }
-  return value;
+  const shell = useAppShellStoreHook();
+  const user = useAuthStore(s => s.user);
+  const extension = useAppShellExtensionStore(
+    useShallow(s => ({
+      expertOpen: s.expertOpen,
+      expertPresented: s.expertPresented,
+      agents: s.agents,
+      activeChat: s.activeChat,
+    })),
+  );
+  const activeAgent =
+    extension.agents.find(a => a.agent_id === extension.activeChat?.agentId) ?? null;
+  return {
+    ...shell,
+    openDrawer,
+    beginDrawerDrag,
+    expertOpen: extension.expertOpen,
+    expertPresented: extension.expertPresented,
+    openExpert,
+    beginExpertDrag,
+    closeExpert,
+    finishExpertClose,
+    activeAgent: user ? activeAgent : null,
+    openActiveExpertDetail,
+    reload: reloadAppShell,
+    navigate,
+    setActiveChat,
+    clearActiveChatIf,
+  };
 }

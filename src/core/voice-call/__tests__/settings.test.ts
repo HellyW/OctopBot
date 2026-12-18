@@ -25,6 +25,7 @@ describe('call preferences', () => {
         voice: 'Andy_v3.1',
         greeting: false,
         speaker: 'yes',
+        sensitivity: 'low',
         agentVoices: { a: 'Emily_v3.1', b: 'gone_v1', c: 3 },
       }),
     );
@@ -32,13 +33,20 @@ describe('call preferences', () => {
       ...DEFAULT_CALL_PREFS,
       voice: 'Andy_v3.1',
       greeting: false,
+      sensitivity: 'low',
       agentVoices: { a: 'Emily_v3.1' },
     });
     expect(parseCallPrefs(JSON.stringify({ voice: 'gone_v1' })).voice).toBe(DEFAULT_VOICE);
+    expect(parseCallPrefs(JSON.stringify({ sensitivity: 'extreme' })).sensitivity).toBe('medium');
   });
 
   it('round-trips through storage', () => {
-    const prefs = { ...DEFAULT_CALL_PREFS, speaker: false, captionsExpanded: true };
+    const prefs = {
+      ...DEFAULT_CALL_PREFS,
+      speaker: false,
+      captionsExpanded: true,
+      sensitivity: 'high' as const,
+    };
     expect(parseCallPrefs(serializeCallPrefs(prefs))).toEqual(prefs);
   });
 

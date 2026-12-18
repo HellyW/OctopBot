@@ -497,7 +497,7 @@ export function SettingsScreen() {
           ) : null}
 
           {voiceCallAudioSupported ? (
-            <SettingsSection title={strings.call.settingsTitle}>
+            <SettingsSection>
               <SettingsRow
                 title={strings.call.settingsTitle}
                 value={callSettings.keyHint ? strings.call.modeOwnKey : strings.call.modeNone}

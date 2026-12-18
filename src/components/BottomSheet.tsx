@@ -19,6 +19,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 
 import { sheetWidth } from '@/core/adaptive-layout';
+import { GlassSurface } from '@/platform/glass';
 import { haptics } from '@/platform/haptics';
 import { useKeyboardHeight, useKeyboardState } from '@/platform/keyboard';
 import { EASE_SHEET, continuousCorners, motion, radius, typeScale, useTokens } from '@/theme';
@@ -326,50 +327,64 @@ export function BottomSheet({
         <Animated.View
           testID={testID}
           style={[
-            styles.sheet,
-            continuousCorners,
             sheetStyle,
             sheetFrame,
             {
-              backgroundColor: t.bg,
-              borderColor: t.borderSubtle,
-              paddingBottom: bottomInset,
               maxHeight: sheetMaxHeight,
             },
           ]}
         >
-          <GestureDetector gesture={pan}>
-            <View
-              style={styles.headerBlock}
-              onLayout={event => setHeaderHeight(event.nativeEvent.layout.height)}
-            >
-              <View style={styles.grabberZone}>
-                {grabber ? (
-                  <View style={[styles.grabber, { backgroundColor: t.textPlaceholder }]} />
+          <GlassSurface
+            glassStyle="regular"
+            style={[
+              styles.sheet,
+              continuousCorners,
+              {
+                paddingBottom: bottomInset,
+                maxHeight: sheetMaxHeight,
+              },
+            ]}
+            fallbackStyle={{
+              backgroundColor: t.bg,
+              borderColor: t.borderSubtle,
+            }}
+          >
+            <GestureDetector gesture={pan}>
+              <View
+                style={styles.headerBlock}
+                onLayout={event => setHeaderHeight(event.nativeEvent.layout.height)}
+              >
+                <View style={styles.grabberZone}>
+                  {grabber ? (
+                    <View style={[styles.grabber, { backgroundColor: t.textPlaceholder }]} />
+                  ) : null}
+                </View>
+                {title ? (
+                  <View style={styles.header}>
+                    <View style={styles.headerText}>
+                      <Text
+                        accessibilityRole="header"
+                        style={[styles.title, { color: t.textPrimary }]}
+                        numberOfLines={2}
+                      >
+                        {title}
+                      </Text>
+                      {subtitle ? (
+                        <Text
+                          style={[styles.subtitle, { color: t.textSecondary }]}
+                          numberOfLines={2}
+                        >
+                          {subtitle}
+                        </Text>
+                      ) : null}
+                    </View>
+                    {headerAction}
+                  </View>
                 ) : null}
               </View>
-              {title ? (
-                <View style={styles.header}>
-                  <View style={styles.headerText}>
-                    <Text
-                      accessibilityRole="header"
-                      style={[styles.title, { color: t.textPrimary }]}
-                      numberOfLines={2}
-                    >
-                      {title}
-                    </Text>
-                    {subtitle ? (
-                      <Text style={[styles.subtitle, { color: t.textSecondary }]} numberOfLines={2}>
-                        {subtitle}
-                      </Text>
-                    ) : null}
-                  </View>
-                  {headerAction}
-                </View>
-              ) : null}
-            </View>
-          </GestureDetector>
-          {body}
+            </GestureDetector>
+            {body}
+          </GlassSurface>
         </Animated.View>
       </GestureHandlerRootView>
     </Modal>

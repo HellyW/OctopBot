@@ -59,7 +59,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun simctl list devic
 
 ### Step 2：日常纯 JS/TS 热更新
 
-当模拟器或真机上已经装好最新的 **Octop** Dev Client 后，日常开发只需启动 Metro：
+当模拟器或真机上已经装好最新的 **OctopBot** Dev Client 后，日常开发只需启动 Metro：
 
 ```zsh
 pnpm start
@@ -71,7 +71,7 @@ pnpm start
 pnpm start -- --port 8082
 ```
 
-在模拟器桌面打开 **Octop** 即可连接 Metro 进行 Fast Refresh。
+在模拟器桌面打开 **OctopBot** 即可连接 Metro 进行 Fast Refresh。
 
 ### Step 3：修改原生配置或依赖后重建
 

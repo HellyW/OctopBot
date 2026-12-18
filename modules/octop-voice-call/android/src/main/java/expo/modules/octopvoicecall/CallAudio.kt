@@ -13,6 +13,7 @@ import android.media.AudioRecordingConfiguration
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Handler
@@ -343,6 +344,8 @@ internal class CallAudio(
     recordSession = record.audioSessionId
     val echo = if (AcousticEchoCanceler.isAvailable()) runCatching { AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = true } }.getOrNull() else null
     val noise = if (NoiseSuppressor.isAvailable()) runCatching { NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true } }.getOrNull() else null
+    // Leave gain off: it lifts a person beside the phone up to the user's level.
+    val gain = if (AutomaticGainControl.isAvailable()) runCatching { AutomaticGainControl.create(record.audioSessionId)?.apply { enabled = false } }.getOrNull() else null
     try {
       record.startRecording()
       val buffer = ByteArray(frameBytes)
@@ -360,6 +363,7 @@ internal class CallAudio(
       record.release()
       echo?.release()
       noise?.release()
+      gain?.release()
     }
   }
 

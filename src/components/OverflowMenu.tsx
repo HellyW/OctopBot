@@ -3,6 +3,7 @@ import Animated, { FadeIn, FadeOut, ZoomIn, useReducedMotion } from 'react-nativ
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { PressableHighlight } from '@/components/PressableHighlight';
+import { GlassSurface } from '@/platform/glass';
 import { haptics } from '@/platform/haptics';
 import { EASE_OUT, continuousCorners, layout, motion, radius, typeScale, useTokens } from '@/theme';
 
@@ -71,53 +72,59 @@ export function OverflowMenu({ visible, items, onClose, dismissLabel }: Overflow
         <Animated.View
           entering={cardEntering}
           style={[
-            styles.card,
-            continuousCorners,
+            styles.cardWrap,
             {
               top,
               right: trailing,
-              backgroundColor: t.surface,
-              borderColor: t.borderSubtle,
-              shadowColor: t.shadow,
             },
           ]}
         >
-          {items.map((item, index) => {
-            const last = index === items.length - 1;
-            return (
-              <PressableHighlight
-                key={item.label}
-                accessibilityRole="button"
-                accessibilityLabel={item.label}
-                highlightInset="inset"
-                highlightRadius={radius.pill}
-                style={[
-                  styles.row,
-                  !last
-                    ? {
-                        borderBottomWidth: StyleSheet.hairlineWidth,
-                        borderBottomColor: t.separator,
-                      }
-                    : null,
-                ]}
-                onPress={() => {
-                  haptics.selection();
-                  onClose();
-                  // Defer so the menu can start dismissing before navigation.
-                  requestAnimationFrame(() => {
-                    item.onPress();
-                  });
-                }}
-              >
-                <Text
-                  style={[styles.rowLabel, { color: item.destructive ? t.danger : t.textBody }]}
-                  numberOfLines={1}
+          <GlassSurface
+            glassStyle="regular"
+            style={[styles.card, continuousCorners]}
+            fallbackStyle={{
+              backgroundColor: t.surface,
+              borderColor: t.borderSubtle,
+              shadowColor: t.shadow,
+            }}
+          >
+            {items.map((item, index) => {
+              const last = index === items.length - 1;
+              return (
+                <PressableHighlight
+                  key={item.label}
+                  accessibilityRole="button"
+                  accessibilityLabel={item.label}
+                  highlightInset="inset"
+                  highlightRadius={radius.pill}
+                  style={[
+                    styles.row,
+                    !last
+                      ? {
+                          borderBottomWidth: StyleSheet.hairlineWidth,
+                          borderBottomColor: t.separator,
+                        }
+                      : null,
+                  ]}
+                  onPress={() => {
+                    haptics.selection();
+                    onClose();
+                    // Defer so the menu can start dismissing before navigation.
+                    requestAnimationFrame(() => {
+                      item.onPress();
+                    });
+                  }}
                 >
-                  {item.label}
-                </Text>
-              </PressableHighlight>
-            );
-          })}
+                  <Text
+                    style={[styles.rowLabel, { color: item.destructive ? t.danger : t.textBody }]}
+                    numberOfLines={1}
+                  >
+                    {item.label}
+                  </Text>
+                </PressableHighlight>
+              );
+            })}
+          </GlassSurface>
         </Animated.View>
       </View>
     </Modal>
@@ -133,8 +140,10 @@ const styles = StyleSheet.create({
     // Catch taps without a heavy modal scrim — this is chrome, not a dialog.
     backgroundColor: 'transparent',
   },
-  card: {
+  cardWrap: {
     position: 'absolute',
+  },
+  card: {
     minWidth: 180,
     maxWidth: 260,
     borderRadius: radius.input,

@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 
 import { IconButton } from '@/components/IconButton';
 import { PressableHighlight } from '@/components/PressableHighlight';
+import { GlassSurface } from '@/platform/glass';
 import {
   continuousCorners,
   layout,
@@ -43,9 +44,13 @@ export function SettingsSection({
           {title}
         </Text>
       ) : null}
-      <View style={[styles.group, { backgroundColor: t.surface, borderColor: t.borderSubtle }]}>
+      <GlassSurface
+        glassStyle="regular"
+        style={styles.group}
+        fallbackStyle={{ backgroundColor: t.surface, borderColor: t.borderSubtle }}
+      >
         {children}
-      </View>
+      </GlassSurface>
       {footer ? (
         <Text
           accessibilityLiveRegion={footerTone === 'danger' ? 'polite' : undefined}

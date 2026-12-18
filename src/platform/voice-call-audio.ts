@@ -4,9 +4,9 @@
  * contract: echo-cancelled microphone frames out, the model's voice in,
  * speaker / earpiece / headset routing and the call's cue sounds.
  *
- * Audio crosses the bridge as base64 PCM16LE so JS never decodes it: 40 ms
- * microphone frames at 16 kHz go straight into the realtime socket, and the
- * socket's 24 kHz deltas go straight to `play`. A binary without the module
+ * Audio crosses the bridge as base64 PCM16LE. The call drops quiet uplink
+ * frames before they reach the socket (`MicGate`); 24 kHz playback goes
+ * straight to `play`. A binary without the module
  * (Expo Go, web, an old dev client) reports `supported: false` and the call
  * button stays hidden.
  *

@@ -52,6 +52,8 @@ final class CallAudio {
       if usesMicrophone {
         do {
           try engine.inputNode.setVoiceProcessingEnabled(true)
+          // AGC turns side talk up to the same level as the person holding the phone.
+          engine.inputNode.isVoiceProcessingAGCEnabled = false
           // Keep a game's sound at full volume while we talk.
           if #available(iOS 17.0, *) {
             engine.inputNode.voiceProcessingOtherAudioDuckingConfiguration =
@@ -237,6 +239,9 @@ final class CallAudio {
     engine.stop()
     do {
       try configureSession()
+      if usesMicrophone && engine.inputNode.isVoiceProcessingEnabled {
+        engine.inputNode.isVoiceProcessingAGCEnabled = false
+      }
       engine.mainMixerNode.outputVolume = 0
       try startEngine()
       fade(to: 1, over: 0.12)

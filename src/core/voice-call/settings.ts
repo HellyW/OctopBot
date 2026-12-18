@@ -6,6 +6,7 @@
  * these preferences; the endpoint (base URL and model) is stored next to it.
  */
 
+import { DEFAULT_CALL_SENSITIVITY, type CallSensitivity } from './mic-gate';
 import {
   cleanModel,
   cleanRealtimeUrl,
@@ -32,6 +33,8 @@ export interface CallPrefs {
   captionsExpanded: boolean;
   /** The one-time "headphones work best" tip was shown. */
   headphoneTipShown: boolean;
+  /** Microphone pickup sensitivity (uplink gate + turn-detection threshold). */
+  sensitivity: CallSensitivity;
 }
 
 export const DEFAULT_CALL_PREFS: CallPrefs = {
@@ -41,6 +44,7 @@ export const DEFAULT_CALL_PREFS: CallPrefs = {
   agentVoices: {},
   captionsExpanded: false,
   headphoneTipShown: false,
+  sensitivity: DEFAULT_CALL_SENSITIVITY,
 };
 
 function record(raw: string | null | undefined): Record<string, unknown> | null {
@@ -59,6 +63,12 @@ function record(raw: string | null | undefined): Record<string, unknown> | null 
 
 function flag(value: unknown, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback;
+}
+
+function sensitivityValue(value: unknown): CallSensitivity {
+  return value === 'low' || value === 'medium' || value === 'high'
+    ? value
+    : DEFAULT_CALL_SENSITIVITY;
 }
 
 /** Reads stored preferences field by field; unknown voices fall back. */
@@ -83,6 +93,7 @@ export function parseCallPrefs(raw: string | null | undefined): CallPrefs {
     agentVoices,
     captionsExpanded: flag(stored.captionsExpanded, DEFAULT_CALL_PREFS.captionsExpanded),
     headphoneTipShown: flag(stored.headphoneTipShown, DEFAULT_CALL_PREFS.headphoneTipShown),
+    sensitivity: sensitivityValue(stored.sensitivity),
   };
 }
 

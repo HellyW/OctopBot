@@ -232,7 +232,7 @@ export function ProcessCard({
   defaultExpanded?: boolean;
   /** Localized display name for a tool step; the raw name shows without it. */
   labelTool?: (name: string) => string;
-  /** Reports the new state so the transcript can keep the body in view. */
+  /** Reports the new state so the transcript can keep its reading position. */
   onToggle?: (expanded: boolean) => void;
 }) {
   const t = useTokens();

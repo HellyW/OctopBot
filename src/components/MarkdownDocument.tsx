@@ -1,8 +1,8 @@
-import { useMemo } from 'react';
-import { StyleSheet, Text } from 'react-native';
+import { Children, cloneElement, isValidElement, useMemo } from 'react';
+import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import Markdown from 'react-native-markdown-display';
 
-import { createMarkdownParser, useMarkdownRules } from '@/components/MarkdownRules';
+import { createMarkdownParser, useMarkdownRules, type MdRules } from '@/components/MarkdownRules';
 import { useI18n } from '@/i18n/I18nProvider';
 import { confirmOpenHttpUrl } from '@/platform/linking';
 import { continuousCorners, radius, typeScale, useTokens } from '@/theme';
@@ -35,7 +35,8 @@ export function MarkdownDocument({ text, format }: { text: string; format: 'mark
         borderLeftWidth: 3,
         borderRadius: radius.chip,
         paddingHorizontal: 12,
-        paddingVertical: 6,
+        paddingVertical: 8,
+        marginBottom: 12,
       },
       blockquote_text: { color: tokens.textSecondary },
       heading1: { color: tokens.textPrimary, ...typeScale.title2, marginTop: 18, marginBottom: 8 },
@@ -46,7 +47,8 @@ export function MarkdownDocument({ text, format }: { text: string; format: 'mark
         marginTop: 12,
         marginBottom: 6,
       },
-      hr: { backgroundColor: tokens.borderSubtle, height: 1 },
+      // The block above already opens a gap; the next paragraph has no top margin.
+      hr: { backgroundColor: tokens.borderSubtle, height: 1, marginBottom: 12 },
       // Same table anatomy as chat: cells size to content and MarkdownTable
       // scrolls sideways when the grid is wider than the screen.
       table: {
@@ -85,7 +87,27 @@ export function MarkdownDocument({ text, format }: { text: string; format: 'mark
     [tokens],
   );
 
-  const mdRules = useMarkdownRules({ selectableText: true });
+  const baseRules = useMarkdownRules({ selectableText: true });
+  // Upstream blockquote spacing: the last child's bottom margin would stack
+  // on the quote's own padding and margin, so drop it.
+  const mdRules = useMemo<MdRules>(
+    () => ({
+      ...baseRules,
+      blockquote: (node, children, _parent, styles) => {
+        const count = Children.count(children);
+        return (
+          <View key={node.key} style={styles._VIEW_SAFE_blockquote}>
+            {Children.map(children, (child, index) =>
+              index === count - 1 && isValidElement<{ style?: StyleProp<ViewStyle> }>(child)
+                ? cloneElement(child, { style: [child.props.style, { marginBottom: 0 }] })
+                : child,
+            )}
+          </View>
+        );
+      },
+    }),
+    [baseRules],
+  );
 
   // Plain text bypasses the parser: even a paragraph-only Markdown pass
   // strips each line's indentation and collapses blank lines.

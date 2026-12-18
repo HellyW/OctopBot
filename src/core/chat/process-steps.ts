@@ -189,7 +189,7 @@ function withResult(
   if (full.length > TOOL_FIELD_CAP) {
     next.outputLength = full.length;
   }
-  if (at !== undefined && startedAt !== undefined && at >= startedAt) {
+  if (at !== undefined && startedAt !== undefined && at > startedAt) {
     next.durationMs = at - startedAt;
   }
   return next;

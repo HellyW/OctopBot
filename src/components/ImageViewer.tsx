@@ -16,6 +16,7 @@ import { fileErrorMessage, type ViewerImage } from '@/components/ChatFiles';
 import { PressableScale } from '@/components/PressableScale';
 import { useI18n } from '@/i18n/I18nProvider';
 import { shareFile } from '@/platform/file-opener';
+import { GlassGroup, GlassSurface } from '@/platform/glass';
 import { haptics } from '@/platform/haptics';
 import { RemoteImage } from '@/platform/remote-image';
 import { EASE_OUT, layout, motion, useTokens } from '@/theme';
@@ -352,19 +353,21 @@ export function ImageViewer({ image, onClose }: { image: ViewerImage; onClose: (
           pointerEvents="box-none"
           style={[styles.chrome, { top: insets.top + 4 }, chromeStyle]}
         >
-          <ViewerButton label={strings.common.close} testID="image-viewer-close" onPress={close}>
-            <X size={22} color={t.mediaControl} strokeWidth={2.2} />
-          </ViewerButton>
-          {source ? (
-            <ViewerButton
-              label={strings.chat.imageShare}
-              testID="image-viewer-share"
-              disabled={sharing}
-              onPress={share}
-            >
-              <ShareIcon size={20} color={t.mediaControl} strokeWidth={2.2} />
+          <GlassGroup spacing={8} style={styles.chromeRow}>
+            <ViewerButton label={strings.common.close} testID="image-viewer-close" onPress={close}>
+              <X size={22} color={t.mediaControl} strokeWidth={2.2} />
             </ViewerButton>
-          ) : null}
+            {source ? (
+              <ViewerButton
+                label={strings.chat.imageShare}
+                testID="image-viewer-share"
+                disabled={sharing}
+                onPress={share}
+              >
+                <ShareIcon size={20} color={t.mediaControl} strokeWidth={2.2} />
+              </ViewerButton>
+            ) : null}
+          </GlassGroup>
         </Animated.View>
       </GestureHandlerRootView>
     </Modal>
@@ -396,9 +399,15 @@ function ViewerButton({
       onPress={onPress}
       scaleTo={0.9}
       dimTo={0.7}
-      style={[styles.button, { backgroundColor: t.mediaControlFill }]}
     >
-      <View pointerEvents="none">{children}</View>
+      <GlassSurface
+        glassStyle="clear"
+        interactive
+        style={styles.button}
+        fallbackStyle={{ backgroundColor: t.mediaControlFill }}
+      >
+        <View pointerEvents="none">{children}</View>
+      </GlassSurface>
     </PressableScale>
   );
 }
@@ -415,6 +424,8 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 12,
     right: 12,
+  },
+  chromeRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
   },

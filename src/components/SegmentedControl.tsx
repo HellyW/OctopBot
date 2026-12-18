@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text } from 'react-native';
 import Animated, { useReducedMotion } from 'react-native-reanimated';
 
+import { GlassSurface } from '@/platform/glass';
 import { haptics } from '@/platform/haptics';
 import { CSS_EASE_IN_OUT, continuousCorners, layout, motion, typeScale, useTokens } from '@/theme';
 
@@ -49,10 +50,12 @@ export function SegmentedControl<T extends string>({
   const segmentWidth = trackWidth > 0 ? (trackWidth - TRACK_PADDING * 2) / options.length : 0;
 
   return (
-    <View
+    <GlassSurface
+      glassStyle="regular"
       accessibilityRole="radiogroup"
       accessibilityLabel={accessibilityLabel}
-      style={[styles.track, { backgroundColor: t.overlaySubtle }]}
+      style={styles.track}
+      fallbackStyle={{ backgroundColor: t.overlaySubtle }}
       onLayout={event => setTrackWidth(event.nativeEvent.layout.width)}
     >
       {segmentWidth > 0 ? (
@@ -103,7 +106,7 @@ export function SegmentedControl<T extends string>({
           </Pressable>
         );
       })}
-    </View>
+    </GlassSurface>
   );
 }
 

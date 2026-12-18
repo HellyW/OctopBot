@@ -325,4 +325,24 @@ describe('tool call details', () => {
       durationMs: 800,
     });
   });
+
+  it('omits duration when call and result share the same timestamp', () => {
+    const map = exchangeProcessesFromHistory([
+      { role: 'user', content: [{ type: 'text', text: 'q' }] },
+      {
+        role: 'assistant',
+        timestamp: 1000,
+        content: [{ type: 'tool_use', name: 'write_file', id: 't1', input: { path: 'a.md' } }],
+      },
+      {
+        role: 'tool',
+        timestamp: 1000,
+        content: [{ type: 'tool_result', id: 't1', name: 'write_file', output: 'ok' }],
+      },
+      { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+    ]);
+    const step = map.get(3)?.steps[0];
+    expect(step).toMatchObject({ status: 'done', output: 'ok' });
+    expect(step?.kind === 'tool' ? step.durationMs : undefined).toBeUndefined();
+  });
 });

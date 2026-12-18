@@ -1,7 +1,7 @@
 import type { Locale } from './I18nProvider';
 
 const zh = {
-  appName: 'Octop',
+  appName: 'OctopBot',
   tabs: { chat: '对话', experts: '专家', automation: '自动化', me: '我的' },
   drawer: {
     tokens: 'Token 统计',
@@ -228,6 +228,9 @@ const zh = {
       stopped: '已停止',
     },
     toolDuration: (ms: number) => {
+      if (ms < 100) {
+        return '< 0.1 秒';
+      }
       if (ms < 60_000) {
         return `${ms < 10_000 ? (ms / 1000).toFixed(1) : Math.round(ms / 1000)} 秒`;
       }
@@ -291,7 +294,7 @@ const zh = {
     notificationsBackgroundHint:
       '部分手机会限制应用后台运行，导致收不到回复通知：请允许本应用后台运行（如小米、华为：省电策略设为「无限制」并允许自启动）。',
     notificationsDeniedTitle: '通知已关闭',
-    notificationsDeniedMessage: '系统设置中已关闭 Octop 的通知。要打开设置开启吗？',
+    notificationsDeniedMessage: '系统设置中已关闭 OctopBot 的通知。要打开设置开启吗？',
     notificationsOpenSettings: '打开设置',
     calendarSyncNone: '未找到可同步的日历',
     calendarSyncNow: '立即同步',
@@ -351,7 +354,7 @@ const zh = {
     lockUsePasscode: '使用设备密码',
   },
   notifications: {
-    defaultTitle: 'Octop 提醒',
+    defaultTitle: 'OctopBot 提醒',
     approvalTitle: '等待你的审批',
     approvalBody: '有操作暂停等待确认，点开处理。',
     approvalApprove: '批准',
@@ -569,8 +572,8 @@ const zh = {
     errorTitle: '语音输入',
     micDenied: '需要麦克风与语音识别权限才能语音输入',
     micDeniedSettings:
-      '麦克风或语音识别权限未开启。请在系统设置中允许 Octop 使用麦克风和语音识别。',
-    micDeniedSettingsAndroid: '麦克风权限未开启。请在系统设置 → 权限 中允许 Octop 使用麦克风。',
+      '麦克风或语音识别权限未开启。请在系统设置中允许 OctopBot 使用麦克风和语音识别。',
+    micDeniedSettingsAndroid: '麦克风权限未开启。请在系统设置 → 权限 中允许 OctopBot 使用麦克风。',
     openSettings: '打开设置',
     micNotAvailable: '此设备不支持语音识别',
     micUnavailable: '语音识别没能启动：请确认系统「听写」可用、麦克风没有被其他 App 占用',
@@ -659,7 +662,7 @@ const zh = {
       VOICE_CALL_KEY_REQUIRED: '语音通话需要千问 API Key，请到语音通话设置里填写。',
       VOICE_CALL_KEY_INVALID: '你的千问 API Key 被阿里云拒绝了，请到语音通话设置里检查或更换。',
       VOICE_CALL_KEY_NO_BALANCE: '你的千问 API Key 所在的阿里云账号已欠费。',
-      MIC_DENIED: 'Octop 的麦克风权限已关闭，请在系统设置里打开。',
+      MIC_DENIED: 'OctopBot 的麦克风权限已关闭，请在系统设置里打开。',
       MIC_UNAVAILABLE: '麦克风暂时不可用。',
       VOICE_CALL_TIME_LIMIT: '通话已满 60 分钟，已自动挂断。',
     },
@@ -689,7 +692,7 @@ const zh = {
         `通话时 ${name} 通过麦克风听你说话，只在通话中使用。接下来系统会请求权限。`,
       continue: '继续',
       deniedTitle: '麦克风权限已关闭',
-      deniedBody: '请在系统设置里为 Octop 打开麦克风权限，然后再打电话。',
+      deniedBody: '请在系统设置里为 OctopBot 打开麦克风权限，然后再打电话。',
       openSettings: '去设置',
     },
     key: {
@@ -713,11 +716,19 @@ const zh = {
       malformed: '这不像一个 API Key，请检查是否完整复制',
       saveFailed: '没能保存，请重试',
       getKey: '获取千问 API Key',
+      replace: '更换 Key',
       remove: '移除 Key',
       removeConfirm: '移除千问 API Key？移除后这台设备无法通话，直到重新填写。',
       footer:
         'Key 只保存在这台设备的安全存储里，通话时直接发给千问实时语音服务，不经过 Octop 服务器。',
     },
+    generalSection: '通话设置',
+    sensitivity: '拾音灵敏度',
+    sensitivityLow: '低',
+    sensitivityMedium: '标准',
+    sensitivityHigh: '高',
+    sensitivityFooter:
+      '往左拖，旁边的人声和扬声器里放出来的声音更不容易被当成你在说话。下次通话生效。',
     greeting: '接通后专家先打招呼',
     greetingFooter: '电话接通后专家先开口。',
     outputDefault: '默认声音输出',
@@ -1212,7 +1223,7 @@ const zh = {
 export type Dict = typeof zh;
 
 const en: Dict = {
-  appName: 'Octop',
+  appName: 'OctopBot',
   tabs: { chat: 'Chats', experts: 'Experts', automation: 'Automation', me: 'Me' },
   drawer: {
     tokens: 'Token usage',
@@ -1449,6 +1460,9 @@ const en: Dict = {
       stopped: 'Stopped',
     },
     toolDuration: (ms: number) => {
+      if (ms < 100) {
+        return '< 0.1 s';
+      }
       if (ms < 60_000) {
         return `${ms < 10_000 ? (ms / 1000).toFixed(1) : Math.round(ms / 1000)} s`;
       }
@@ -1515,7 +1529,7 @@ const en: Dict = {
       'Some phones stop apps in the background, so reply notifications never arrive: allow this app to run in the background (Xiaomi/Huawei: battery saver → No restrictions, plus auto-start).',
     notificationsDeniedTitle: 'Notifications are off',
     notificationsDeniedMessage:
-      'Notifications are off for Octop in system settings. Open Settings to turn them on?',
+      'Notifications are off for OctopBot in system settings. Open Settings to turn them on?',
     notificationsOpenSettings: 'Open Settings',
     calendarSyncNone: 'No syncable calendars found',
     calendarSyncNow: 'Sync now',
@@ -1579,7 +1593,7 @@ const en: Dict = {
     lockUsePasscode: 'Use device passcode',
   },
   notifications: {
-    defaultTitle: 'Octop alert',
+    defaultTitle: 'OctopBot alert',
     approvalTitle: 'Approval needed',
     approvalBody: 'An action is paused waiting for your confirmation. Tap to review.',
     approvalApprove: 'Approve',
@@ -1807,9 +1821,9 @@ const en: Dict = {
     errorTitle: 'Voice input',
     micDenied: 'Microphone and speech recognition permission is required for voice input',
     micDeniedSettings:
-      'Microphone or speech recognition is off. Allow Octop to use the microphone and speech recognition in Settings.',
+      'Microphone or speech recognition is off. Allow OctopBot to use the microphone and speech recognition in Settings.',
     micDeniedSettingsAndroid:
-      'Microphone is off. In Settings → Permissions, allow Microphone for Octop.',
+      'Microphone is off. In Settings → Permissions, allow Microphone for OctopBot.',
     openSettings: 'Open Settings',
     micNotAvailable: 'Speech recognition is not available on this device',
     micUnavailable:
@@ -1905,7 +1919,7 @@ const en: Dict = {
         'Your Qwen API key was rejected by Alibaba Cloud. Check or replace it in the voice-call settings.',
       VOICE_CALL_KEY_NO_BALANCE:
         'The Alibaba Cloud account behind your Qwen API key is out of balance.',
-      MIC_DENIED: 'The microphone is off for Octop. Turn it on in Settings.',
+      MIC_DENIED: 'The microphone is off for OctopBot. Turn it on in Settings.',
       MIC_UNAVAILABLE: "The microphone isn't available right now.",
       VOICE_CALL_TIME_LIMIT: 'The call reached its 60-minute limit and was ended.',
     },
@@ -1935,7 +1949,7 @@ const en: Dict = {
         `${name} hears you through the microphone, only while a call is on. Next, the system asks for permission.`,
       continue: 'Continue',
       deniedTitle: 'The microphone is off',
-      deniedBody: 'Turn on Microphone for Octop in Settings, then call again.',
+      deniedBody: 'Turn on Microphone for OctopBot in Settings, then call again.',
       openSettings: 'Open Settings',
     },
     key: {
@@ -1960,11 +1974,19 @@ const en: Dict = {
       malformed: "This doesn't look like an API key. Check that you copied all of it.",
       saveFailed: "Couldn't save. Try again.",
       getKey: 'Get a Qwen API key',
+      replace: 'Replace key',
       remove: 'Remove key',
       removeConfirm: 'Remove the Qwen API key? This device cannot call until you add one again.',
       footer:
         'The key stays in this device’s secure storage and goes straight to the Qwen realtime service during a call; it never passes through your Octop server.',
     },
+    generalSection: 'Call',
+    sensitivity: 'Mic sensitivity',
+    sensitivityLow: 'Low',
+    sensitivityMedium: 'Standard',
+    sensitivityHigh: 'High',
+    sensitivityFooter:
+      'Drag left so nearby voices, and the call playing from the speaker, are less likely to be heard as you. Applies to the next call.',
     greeting: 'Expert greets you first',
     greetingFooter: 'The expert says hello as soon as the call connects.',
     outputDefault: 'Default output',

@@ -48,6 +48,23 @@ describe('runDuration', () => {
   });
 });
 
+describe('toolDuration', () => {
+  it('never formats sub-100ms durations as 0.0', () => {
+    const zh = dictFor('zh').chat;
+    expect(zh.toolDuration(12)).toBe('< 0.1 秒');
+    expect(zh.toolDuration(99)).toBe('< 0.1 秒');
+    expect(zh.toolDuration(100)).toBe('0.1 秒');
+    expect(zh.toolDuration(1250)).toBe('1.3 秒');
+    expect(zh.toolDuration(12_000)).toBe('12 秒');
+    expect(zh.toolDuration(65_000)).toBe('1 分 5 秒');
+
+    const en = dictFor('en').chat;
+    expect(en.toolDuration(12)).toBe('< 0.1 s');
+    expect(en.toolDuration(100)).toBe('0.1 s');
+    expect(en.toolDuration(1250)).toBe('1.3 s');
+  });
+});
+
 describe('plan execute utterance', () => {
   it('is a sentence the server recognises in both locales', () => {
     for (const locale of ['zh', 'en'] as const) {

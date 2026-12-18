@@ -3,6 +3,7 @@ import { Check, ChevronRight } from 'lucide-react-native';
 import type { ReactNode } from 'react';
 
 import { PressableHighlight } from '@/components/PressableHighlight';
+import { GlassSurface } from '@/platform/glass';
 import { continuousCorners, layout, radius, typeScale, useTokens } from '@/theme';
 
 /** Leading glyph column width; separators indent to the text edge past it. */
@@ -32,15 +33,13 @@ export function ListGroup({
           {header}
         </Text>
       ) : null}
-      <View
-        style={[
-          styles.card,
-          continuousCorners,
-          { backgroundColor: t.surface, borderColor: t.borderSubtle },
-        ]}
+      <GlassSurface
+        glassStyle="regular"
+        style={[styles.card, continuousCorners]}
+        fallbackStyle={{ backgroundColor: t.surface, borderColor: t.borderSubtle }}
       >
         {children}
-      </View>
+      </GlassSurface>
       {footer ? <Text style={[styles.footer, { color: t.textTertiary }]}>{footer}</Text> : null}
     </View>
   );

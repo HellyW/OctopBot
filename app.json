@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Octop",
+    "name": "OctopBot",
     "slug": "OctopBot",
     "version": "1.0.0-alpha.11",
     "orientation": "portrait",
@@ -14,7 +14,7 @@
       "supportsTablet": true,
       "infoPlist": {
         "CADisableMinimumFrameDurationOnPhone": true,
-        "NSLocalNetworkUsageDescription": "Allow Octop to connect to your self-hosted server on the local network.",
+        "NSLocalNetworkUsageDescription": "Allow OctopBot to connect to your self-hosted server on the local network.",
         "UISupportedInterfaceOrientations~ipad": [
           "UIInterfaceOrientationPortrait",
           "UIInterfaceOrientationPortraitUpsideDown",
@@ -46,7 +46,7 @@
     },
     "harmony": {
       "bundleName": "com.tencent.octopbot",
-      "label": "Octop",
+      "label": "OctopBot",
       "icon": "./assets/images/icon.png",
       "versionCode": 1
     },
@@ -84,23 +84,23 @@
       [
         "expo-speech-recognition",
         {
-          "microphonePermission": "Allow Octop to use the microphone for voice input.",
-          "speechRecognitionPermission": "Allow Octop to transcribe speech into text.",
+          "microphonePermission": "Allow OctopBot to use the microphone for voice input.",
+          "speechRecognitionPermission": "Allow OctopBot to transcribe speech into text.",
           "androidSpeechServicePackages": ["com.google.android.googlequicksearchbox"]
         }
       ],
       [
         "expo-audio",
         {
-          "microphonePermission": "Allow Octop to use the microphone for voice input."
+          "microphonePermission": "Allow OctopBot to use the microphone for voice input."
         }
       ],
       [
         "expo-image-picker",
         {
-          "photosPermission": "Allow Octop to access your photos so you can attach images to messages.",
-          "cameraPermission": "Allow Octop to use the camera so you can attach a photo to a message.",
-          "microphonePermission": "Allow Octop to use the microphone for voice input."
+          "photosPermission": "Allow OctopBot to access your photos so you can attach images to messages.",
+          "cameraPermission": "Allow OctopBot to use the camera so you can attach a photo to a message.",
+          "microphonePermission": "Allow OctopBot to use the microphone for voice input."
         }
       ],
       [
@@ -145,13 +145,13 @@
       [
         "expo-calendar",
         {
-          "calendarPermission": "Allow Octop to read your calendar so your assistant knows your schedule."
+          "calendarPermission": "Allow OctopBot to read your calendar so your assistant knows your schedule."
         }
       ],
       [
         "expo-contacts",
         {
-          "contactsPermission": "Allow Octop to read your contacts' names, phone numbers and emails so your assistant can look people up. Syncing is off until you enable it in Connect apps."
+          "contactsPermission": "Allow OctopBot to read your contacts' names, phone numbers and emails so your assistant can look people up. Syncing is off until you enable it in Connect apps."
         }
       ],
       "expo-font",

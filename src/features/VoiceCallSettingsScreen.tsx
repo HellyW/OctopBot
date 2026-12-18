@@ -6,8 +6,7 @@ import {
   Activity,
   BadgeCheck,
   ChevronRight,
-  CircleCheck,
-  CircleX,
+  ExternalLink,
   KeyRound,
   SlidersHorizontal,
 } from 'lucide-react-native';
@@ -15,6 +14,7 @@ import {
 import { PressableHighlight } from '@/components/PressableHighlight';
 import { PressableScale } from '@/components/PressableScale';
 import { SettingsRow, SettingsSection, SettingsSwitchRow } from '@/components/Settings';
+import { SnapSlider } from '@/components/SnapSlider';
 import { testRealtimeKey } from '@/core/voice-call/engine';
 import {
   cleanKey,
@@ -78,6 +78,7 @@ export function VoiceCallSettingsScreen() {
     endpoint.model === DEFAULT_REALTIME_MODEL ? '' : endpoint.model,
   );
   const [endpointError, setEndpointError] = useState<string | null>(null);
+  const [replacing, setReplacing] = useState(false);
   const [advanced, setAdvanced] = useState(false);
 
   const voice = findVoice(prefs.voice);
@@ -95,6 +96,7 @@ export function VoiceCallSettingsScreen() {
       setKey('');
       setKeyError(null);
       setTest(null);
+      setReplacing(false);
       haptics.notify('success');
     } catch {
       setKeyError(strings.call.key.saveFailed);
@@ -128,7 +130,10 @@ export function VoiceCallSettingsScreen() {
           setBusy('remove');
           void settings
             .removeKey()
-            .then(() => setTest(null))
+            .then(() => {
+              setTest(null);
+              setReplacing(false);
+            })
             .finally(() => setBusy(null));
         },
       },
@@ -179,7 +184,10 @@ export function VoiceCallSettingsScreen() {
           showsHorizontalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
         >
-          <SettingsSection footer={strings.call.outputFooter}>
+          <SettingsSection
+            title={strings.call.generalSection}
+            footer={strings.call.sensitivityFooter}
+          >
             <PressableHighlight
               accessibilityRole="button"
               accessibilityLabel={`${strings.call.voice}, ${voice?.name[locale] ?? ''}`}
@@ -198,16 +206,33 @@ export function VoiceCallSettingsScreen() {
                 <ChevronRight size={18} color={t.textPlaceholder} />
               </View>
             </PressableHighlight>
-            <SettingsSwitchRow
-              title={strings.call.greeting}
-              subtitle={strings.call.greetingFooter}
-              value={prefs.greeting}
-              onValueChange={next => {
-                haptics.selection();
-                settings.update({ greeting: next });
-              }}
-              testID="call-settings-greeting"
-            />
+            <View style={styles.stackedRow} testID="call-settings-sensitivity">
+              <View
+                style={[
+                  styles.stackedBody,
+                  styles.sensitivityBody,
+                  { borderBottomColor: t.separator },
+                ]}
+              >
+                <Text style={[styles.rowTitle, styles.sensitivityTitle, { color: t.textBody }]}>
+                  {strings.call.sensitivity}
+                </Text>
+                <SnapSlider
+                  accessibilityLabel={strings.call.sensitivity}
+                  options={[
+                    { id: 'low', label: strings.call.sensitivityLow },
+                    { id: 'medium', label: strings.call.sensitivityMedium },
+                    { id: 'high', label: strings.call.sensitivityHigh },
+                  ]}
+                  value={prefs.sensitivity}
+                  onChange={next => {
+                    if (next !== prefs.sensitivity) {
+                      settings.update({ sensitivity: next });
+                    }
+                  }}
+                />
+              </View>
+            </View>
             <MenuPickerRow
               title={strings.call.outputDefault}
               value={prefs.speaker ? 'speaker' : 'earpiece'}
@@ -224,8 +249,18 @@ export function VoiceCallSettingsScreen() {
               }}
               cancelLabel={strings.common.cancel}
               dismissLabel={strings.common.close}
-              last
               testID="call-settings-output"
+            />
+            <SettingsSwitchRow
+              title={strings.call.greeting}
+              subtitle={strings.call.greetingFooter}
+              value={prefs.greeting}
+              onValueChange={next => {
+                haptics.selection();
+                settings.update({ greeting: next });
+              }}
+              last
+              testID="call-settings-greeting"
             />
           </SettingsSection>
 
@@ -236,18 +271,31 @@ export function VoiceCallSettingsScreen() {
           >
             {keyHint ? (
               <>
-                <View
-                  accessible
-                  accessibilityLabel={`${strings.call.key.saved}, ${keyHint}`}
-                  style={styles.iconRow}
-                  testID="call-key-hint"
-                >
+                <View style={styles.iconRow}>
                   <BadgeCheck size={20} color={t.success} />
                   <View style={[styles.iconRowBody, { borderBottomColor: t.separator }]}>
-                    <Text style={[styles.rowTitle, { color: t.textBody }]}>
-                      {strings.call.key.saved}
-                    </Text>
-                    <Text style={[styles.mono, { color: t.textSecondary }]}>{keyHint}</Text>
+                    <View style={styles.statusBody}>
+                      <View
+                        accessible
+                        accessibilityLabel={`${strings.call.key.saved}, ${keyHint}`}
+                        style={styles.statusHeader}
+                        testID="call-key-hint"
+                      >
+                        <Text style={[styles.rowTitle, { color: t.textBody }]}>
+                          {strings.call.key.saved}
+                        </Text>
+                        <Text style={[styles.mono, { color: t.textSecondary }]}>{keyHint}</Text>
+                      </View>
+                      {testLine ? (
+                        <Text
+                          accessibilityLiveRegion="polite"
+                          style={[styles.statusNote, { color: test?.ok ? t.success : t.danger }]}
+                          testID="call-key-test-result"
+                        >
+                          {testLine}
+                        </Text>
+                      ) : null}
+                    </View>
                   </View>
                 </View>
                 <PressableHighlight
@@ -275,105 +323,195 @@ export function VoiceCallSettingsScreen() {
                     {busy === 'test' ? <ActivityIndicator color={t.textSecondary} /> : null}
                   </View>
                 </PressableHighlight>
-                {testLine ? (
-                  <View
-                    accessible
-                    accessibilityLiveRegion="polite"
-                    style={styles.iconRow}
-                    testID="call-key-test-result"
-                  >
-                    {test?.ok ? (
-                      <CircleCheck size={20} color={t.success} />
-                    ) : (
-                      <CircleX size={20} color={t.danger} />
-                    )}
-                    <View style={[styles.iconRowBody, { borderBottomColor: t.separator }]}>
-                      <Text style={[styles.rowTitle, { color: test?.ok ? t.success : t.danger }]}>
-                        {testLine}
-                      </Text>
-                    </View>
-                  </View>
-                ) : null}
-              </>
-            ) : null}
-            <View style={styles.iconRow}>
-              <KeyRound size={20} color={t.textTertiary} />
-              <View
-                style={[styles.iconRowBody, styles.fieldBody, { borderBottomColor: t.separator }]}
-              >
-                {/* No password content type: the keychain must neither offer to
-                    save the key nor fill a password in. */}
-                <TextInput
-                  value={key}
-                  onChangeText={text => {
-                    setKey(text);
+                <PressableHighlight
+                  accessibilityRole="button"
+                  accessibilityLabel={strings.call.key.replace}
+                  accessibilityState={{ expanded: replacing }}
+                  highlightInset="inset"
+                  highlightRadius={radius.field}
+                  onPress={() => {
+                    haptics.selection();
+                    setReplacing(open => !open);
                     setKeyError(null);
                   }}
-                  placeholder={
-                    keyHint ? strings.call.key.replacePlaceholder : strings.call.key.placeholder
-                  }
-                  placeholderTextColor={t.textPlaceholder}
-                  secureTextEntry
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  autoComplete="off"
-                  textContentType="none"
-                  importantForAutofill="no"
-                  accessibilityLabel={strings.call.key.section}
-                  returnKeyType="done"
-                  onSubmitEditing={() => void saveKey()}
-                  style={[styles.inlineField, { color: t.textBody }]}
-                  testID="call-key-field"
-                />
-                {busy === 'save' ? (
-                  <ActivityIndicator color={t.textSecondary} />
-                ) : typed ? (
-                  <PressableScale
-                    accessibilityRole="button"
-                    accessibilityLabel={strings.call.key.save}
-                    disabled={busy !== null}
-                    onPress={() => void saveKey()}
-                    hitSlop={8}
-                    style={[styles.savePill, { backgroundColor: t.textPrimary }]}
-                    testID="call-key-save"
+                  style={styles.iconRow}
+                  testID="call-key-replace-toggle"
+                >
+                  <KeyRound size={20} color={t.textTertiary} />
+                  <View
+                    style={[
+                      styles.iconRowBody,
+                      { borderBottomColor: t.separator },
+                      replacing ? null : styles.rowBodyLast,
+                    ]}
                   >
-                    <Text style={[styles.savePillText, { color: t.textInverse }]}>
-                      {strings.call.key.save}
+                    <Text style={[styles.rowTitle, { color: t.textBody }]}>
+                      {strings.call.key.replace}
                     </Text>
-                  </PressableScale>
+                    <ChevronRight
+                      size={18}
+                      color={t.textPlaceholder}
+                      style={{ transform: [{ rotate: replacing ? '90deg' : '0deg' }] }}
+                    />
+                  </View>
+                </PressableHighlight>
+                {replacing ? (
+                  <>
+                    <View style={styles.indentedRow}>
+                      <View
+                        style={[
+                          styles.iconRowBody,
+                          styles.fieldBody,
+                          styles.indentedBody,
+                          { borderBottomColor: t.separator },
+                        ]}
+                      >
+                        {/* No password content type: the keychain must neither offer to
+                            save the key nor fill a password in. */}
+                        <TextInput
+                          value={key}
+                          onChangeText={text => {
+                            setKey(text);
+                            setKeyError(null);
+                          }}
+                          placeholder={strings.call.key.replacePlaceholder}
+                          placeholderTextColor={t.textPlaceholder}
+                          secureTextEntry
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          autoComplete="off"
+                          textContentType="none"
+                          importantForAutofill="no"
+                          accessibilityLabel={strings.call.key.replace}
+                          returnKeyType="done"
+                          onSubmitEditing={() => void saveKey()}
+                          style={[styles.inlineField, { color: t.textBody }]}
+                          testID="call-key-field"
+                        />
+                        {busy === 'save' ? (
+                          <ActivityIndicator color={t.textSecondary} />
+                        ) : typed ? (
+                          <PressableScale
+                            accessibilityRole="button"
+                            accessibilityLabel={strings.call.key.save}
+                            disabled={busy !== null}
+                            onPress={() => void saveKey()}
+                            hitSlop={8}
+                            style={[styles.savePill, { backgroundColor: t.textPrimary }]}
+                            testID="call-key-save"
+                          >
+                            <Text style={[styles.savePillText, { color: t.textInverse }]}>
+                              {strings.call.key.save}
+                            </Text>
+                          </PressableScale>
+                        ) : null}
+                      </View>
+                    </View>
+                    <PressableHighlight
+                      accessibilityRole="button"
+                      accessibilityLabel={strings.call.key.getKey}
+                      highlightInset="inset"
+                      highlightRadius={radius.field}
+                      onPress={() =>
+                        openAppPage(QWEN_KEY_CONSOLE_URL, { toolbar: t.bg, controls: t.accent })
+                      }
+                      style={styles.iconRow}
+                      testID="call-key-get"
+                    >
+                      <ExternalLink size={20} color={t.accent} />
+                      <View
+                        style={[
+                          styles.iconRowBody,
+                          styles.rowBodyLast,
+                          { borderBottomColor: t.separator },
+                        ]}
+                      >
+                        <Text style={[styles.rowTitle, styles.action, { color: t.accent }]}>
+                          {strings.call.key.getKey}
+                        </Text>
+                      </View>
+                    </PressableHighlight>
+                  </>
                 ) : null}
-              </View>
-            </View>
-            <SettingsRow
-              title={strings.call.key.getKey}
-              action
-              last={!keyHint}
-              testID="call-key-get"
-              onPress={() =>
-                openAppPage(QWEN_KEY_CONSOLE_URL, { toolbar: t.bg, controls: t.accent })
-              }
-            />
-            {keyHint ? (
-              <SettingsRow
-                title={strings.call.key.remove}
-                destructive
-                last
-                disabled={busy !== null}
-                testID="call-key-remove"
-                onPress={removeKey}
-              />
-            ) : null}
-          </SettingsSection>
-
-          <SettingsSection
-            footer={keyHint ? strings.call.modeOwnKeyFooter : strings.call.modeNoneFooter}
-          >
-            <SettingsRow
-              title={strings.call.mode}
-              value={keyHint ? strings.call.modeOwnKey : strings.call.modeNone}
-              last
-              testID="call-mode"
-            />
+              </>
+            ) : (
+              <>
+                <View style={styles.iconRow}>
+                  <KeyRound size={20} color={t.textTertiary} />
+                  <View
+                    style={[
+                      styles.iconRowBody,
+                      styles.fieldBody,
+                      { borderBottomColor: t.separator },
+                    ]}
+                  >
+                    {/* No password content type: the keychain must neither offer to
+                        save the key nor fill a password in. */}
+                    <TextInput
+                      value={key}
+                      onChangeText={text => {
+                        setKey(text);
+                        setKeyError(null);
+                      }}
+                      placeholder={strings.call.key.placeholder}
+                      placeholderTextColor={t.textPlaceholder}
+                      secureTextEntry
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      autoComplete="off"
+                      textContentType="none"
+                      importantForAutofill="no"
+                      accessibilityLabel={strings.call.key.section}
+                      returnKeyType="done"
+                      onSubmitEditing={() => void saveKey()}
+                      style={[styles.inlineField, { color: t.textBody }]}
+                      testID="call-key-field"
+                    />
+                    {busy === 'save' ? (
+                      <ActivityIndicator color={t.textSecondary} />
+                    ) : typed ? (
+                      <PressableScale
+                        accessibilityRole="button"
+                        accessibilityLabel={strings.call.key.save}
+                        disabled={busy !== null}
+                        onPress={() => void saveKey()}
+                        hitSlop={8}
+                        style={[styles.savePill, { backgroundColor: t.textPrimary }]}
+                        testID="call-key-save"
+                      >
+                        <Text style={[styles.savePillText, { color: t.textInverse }]}>
+                          {strings.call.key.save}
+                        </Text>
+                      </PressableScale>
+                    ) : null}
+                  </View>
+                </View>
+                <PressableHighlight
+                  accessibilityRole="button"
+                  accessibilityLabel={strings.call.key.getKey}
+                  highlightInset="inset"
+                  highlightRadius={radius.field}
+                  onPress={() =>
+                    openAppPage(QWEN_KEY_CONSOLE_URL, { toolbar: t.bg, controls: t.accent })
+                  }
+                  style={styles.iconRow}
+                  testID="call-key-get"
+                >
+                  <ExternalLink size={20} color={t.accent} />
+                  <View
+                    style={[
+                      styles.iconRowBody,
+                      styles.rowBodyLast,
+                      { borderBottomColor: t.separator },
+                    ]}
+                  >
+                    <Text style={[styles.rowTitle, styles.action, { color: t.accent }]}>
+                      {strings.call.key.getKey}
+                    </Text>
+                  </View>
+                </PressableHighlight>
+              </>
+            )}
           </SettingsSection>
 
           <SettingsSection
@@ -462,6 +600,19 @@ export function VoiceCallSettingsScreen() {
               </>
             ) : null}
           </SettingsSection>
+
+          {keyHint ? (
+            <SettingsSection>
+              <SettingsRow
+                title={strings.call.key.remove}
+                destructive
+                last
+                disabled={busy !== null}
+                testID="call-key-remove"
+                onPress={removeKey}
+              />
+            </SettingsSection>
+          ) : null}
         </KeyboardAwareScrollView>
       </SafeAreaView>
     </View>
@@ -565,6 +716,24 @@ const styles = StyleSheet.create({
     paddingVertical: 0,
     paddingRight: 10,
   },
+  indentedRow: {
+    paddingLeft: layout.screenMargin + 20 + 12,
+  },
+  indentedBody: {
+    marginLeft: 0,
+  },
+  statusBody: {
+    flex: 1,
+    gap: 2,
+  },
+  statusHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  statusNote: {
+    ...typeScale.footnote,
+  },
   rowBodyLast: {
     borderBottomWidth: 0,
   },
@@ -610,6 +779,13 @@ const styles = StyleSheet.create({
     paddingTop: 10,
     paddingRight: layout.screenMargin,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  sensitivityBody: {
+    gap: 2,
+    paddingBottom: 10,
+  },
+  sensitivityTitle: {
+    flexGrow: 0,
   },
   fieldLabel: {
     ...typeScale.footnote,

@@ -1,4 +1,7 @@
 import {
+  Children,
+  cloneElement,
+  isValidElement,
   memo,
   useCallback,
   useEffect,
@@ -21,6 +24,8 @@ import {
   Text,
   TextInput,
   View,
+  type StyleProp,
+  type ViewStyle,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
@@ -49,6 +54,7 @@ import {
 import { SelectTextSheet } from '@/components/SelectTextSheet';
 import { createMarkdownParser, useMarkdownRules, type MdRules } from '@/components/MarkdownRules';
 import { IconButton } from '@/components/IconButton';
+import { ImageViewer } from '@/components/ImageViewer';
 import { PlanReadyCard } from '@/components/PlanReadyCard';
 import { PressableScale } from '@/components/PressableScale';
 import { TypingDots } from '@/components/TypingDots';
@@ -56,7 +62,6 @@ import { QueuedDrafts } from '@/components/QueuedDrafts';
 import { ThreadSearchBar } from '@/components/ThreadSearchBar';
 import { matchSnippet, searchTurns, stepMatch } from '@/core/chat/thread-search';
 import { AssistantFiles, type FileAccess, type ViewerImage } from '@/components/ChatFiles';
-import { ImageViewer } from '@/components/ImageViewer';
 import { chatFilesFromMentionedPaths, mergeChatFiles, type ChatFile } from '@/core/chat/chat-files';
 import {
   initialMessageQueueState,
@@ -125,15 +130,14 @@ import {
 import { stepsFromHistory, type ProcessStep } from '@/core/chat/process-steps';
 import {
   endsStopWait,
-  initialChatTurnState,
   parseHitlRequest,
-  reduceChatTurn,
   type ChatTurn,
   type HitlActionSpec,
   type HitlCallView,
   type HitlCardQuestion,
   type HitlDecisionType,
 } from '@/core/chat/turn-reducer';
+import { createChatTurnStore, useChatTurnStore } from '@/store/chat-turn-store';
 import { liveThreadActivity, type ThreadActivity } from '@/core/chat/thread-activity';
 import { TOKEN_FLUSH_MS, createTokenBuffer } from '@/core/chat/token-buffer';
 import { approvalActionCount } from '@/core/notifications/approval-action';
@@ -180,6 +184,7 @@ import { ActionSheet, type ActionSheetItem } from '@/platform/action-sheet';
 import { copyText } from '@/platform/clipboard';
 import { readDataCache, writeDataCache } from '@/platform/data-cache';
 import { announce } from '@/platform/announce';
+import { GlassSurface } from '@/platform/glass';
 import { haptics } from '@/platform/haptics';
 import { KeyboardInsetView, dismissKeyboard } from '@/platform/keyboard';
 import { confirmOpenAppActionUrl, confirmOpenHttpUrl } from '@/platform/linking';
@@ -360,7 +365,10 @@ export default function ThreadScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handoff]);
 
-  const [chat, dispatch] = useReducer(reduceChatTurn, undefined, initialChatTurnState);
+  const [chatStore] = useState(createChatTurnStore);
+  const dispatch = useChatTurnStore(chatStore, s => s.dispatch);
+  const chat = useChatTurnStore(chatStore, s => s);
+  const [viewerImage, setViewerImage] = useState<BubbleImage | null>(null);
   const [queue, dispatchQueue] = useReducer(
     reduceMessageQueue,
     undefined,
@@ -461,7 +469,7 @@ export default function ThreadScreen() {
       });
       playReplyHaptic('attention');
     }
-  }, [deviceQueue, chat.threadId, chat.hitl, playReplyHaptic]);
+  }, [deviceQueue, chat.threadId, chat.hitl, playReplyHaptic, dispatch]);
   // While focused, this thread's calls wait for its inline card, so the app
   // banner stays hidden for all of them — the route's id counts before the
   // history load confirms it, so the banner does not flash on open.
@@ -585,8 +593,14 @@ export default function ThreadScreen() {
   const lastStatusRef = useRef<ChatConnectionStatus>('idle');
   const nearBottomRef = useRef(true);
   const contentHeightRef = useRef(0);
+  const scrollOffsetRef = useRef(0);
+  const viewportHeightRef = useRef(0);
   const scrollEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hitlScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Set for the open/close animation of a process card. Autoscroll would
+  // chase that height change and pull the row the reader just opened.
+  const holdProcessScrollRef = useRef(false);
+  const processScrollHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Stack transition tracking — the history replay defers until the opening
   // push finishes (see loadThread). The gate is shared with the other pushed
   // screens so every screen defers mount work the same way.
@@ -626,7 +640,8 @@ export default function ThreadScreen() {
         borderLeftWidth: 3,
         borderRadius: radius.chip,
         paddingHorizontal: 12,
-        paddingVertical: 6,
+        paddingVertical: 8,
+        marginBottom: 12,
       },
       blockquote_text: { color: tokens.textSecondary },
       heading1: {
@@ -647,7 +662,8 @@ export default function ThreadScreen() {
         marginTop: 12,
         marginBottom: 6,
       },
-      hr: { backgroundColor: tokens.borderSubtle, height: 1 },
+      // The block above already opens a gap; the next paragraph has no top margin.
+      hr: { backgroundColor: tokens.borderSubtle, height: 1, marginBottom: 12 },
       // Cells must not flex:1 — that crushes wide tables into the viewport.
       // Horizontal scroll lives on MarkdownTable; the grid sizes to content.
       table: {
@@ -699,7 +715,28 @@ export default function ThreadScreen() {
     [tokens, textScale],
   );
 
-  const mdRules = useMarkdownRules();
+  const sharedMdRules = useMarkdownRules();
+  // The shared rules carry math/mermaid; upstream's blockquote rule is
+  // layered on top so the last child's paragraph margin does not stack
+  // with the blockquote's own bottom margin.
+  const mdRules = useMemo<MdRules>(
+    () => ({
+      ...sharedMdRules,
+      blockquote: (node, children, _parent, styles) => {
+        const count = Children.count(children);
+        return (
+          <View key={node.key} style={styles._VIEW_SAFE_blockquote}>
+            {Children.map(children, (child, index) =>
+              index === count - 1 && isValidElement<{ style?: StyleProp<ViewStyle> }>(child)
+                ? cloneElement(child, { style: [child.props.style, { marginBottom: 0 }] })
+                : child,
+            )}
+          </View>
+        );
+      },
+    }),
+    [sharedMdRules],
+  );
 
   const onMarkdownLink = useCallback(
     (url: string) => {
@@ -759,7 +796,7 @@ export default function ThreadScreen() {
     if (delta) {
       dispatch({ type: 'flushTokens', delta, at: Date.now() });
     }
-  }, []);
+  }, [dispatch]);
 
   // Flush cadence while the screen is mounted.
   useEffect(() => {
@@ -783,6 +820,10 @@ export default function ThreadScreen() {
       if (hitlScrollTimerRef.current !== null) {
         clearTimeout(hitlScrollTimerRef.current);
         hitlScrollTimerRef.current = null;
+      }
+      if (processScrollHoldTimerRef.current !== null) {
+        clearTimeout(processScrollHoldTimerRef.current);
+        processScrollHoldTimerRef.current = null;
       }
       hitlAbortRef.current?.abort();
     },
@@ -966,6 +1007,7 @@ export default function ThreadScreen() {
       playReplyHaptic,
       refreshRuntime,
       navigation,
+      dispatch,
     ],
   );
 
@@ -1870,6 +1912,11 @@ export default function ThreadScreen() {
 
   const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    scrollOffsetRef.current = contentOffset.y;
+    viewportHeightRef.current = layoutMeasurement.height;
+    if (holdProcessScrollRef.current) {
+      return;
+    }
     const near = contentOffset.y + layoutMeasurement.height >= contentSize.height - 96;
     if (!near && scrollEndTimerRef.current !== null) {
       // Mid-flight layout/animation frames while scrolling to the bottom must
@@ -1893,13 +1940,34 @@ export default function ThreadScreen() {
     }
   };
 
-  // Expanding grows the transcript below the fold; treat it as "read to the
-  // end" so the existing autoscroll brings the details into view.
+  // Opening the trace grows the row in place. Follow-the-end would scroll
+  // that row away, so hold the viewport until the height animation settles,
+  // then resume only if the reader is still at the bottom.
   const onProcessToggle = useCallback((expanded: boolean) => {
+    holdProcessScrollRef.current = true;
     if (expanded) {
-      nearBottomRef.current = true;
-      setAtBottom(true);
+      nearBottomRef.current = false;
     }
+    if (scrollEndTimerRef.current !== null) {
+      clearTimeout(scrollEndTimerRef.current);
+      scrollEndTimerRef.current = null;
+      scrollRef.current?.scrollToOffset({
+        offset: scrollOffsetRef.current,
+        animated: false,
+      });
+    }
+    if (processScrollHoldTimerRef.current !== null) {
+      clearTimeout(processScrollHoldTimerRef.current);
+    }
+    processScrollHoldTimerRef.current = setTimeout(() => {
+      processScrollHoldTimerRef.current = null;
+      const viewport = viewportHeightRef.current;
+      const near =
+        viewport > 0 && scrollOffsetRef.current + viewport >= contentHeightRef.current - 96;
+      nearBottomRef.current = near;
+      holdProcessScrollRef.current = false;
+      setAtBottom(near);
+    }, motion.sheet + 150);
   }, []);
 
   const retryHistory = () => {
@@ -2348,6 +2416,7 @@ export default function ThreadScreen() {
             speakerLabel={strings.chat.speakerYou}
             onMenu={openMessageMenu}
             menuHint={strings.a11y.messageActions}
+            onPressImage={setViewerImage}
           />
         );
       case 'error': {
@@ -2729,8 +2798,14 @@ export default function ThreadScreen() {
               onScroll={onScroll}
               onScrollBeginDrag={onScrollBeginDrag}
               scrollEventThrottle={16}
+              onLayout={event => {
+                viewportHeightRef.current = event.nativeEvent.layout.height;
+              }}
               onContentSizeChange={(_width, height) => {
                 contentHeightRef.current = height;
+                if (holdProcessScrollRef.current) {
+                  return;
+                }
                 if (nearBottomRef.current) {
                   scrollToBottom(!instantScrollRef.current, height);
                   instantScrollRef.current = false;
@@ -2758,16 +2833,19 @@ export default function ThreadScreen() {
                   // 36pt disc + 4pt slop on each side = the 44pt target.
                   hitSlop={4}
                   onPress={jumpToLatest}
-                  style={[
-                    styles.jump,
-                    {
+                >
+                  <GlassSurface
+                    glassStyle="regular"
+                    interactive
+                    style={styles.jump}
+                    fallbackStyle={{
                       backgroundColor: tokens.surface,
                       borderColor: tokens.borderSubtle,
                       shadowColor: tokens.shadow,
-                    },
-                  ]}
-                >
-                  <ChevronDown size={20} color={tokens.textSecondary} />
+                    }}
+                  >
+                    <ChevronDown size={20} color={tokens.textSecondary} />
+                  </GlassSurface>
                 </PressableScale>
               </Animated.View>
             ) : null}
@@ -2907,6 +2985,9 @@ export default function ThreadScreen() {
         onClose={() => setSelectSheet(sheet => ({ ...sheet, open: false }))}
         onDismissed={() => setSelectSheet({ open: false, text: '' })}
       />
+      {viewerImage ? (
+        <ImageViewer image={viewerImage} onClose={() => setViewerImage(null)} />
+      ) : null}
     </View>
   );
 }
@@ -2987,6 +3068,7 @@ const UserTurnItem = memo(function UserTurnItem({
   speakerLabel,
   onMenu,
   menuHint,
+  onPressImage,
 }: {
   text: string;
   attachments?: TurnAttachment[];
@@ -2997,6 +3079,7 @@ const UserTurnItem = memo(function UserTurnItem({
   speakerLabel?: string;
   onMenu: (target: MessageMenuTarget) => void;
   menuHint: string;
+  onPressImage: (image: BubbleImage) => void;
 }) {
   const images: BubbleImage[] = [];
   const names: string[] = [];
@@ -3034,6 +3117,7 @@ const UserTurnItem = memo(function UserTurnItem({
       speakerLabel={speakerLabel}
       onLongPress={text.trim() ? () => onMenu({ kind: 'user', text }) : undefined}
       longPressHint={menuHint}
+      onPressImage={onPressImage}
     />
   );
 });

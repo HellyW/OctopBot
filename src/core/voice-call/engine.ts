@@ -159,6 +159,8 @@ export interface CallEngineOptions {
   persona: Partial<Record<PersonaFile, string>>;
   /** The thread's recent typed messages, oldest first. */
   recent: readonly CallLine[];
+  /** Semantic turn-detection threshold for `smart_turn_v2`. */
+  vadThreshold?: number;
   connect: ConnectSocket;
   /** Hands work to the expert as a chat turn; null keeps the call talk-only. */
   startTask?: StartTask | null;
@@ -321,6 +323,7 @@ export class CallEngine {
                 instructions,
                 voice,
                 tools: canTask ? taskToolSpecs() : null,
+                vadThreshold: this.options.vadThreshold,
               }),
             }),
           );
@@ -561,7 +564,8 @@ export class CallEngine {
         this.onAudio(str(event.response_id), str(event.delta));
         break;
       case 'input_audio_buffer.speech_started':
-        // Server VAD heard the user: it cancels the answer upstream; the phone drops its queue.
+        // A real turn started. Side talk stays an ambient event and never arrives here.
+        // The model cancels its answer; the phone drops the queued audio.
         this.cutIn(false);
         this.line(str(event.item_id), 'user');
         this.setState('user_speaking');

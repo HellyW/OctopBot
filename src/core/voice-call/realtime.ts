@@ -18,6 +18,7 @@ export const QWEN_KEY_CONSOLE_URL =
 export const INPUT_RATE = 16_000;
 export const OUTPUT_RATE = 24_000;
 export const MAX_KEY_LENGTH = 256;
+export const DEFAULT_VAD_THRESHOLD = 0.7;
 
 export interface RealtimeEndpoint {
   apiKey: string;
@@ -69,19 +70,28 @@ export function realtimeHeaders(endpoint: RealtimeEndpoint): Record<string, stri
 }
 
 /**
- * The `session.update` body: server VAD turns, built-in transcription, web
+ * The `session.update` body: semantic turns, built-in transcription, web
  * search on, and the task functions when the call may hand work over.
+ *
+ * `smart_turn_v2` keeps side conversations and filler out of the user's turn
+ * (they arrive as ambient transcripts, which the engine ignores). `threshold`
+ * above the server default of 0.5 asks for nearer, clearer speech before a
+ * turn starts. `silence_duration_ms` applies only to acoustic `server_vad`.
  */
 export function sessionConfig(input: {
   instructions: string;
   voice: string;
   tools?: Record<string, unknown>[] | null;
+  vadThreshold?: number;
 }): Record<string, unknown> {
   const config: Record<string, unknown> = {
     modalities: ['text', 'audio'],
     voice: input.voice,
     instructions: input.instructions,
-    turn_detection: { type: 'server_vad', silence_duration_ms: 500 },
+    turn_detection: {
+      type: 'smart_turn_v2',
+      threshold: input.vadThreshold ?? DEFAULT_VAD_THRESHOLD,
+    },
     max_history_turns: 20,
     enable_search: true,
   };

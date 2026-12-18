@@ -1,111 +1,56 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { AppState } from 'react-native';
 
-import { ChatSocket, type ChatConnectionStatus } from '@/core/chat/chat-socket';
+import { ChatSocket } from '@/core/chat/chat-socket';
 import { sessionSocketProbe } from '@/core/chat/handshake-probe';
-import type { ClientFrame, ServerFrame } from '@/core/api/types';
-import { useAuth } from '@/features/auth';
-import { SessionSocketContext, type SessionSocketValue } from '@/features/session-socket-context';
+import { useAuthStore } from '@/store/auth-store';
+import { useSessionSocket, useSessionSocketStore } from '@/store/session-socket-store';
 
-type FrameHandler = (frame: ServerFrame) => void;
+export { useSessionSocket };
 
 /**
- * The app's one always-on connection while signed in. Everything that must
- * outlive a screen rides it, multiplexed by frame `type`: server pushes
- * (`dashboard_push`) and the phone's device presence (`device_tools.*`,
- * `device_tool_call`). One heartbeat and one reconnect loop instead of one
- * per concern — the per-thread chat socket stays separate because it only
- * exists while a thread screen is mounted, so it costs no background battery.
+ * Owns the always-on notifications/device-presence socket while signed in.
  */
-export function SessionSocketProvider({ children }: { children: ReactNode }) {
-  const { baseUrl, token, user, ready, sessionGeneration, httpClient } = useAuth();
-  const [status, setStatus] = useState<ChatConnectionStatus>('idle');
-  const socketRef = useRef<ChatSocket | null>(null);
-  const handlersRef = useRef(new Set<FrameHandler>());
-  // Mirrors the auth token so every (re)connect reads the latest value —
-  // sliding renewal must not require a socket rebuild (auth.tsx pattern).
-  const tokenRef = useRef<string | null>(token);
-
-  useEffect(() => {
-    tokenRef.current = token;
-  }, [token]);
-  // Same for the client the refused-handshake probe uses.
-  const httpClientRef = useRef(httpClient);
-  useEffect(() => {
-    httpClientRef.current = httpClient;
-  }, [httpClient]);
-
+export function SessionSocketBootstrap({ children }: { children: ReactNode }) {
+  const ready = useAuthStore(s => s.ready);
+  const user = useAuthStore(s => s.user);
+  const baseUrl = useAuthStore(s => s.baseUrl);
+  const sessionGeneration = useAuthStore(s => s.sessionGeneration);
   useEffect(() => {
     if (!ready || !user || !baseUrl) {
       return;
     }
+    const store = useSessionSocketStore.getState();
     const socket = new ChatSocket({
       baseUrl,
       path: '/api/notifications/ws',
       name: 'session',
-      tokenFactory: () => Promise.resolve(tokenRef.current),
-      // An expired token surfaces as 'unauthorized' (the provider signs
-      // out) instead of a reconnect loop that can never succeed.
-      probeRejection: sessionSocketProbe(() => httpClientRef.current),
-      onFrame: frame => {
-        for (const handler of handlersRef.current) {
-          handler(frame);
-        }
-      },
-      onStatus: setStatus,
+      tokenFactory: () => Promise.resolve(useAuthStore.getState().token),
+      probeRejection: sessionSocketProbe(() => useAuthStore.getState().httpClient),
+      onFrame: frame => store.dispatchFrame(frame),
+      onStatus: status => store.setStatus(status),
     });
-    socketRef.current = socket;
-    // connect() reports 'connecting' through onStatus; no eager setState here.
+    store.setSocket(socket);
     void socket.connect().catch(() => undefined);
     return () => {
       socket.close();
-      socketRef.current = null;
+      store.setSocket(null);
+      store.setStatus('idle');
     };
-    // sessionGeneration joins the key so logout / account switch rebuilds.
   }, [ready, user, baseUrl, sessionGeneration]);
 
-  // Foreground return: the OS suspends idle sockets in the background, so a
-  // phone that comes back would look offline until the heartbeat notices.
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => {
       if (state !== 'active') {
         return;
       }
-      const socket = socketRef.current;
-      if (!socket) {
-        return;
-      }
-      // resume() restarts a socket that gave up on its own. A server
-      // rejection stays down; connect() here would open it again.
-      socket.resume();
+      useSessionSocketStore.getState().resume();
     });
     return () => subscription.remove();
   }, []);
 
-  const send = useCallback(
-    (frame: ClientFrame) => socketRef.current?.sendFrame(frame) ?? false,
-    [],
-  );
-
-  const subscribe = useCallback((handler: FrameHandler) => {
-    handlersRef.current.add(handler);
-    return () => {
-      handlersRef.current.delete(handler);
-    };
-  }, []);
-
-  const resume = useCallback(() => {
-    socketRef.current?.resume();
-  }, []);
-
-  const connect = useCallback(async () => {
-    await socketRef.current?.connect();
-  }, []);
-
-  const value = useMemo<SessionSocketValue>(
-    () => ({ status, send, subscribe, resume, connect }),
-    [status, send, subscribe, resume, connect],
-  );
-
-  return <SessionSocketContext.Provider value={value}>{children}</SessionSocketContext.Provider>;
+  return children;
 }
+
+/** @deprecated Use SessionSocketBootstrap — kept for import path stability during migration. */
+export const SessionSocketProvider = SessionSocketBootstrap;

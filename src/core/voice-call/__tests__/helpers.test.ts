@@ -153,7 +153,15 @@ describe('realtime', () => {
       modalities: ['text', 'audio'],
       voice: 'v',
       instructions: 'x',
-      turn_detection: { type: 'server_vad', silence_duration_ms: 500 },
+      turn_detection: { type: 'smart_turn_v2', threshold: 0.7 },
+      max_history_turns: 20,
+      enable_search: true,
+    });
+    expect(sessionConfig({ instructions: 'x', voice: 'v', vadThreshold: 0.8 })).toEqual({
+      modalities: ['text', 'audio'],
+      voice: 'v',
+      instructions: 'x',
+      turn_detection: { type: 'smart_turn_v2', threshold: 0.8 },
       max_history_turns: 20,
       enable_search: true,
     });
