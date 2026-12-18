@@ -81,6 +81,14 @@ import { isAgentUnavailableCode } from '@/core/agent-runtime';
 import { ChatSocket, type ChatConnectionStatus } from '@/core/chat/chat-socket';
 import { forkRequest } from '@/core/chat/fork';
 import {
+  cachedHistoryPage,
+  historyCacheKey,
+  historySnapshotFromCache,
+  historyTurnsUnchanged,
+  parseCachedHistoryPage,
+  refreshedHistoryRows,
+} from '@/core/chat/history-cache';
+import {
   historyRetryDelay,
   hitlFromHistory,
   hitlSyncNeeded,
@@ -102,6 +110,7 @@ import { markdownPlainText } from '@/core/chat/plain-text';
 import { createReplyHapticTracker, type ReplyHaptic } from '@/core/chat/reply-haptics';
 import { latestReply } from '@/core/chat/voice-turn';
 import { chatTextScale } from '@/core/chat-preferences';
+import { cacheScope } from '@/core/data-cache';
 import { approvalForThread } from '@/core/device-approval-queue';
 import { draftKey } from '@/core/drafts';
 import {
@@ -165,6 +174,7 @@ import { useModelChoice } from '@/features/useModelChoice';
 import { useI18n } from '@/i18n/I18nProvider';
 import { ActionSheet, type ActionSheetItem } from '@/platform/action-sheet';
 import { copyText } from '@/platform/clipboard';
+import { readDataCache, writeDataCache } from '@/platform/data-cache';
 import { announce } from '@/platform/announce';
 import { haptics } from '@/platform/haptics';
 import { KeyboardInsetView, dismissKeyboard } from '@/platform/keyboard';
@@ -245,6 +255,13 @@ const mdParser = MarkdownIt({ typographer: true, linkify: true });
 
 /** Thrown when a reopened thread's history cannot be shown; the screen offers Retry. */
 class HistoryLoadError extends Error {}
+
+/**
+ * Thrown when the refresh behind a cached history fails: the cached
+ * transcript stays on screen and the failure is reported by alert instead
+ * of the inline Retry banner.
+ */
+class HistoryRefreshError extends HistoryLoadError {}
 
 const JUMP_ENTER = FadeInDown.duration(motion.state).easing(EASE_OUT);
 const JUMP_EXIT = FadeOutDown.duration(motion.press).easing(EASE_OUT);
@@ -473,6 +490,14 @@ export default function ThreadScreen() {
   // older page starts (null when there is none). The header shows "Show
   // earlier" or a spinner; scrolling to the top loads the page as well.
   const historyRowsRef = useRef<HistoryMessage[]>([]);
+  // The cached rows currently on screen, while nothing has joined onto
+  // them: the refreshed page then replaces them outright instead of
+  // joining (see refreshedHistoryRows). Null once fresh rows land.
+  const cachedHistoryRowsRef = useRef<HistoryMessage[] | null>(null);
+  // Cached history is (or was) on screen: no skeleton, and a failed
+  // refresh keeps it with an alert rather than the inline Retry banner.
+  const historyCacheShownRef = useRef(false);
+  const lastHistoryAlertRef = useRef(0);
   const olderOffsetRef = useRef<number | null>(null);
   const loadingOlderRef = useRef(false);
   // A failed page is retried by tapping, never by the empty-list auto-load.
@@ -1028,16 +1053,36 @@ export default function ThreadScreen() {
     });
     socketRef.current = socket;
 
+    // Stale-while-revalidate for the newest history page, scoped to this
+    // server + account like every other screen's cache.
+    const historyScope = cacheScope(baseUrl, user.id);
+    const writeHistoryCache = (threadId: string, page: HistorySnapshot) => {
+      if (historyScope) {
+        void writeDataCache(
+          historyScope,
+          historyCacheKey(agentId, threadId),
+          cachedHistoryPage(page),
+        );
+      }
+    };
+
     // `rows` are every history row read so far (oldest-first); `page` is the
     // newest page, which carries the server state and the latest trace.
     const applyHistory = (threadId: string, page: HistorySnapshot, rows: HistoryMessage[]) => {
       historyRowsRef.current = rows;
       const replay = replayTurnsFromHistory(agentId, rows);
+      // A refresh identical to what is on screen (the cache was current)
+      // keeps the current turn objects: nothing re-renders or moves.
+      const turns =
+        chatRef.current.threadId === threadId &&
+        historyTurnsUnchanged(chatRef.current.turns, replay)
+          ? chatRef.current.turns
+          : replay;
       const counts = processCountsFromHistory(page.messages);
       dispatch({
         type: 'historyLoaded',
         threadId,
-        turns: replay,
+        turns,
         // A paused turn comes back as an answerable card (same resume path
         // as a live `hitl_required`); no pending id means no card.
         hitl: hitlFromHistory(page.hitlPending, {
@@ -1068,6 +1113,7 @@ export default function ThreadScreen() {
         if (!disposed && !page.loading) {
           // Older rows already read stay; the newest page replaces the rest.
           applyHistory(threadId, page, joinHistoryRows(historyRowsRef.current, page.messages));
+          writeHistoryCache(threadId, page);
         }
       } catch {
         // The streamed reply stays on screen; reopening the thread shows its prompt.
@@ -1110,6 +1156,11 @@ export default function ThreadScreen() {
         const threadId = existingThreadId;
         dispatch({ type: 'threadReady', threadId });
         setHistoryStatus('loading');
+        // Read the cached page while the push settles; it is shown as soon
+        // as the gate opens and the fetch below refreshes it in place.
+        const cacheRead = historyScope
+          ? readDataCache<unknown>(historyScope, historyCacheKey(agentId, threadId))
+          : Promise.resolve(null);
         // The snapshot must be taken at (or after) settle: subscribing
         // happens right after the fetch below, so history then covers
         // everything streamed during the push. waitSettled resolves
@@ -1121,7 +1172,55 @@ export default function ThreadScreen() {
           // Quick back during the gate: skip the now-pointless request.
           return null;
         }
-        setHistoryStatus('loading');
+        // Cached history first, skeleton only when there is none. Rows
+        // already read (a retry after older pages joined) are never
+        // replaced by the cache; it only seeds an empty screen.
+        let cacheShown = historyCacheShownRef.current;
+        const cached = parseCachedHistoryPage(await cacheRead);
+        if (disposed) {
+          return null;
+        }
+        if (cached && historyRowsRef.current.length === 0) {
+          cacheShown = true;
+          historyCacheShownRef.current = true;
+          cachedHistoryRowsRef.current = cached.messages;
+          olderOffsetRef.current = nextHistoryOffset(
+            0,
+            cached.limit ?? HISTORY_PAGE_SIZE,
+            cached.hasMore,
+          );
+          setOlderState(olderOffsetRef.current === null ? 'none' : 'more');
+          applyHistory(threadId, historySnapshotFromCache(cached), cached.messages);
+          instantScrollRef.current = true;
+        }
+        setHistoryStatus(cacheShown ? 'idle' : 'loading');
+        // A failed refresh keeps the cached transcript and offers a retry
+        // by alert (throttled, like the other cached screens); with no
+        // cache the inline Retry banner takes over as before.
+        const historyFailed = (): HistoryLoadError => {
+          if (!cacheShown) {
+            return new HistoryLoadError();
+          }
+          const now = Date.now();
+          if (now - lastHistoryAlertRef.current > 60_000) {
+            lastHistoryAlertRef.current = now;
+            Alert.alert(
+              stringsRef.current.loadError.title,
+              stringsRef.current.loadError.refreshFailed,
+              [
+                { text: stringsRef.current.common.cancel, style: 'cancel' },
+                {
+                  text: stringsRef.current.loadError.retry,
+                  onPress: () => {
+                    socket.reconnect();
+                    void ensureThreadRef.current?.();
+                  },
+                },
+              ],
+            );
+          }
+          return new HistoryRefreshError();
+        };
         let page: HistorySnapshot;
         try {
           page = normalizeHistoryPage(
@@ -1147,29 +1246,40 @@ export default function ThreadScreen() {
           if (disposed) {
             return null;
           }
-          throw new HistoryLoadError();
+          throw historyFailed();
         }
         if (disposed) {
           return null;
         }
         if (page.loading) {
-          throw new HistoryLoadError();
+          throw historyFailed();
         }
-        olderOffsetRef.current = nextHistoryOffset(
-          0,
-          page.limit ?? HISTORY_PAGE_SIZE,
-          page.hasMore,
-        );
-        setOlderState(olderOffsetRef.current === null ? 'none' : 'more');
+        // Older pages read against the cache already advanced the offset;
+        // resetting it would re-read them (the join would dedupe, slowly).
+        if (!cacheShown || historyRowsRef.current === cachedHistoryRowsRef.current) {
+          olderOffsetRef.current = nextHistoryOffset(
+            0,
+            page.limit ?? HISTORY_PAGE_SIZE,
+            page.hasMore,
+          );
+          setOlderState(olderOffsetRef.current === null ? 'none' : 'more');
+        }
         setPolicyState({ threadId, policy: parseHitlSessionPolicy(page.hitl_policy) });
         setHistoryMode(
           page.conversation_mode ? parseConversationMode(page.conversation_mode) : null,
         );
         setPendingPlanPath(page.pending_plan_path?.trim() || null);
-        applyHistory(threadId, page, page.messages);
+        applyHistory(
+          threadId,
+          page,
+          refreshedHistoryRows(historyRowsRef.current, cachedHistoryRowsRef.current, page.messages),
+        );
+        cachedHistoryRowsRef.current = null;
+        writeHistoryCache(threadId, page);
         setHistoryStatus('idle');
-        instantScrollRef.current = true;
-        setHistoryStatus('idle');
+        // The cached transcript already landed at the bottom; new rows
+        // arriving with the refresh scroll in instead of jumping.
+        instantScrollRef.current = !cacheShown;
         // Attach once the socket is open: the snapshot covers the stream
         // up to the fetch, and frames from here on append. The history
         // above already rendered, so a slow connect no longer blanks it.
@@ -1216,6 +1326,13 @@ export default function ThreadScreen() {
       const promise: Promise<string | null> = loadThread().catch((error: unknown) => {
         if (inflight?.promise === promise) {
           inflight = null;
+        }
+        if (error instanceof HistoryRefreshError) {
+          // The cached transcript stays; the alert already offered a retry.
+          if (!disposed) {
+            setHistoryStatus('idle');
+          }
+          return null;
         }
         if (error instanceof HistoryLoadError) {
           // Shown inline with Retry; the socket reports its own state.
@@ -1727,7 +1844,11 @@ export default function ThreadScreen() {
 
   const retryHistory = () => {
     haptics.selection();
-    setHistoryStatus('loading');
+    // Cached history on screen retries in place; the skeleton is only for
+    // a first load with nothing to show.
+    if (!historyCacheShownRef.current) {
+      setHistoryStatus('loading');
+    }
     reconnect();
   };
 
