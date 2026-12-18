@@ -250,6 +250,20 @@ export function typingDiff(previous: string, next: string): { backspaces: number
   return { backspaces: previous.length - prefix, text: next.slice(prefix) };
 }
 
+/**
+ * A tap as the dashboard sends it: a real press + release pair over CDP
+ * mouse events. The stream's `click` verb routes through the harness
+ * session's click helper instead, which is not the path the web Workbench
+ * exercises — press/release is the proven one, and it also focuses fields
+ * so live typing lands.
+ */
+export function tapInputEvents(point: { x: number; y: number }): BrowserInputEvent[] {
+  return [
+    { type: 'mousedown', ...point, button: 'left', buttons: 1 },
+    { type: 'mouseup', ...point, button: 'left', buttons: 0 },
+  ];
+}
+
 /** Reconnect backoff: quick first retry, then easing off, capped. */
 export function reconnectDelayMs(attempt: number): number {
   return Math.min(15000, 800 * 2 ** Math.max(0, attempt));

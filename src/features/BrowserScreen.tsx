@@ -46,6 +46,7 @@ import {
   normalizeBrowserUrl,
   parseBrowserStreamMessage,
   reconnectDelayMs,
+  tapInputEvents,
   typingDiff,
   viewportForBox,
   zoomedTouchToViewport,
@@ -371,6 +372,8 @@ export function BrowserScreen() {
     lastTapX: number;
     lastTapY: number;
     longPressTimer: ReturnType<typeof setTimeout> | null;
+    pendingDx: number;
+    pendingDy: number;
   }>({
     mode: 'idle',
     startX: 0,
@@ -385,6 +388,8 @@ export function BrowserScreen() {
     lastTapX: 0,
     lastTapY: 0,
     longPressTimer: null,
+    pendingDx: 0,
+    pendingDy: 0,
   });
 
   const touchPoint = (x: number, y: number) =>
@@ -412,7 +417,8 @@ export function BrowserScreen() {
       gesture.current.lastY = (a.locationY + b.locationY) / 2;
       return;
     }
-    const { locationX, locationY, timestamp } = event.nativeEvent;
+    const { locationX, locationY } = event.nativeEvent;
+    const timestamp = Date.now();
     gesture.current.mode = 'pending';
     gesture.current.startX = locationX;
     gesture.current.startY = locationY;
@@ -458,7 +464,8 @@ export function BrowserScreen() {
       }
       return;
     }
-    const { locationX, locationY, timestamp } = event.nativeEvent;
+    const { locationX, locationY } = event.nativeEvent;
+    const timestamp = Date.now();
     const dx = locationX - g.lastX;
     const dy = locationY - g.lastY;
     if (g.mode === 'pending') {
@@ -473,6 +480,8 @@ export function BrowserScreen() {
         clampZoom({ ...current, tx: current.tx + dx, ty: current.ty + dy }, boxRef.current),
       );
     } else if (g.mode === 'scroll' && drivingRef.current) {
+      g.pendingDx += dx;
+      g.pendingDy += dy;
       if (timestamp - g.lastSent >= 40) {
         g.lastSent = timestamp;
         const point = touchPoint(locationX, locationY);
@@ -481,9 +490,11 @@ export function BrowserScreen() {
           send({
             type: 'scroll',
             ...point,
-            deltaX: Math.round(-dx * scale),
-            deltaY: Math.round(-dy * scale),
+            deltaX: Math.round(-g.pendingDx * scale),
+            deltaY: Math.round(-g.pendingDy * scale),
           });
+          g.pendingDx = 0;
+          g.pendingDy = 0;
         }
       }
     } else if (g.mode === 'drag' && drivingRef.current) {
@@ -502,7 +513,8 @@ export function BrowserScreen() {
   const onTouchEnd = (event: GestureResponderEvent) => {
     const g = gesture.current;
     clearLongPress();
-    const { locationX, locationY, timestamp } = event.nativeEvent;
+    const { locationX, locationY } = event.nativeEvent;
+    const timestamp = Date.now();
     if (g.mode === 'drag' && drivingRef.current) {
       const point = touchPoint(locationX, locationY);
       if (point) {
@@ -535,7 +547,9 @@ export function BrowserScreen() {
       } else {
         const point = touchPoint(locationX, locationY);
         if (point) {
-          send({ type: 'click', ...point });
+          for (const input of tapInputEvents(point)) {
+            send(input);
+          }
         }
       }
     }
@@ -829,6 +843,9 @@ export function BrowserScreen() {
                 driving && !fullscreen ? { borderColor: tokens.success, borderWidth: 2 } : null,
               ]}
               onLayout={onFrameLayout}
+              onStartShouldSetResponder={() => true}
+              onMoveShouldSetResponder={() => true}
+              onResponderTerminationRequest={() => false}
               onTouchStart={onTouchStart}
               onTouchMove={onTouchMove}
               onTouchEnd={onTouchEnd}

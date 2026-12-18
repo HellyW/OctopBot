@@ -2,6 +2,7 @@ import {
   clampZoom,
   frameTouchToViewport,
   reconnectDelayMs,
+  tapInputEvents,
   typingDiff,
   viewportForBox,
   zoomedTouchToViewport,
@@ -156,5 +157,14 @@ describe('reconnectDelayMs', () => {
     expect(reconnectDelayMs(0)).toBe(800);
     expect(reconnectDelayMs(3)).toBe(6400);
     expect(reconnectDelayMs(20)).toBe(15000);
+  });
+});
+
+describe('tapInputEvents', () => {
+  it('is a press/release pair at the tapped point, like the dashboard', () => {
+    expect(tapInputEvents({ x: 120, y: 340 })).toEqual([
+      { type: 'mousedown', x: 120, y: 340, button: 'left', buttons: 1 },
+      { type: 'mouseup', x: 120, y: 340, button: 'left', buttons: 0 },
+    ]);
   });
 });
