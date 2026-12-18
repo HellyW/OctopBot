@@ -126,7 +126,11 @@ function closeExpert(): void {
 
 /** Called by the panel once its close animation completes. */
 function finishExpertClose(): void {
-  useAppShellExtensionStore.setState({ expertPresented: false });
+  // Same stale-callback guard as the drawer's finishDrawerClose: never
+  // unmount a panel that is currently requested open.
+  if (!useAppShellExtensionStore.getState().expertOpen) {
+    useAppShellExtensionStore.setState({ expertPresented: false });
+  }
 }
 
 /** Opens the active expert's detail/settings screen. */

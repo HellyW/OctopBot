@@ -14,6 +14,7 @@ import Animated, {
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
+  withSpring,
 } from 'react-native-reanimated';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { enableFreeze } from 'react-native-screens';
@@ -23,7 +24,11 @@ import { ChatSwipeSurface } from '@/components/ChatSwipeSurface';
 import { DrawerEdgeGesture } from '@/components/DrawerEdgeGesture';
 import { ExpertPanel } from '@/components/ExpertPanel';
 import { drawerSection } from '@/utils/drawer-section';
-import { sidePanelMainTransform, type ChatSwipeSide } from '@/utils/drawer-gesture';
+import {
+  DRAWER_SPRING,
+  sidePanelMainTransform,
+  type ChatSwipeSide,
+} from '@/utils/drawer-gesture';
 import { LaunchSplash } from '@/components/LaunchSplash';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { AuthProvider, useAuth } from '@/features/auth';
@@ -175,8 +180,22 @@ function RootNavigator() {
       onDragStart: (side: ChatSwipeSide) =>
         side === 'drawer' ? beginDrawerDrag() : beginExpertDrag(),
       onOpen: (side: ChatSwipeSide) => (side === 'drawer' ? openDrawer() : openExpert()),
-      onCancel: (side: ChatSwipeSide) =>
-        side === 'drawer' ? finishDrawerClose() : finishExpertClose(),
+      onCancel: (side: ChatSwipeSide) => {
+        // A cancel that lands after the menu tap already requested the
+        // panel open must not settle it shut or unmount it: re-assert the
+        // open settle so one tap opens fully.
+        if (side === 'drawer') {
+          if (drawerOpen) {
+            drawerProgress.set(withSpring(1, DRAWER_SPRING));
+          } else {
+            finishDrawerClose();
+          }
+        } else if (expertOpen) {
+          expertProgress.set(withSpring(1, DRAWER_SPRING));
+        } else {
+          finishExpertClose();
+        }
+      },
     }),
     [
       beginDrawerDrag,
@@ -185,6 +204,10 @@ function RootNavigator() {
       openExpert,
       finishDrawerClose,
       finishExpertClose,
+      drawerOpen,
+      expertOpen,
+      drawerProgress,
+      expertProgress,
     ],
   );
 
@@ -286,7 +309,13 @@ function RootNavigator() {
                 progress={drawerProgress}
                 onDragStart={beginDrawerDrag}
                 onOpen={openDrawer}
-                onCancel={finishDrawerClose}
+                onCancel={() => {
+                  if (drawerOpen) {
+                    drawerProgress.set(withSpring(1, DRAWER_SPRING));
+                  } else {
+                    finishDrawerClose();
+                  }
+                }}
               />
             ) : null}
             {drawerPresented ? (

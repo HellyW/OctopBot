@@ -157,7 +157,15 @@ export const useAppShellStore = create<AppShellStoreState>((set, get) => ({
     });
   },
   closeDrawer: () => set({ drawerOpen: false }),
-  finishDrawerClose: () => set({ drawerPresented: false }),
+  // A stale cancel/settle callback (a swipe that lost to the menu tap, a
+  // close animation superseded by a reopen) must not unmount a drawer that
+  // is currently requested open — that left the main surface shifted with
+  // no panel until a second menu tap remounted it.
+  finishDrawerClose: () => {
+    if (!get().drawerOpen) {
+      set({ drawerPresented: false });
+    }
+  },
   getActiveChat: () => openChatRef.current,
   reload: () => {
     const { ready, user, httpClient } = useAuthStore.getState();

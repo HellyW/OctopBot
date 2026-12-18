@@ -97,7 +97,10 @@ export function DrawerEdgeGesture({
 
   return (
     <GestureDetector gesture={pan}>
-      <View style={styles.edge} testID="drawer-edge-gesture" />
+      {/* Start below the header: the strip must never sit over the menu
+          button, or a menu tap lands on the strip (mounting a closed
+          drawer and shifting the surface) instead of opening it. */}
+      <View style={[styles.edge, { top: insets.top + 52 }]} testID="drawer-edge-gesture" />
     </GestureDetector>
   );
 }

@@ -72,6 +72,11 @@ export function ChatSwipeSurface({
     () =>
       Gesture.Pan()
         .enabled(enabled)
+        // Never claim a touch that starts in the header band: a menu tap
+        // with slight drift would otherwise lock the drawer drag, mount a
+        // closed panel and swallow the press, so the surface shifted but
+        // the drawer only opened on a second tap.
+        .hitSlop({ top: -(insets.top + 52) })
         .activeOffsetX([-CHAT_SWIPE_LOCK_DISTANCE, CHAT_SWIPE_LOCK_DISTANCE])
         .failOffsetY([-CHAT_SWIPE_LOCK_DISTANCE, CHAT_SWIPE_LOCK_DISTANCE])
         .onStart(() => {
@@ -153,6 +158,7 @@ export function ChatSwipeSurface({
       drawerPanelWidth,
       drawerProgress,
       enabled,
+      insets.top,
       expertEnabled,
       expertPanelWidth,
       expertProgress,
