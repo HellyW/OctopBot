@@ -19,9 +19,11 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { enableFreeze } from 'react-native-screens';
 
 import { AppDrawer } from '@/components/AppDrawer';
+import { ChatSwipeSurface } from '@/components/ChatSwipeSurface';
 import { DrawerEdgeGesture } from '@/components/DrawerEdgeGesture';
+import { ExpertPanel } from '@/components/ExpertPanel';
 import { drawerSection } from '@/utils/drawer-section';
-import { drawerMainTransform } from '@/utils/drawer-gesture';
+import { sidePanelMainTransform, type ChatSwipeSide } from '@/utils/drawer-gesture';
 import { LaunchSplash } from '@/components/LaunchSplash';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { AuthProvider, useAuth } from '@/features/auth';
@@ -88,6 +90,14 @@ function RootNavigator() {
     finishDrawerClose,
     drawerGroups,
     drawerActiveChat,
+    expertOpen,
+    expertPresented,
+    openExpert,
+    beginExpertDrag,
+    closeExpert,
+    finishExpertClose,
+    activeAgent,
+    openActiveExpertDetail,
     navigate,
     loadGroupThreads,
     openThread,
@@ -134,17 +144,45 @@ function RootNavigator() {
   // an edge drag moves all three in the same frame (Muse-style recede:
   // slight shrink, shift and rounded corners as the drawer arrives).
   const drawerProgress = useSharedValue(0);
+  const expertProgress = useSharedValue(0);
   const reduceMotion = useReducedMotion();
   const mainStyle = useAnimatedStyle(() => {
     if (reduceMotion) {
       return { transform: [{ scale: 1 }, { translateX: 0 }], borderRadius: 0 };
     }
-    const t = drawerMainTransform(drawerProgress.get());
+    const t = sidePanelMainTransform(drawerProgress.get(), expertProgress.get());
     return {
       transform: [{ scale: t.scale }, { translateX: t.translateX }],
       borderRadius: t.borderRadius,
     };
   });
+
+  // Conversation surface swipes: rightward anywhere opens the drawer,
+  // leftward (thread only) opens the current expert's panel. Other pushed
+  // screens keep the system back gesture; section roots keep the edge
+  // strip below.
+  const routeSegments: readonly string[] = segments;
+  const onChatThread =
+    routeSegments[0] === '(tabs)' && routeSegments[1] === 'chat' && routeSegments.length >= 3;
+  const onChatHome =
+    routeSegments[0] === '(tabs)' && routeSegments[1] === 'chat' && routeSegments.length <= 2;
+  const swipeCallbacks = useMemo(
+    () => ({
+      onDragStart: (side: ChatSwipeSide) =>
+        side === 'drawer' ? beginDrawerDrag() : beginExpertDrag(),
+      onOpen: (side: ChatSwipeSide) => (side === 'drawer' ? openDrawer() : openExpert()),
+      onCancel: (side: ChatSwipeSide) =>
+        side === 'drawer' ? finishDrawerClose() : finishExpertClose(),
+    }),
+    [
+      beginDrawerDrag,
+      beginExpertDrag,
+      openDrawer,
+      openExpert,
+      finishDrawerClose,
+      finishExpertClose,
+    ],
+  );
 
   const [fontsLoaded, fontError] = useFonts({ SpaceMono_400Regular });
   // A missing font asset must not trap the app behind the splash/gate —
@@ -194,29 +232,44 @@ function RootNavigator() {
           <Animated.View key="app" entering={branchEntering} style={APP_ROOT_STYLE}>
             {/* While the drawer is open the screen behind it is out of reach
                 for VoiceOver and TalkBack, the same as for touch. */}
-            <Animated.View
-              collapsable={false}
-              style={[APP_ROOT_STYLE, styles.mainSurface, mainStyle]}
-              accessibilityElementsHidden={drawerOpen}
-              importantForAccessibility={drawerOpen ? 'no-hide-descendants' : 'auto'}
+            <ChatSwipeSurface
+              enabled={!drawerOpen && !expertOpen && (onChatThread || onChatHome)}
+              expertEnabled={onChatThread && activeAgent !== null}
+              drawerProgress={drawerProgress}
+              expertProgress={expertProgress}
+              onDragStart={swipeCallbacks.onDragStart}
+              onOpen={swipeCallbacks.onOpen}
+              onCancel={swipeCallbacks.onCancel}
             >
-              <Stack
-                screenOptions={{
-                  headerShown: NATIVE_HEADERS,
-                  ...stackAnimation,
-                  contentStyle: { backgroundColor: tokens.bg },
-                }}
+              <Animated.View
+                collapsable={false}
+                style={[APP_ROOT_STYLE, styles.mainSurface, mainStyle]}
+                accessibilityElementsHidden={drawerOpen || expertOpen}
+                importantForAccessibility={
+                  drawerOpen || expertOpen ? 'no-hide-descendants' : 'auto'
+                }
               >
-                {/* The tab group carries its own stacks; a header here would
+                <Stack
+                  screenOptions={{
+                    headerShown: NATIVE_HEADERS,
+                    ...stackAnimation,
+                    contentStyle: { backgroundColor: tokens.bg },
+                  }}
+                >
+                  {/* The tab group carries its own stacks; a header here would
                     stack a second bar above theirs. */}
-                <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-              </Stack>
-              {/* Device actions waiting on a thread that is not on screen. */}
-              <DeviceApprovalBanner />
-            </Animated.View>
+                  <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+                </Stack>
+                {/* Device actions waiting on a thread that is not on screen. */}
+                <DeviceApprovalBanner />
+              </Animated.View>
+            </ChatSwipeSurface>
             {/* Edge swipe opens the drawer on section roots only: pushed
                 screens keep the system back gesture on the same edge. */}
-            {!drawerOpen && drawerSection(segments) !== null && segments.length <= 2 ? (
+            {!drawerOpen &&
+            !onChatHome &&
+            drawerSection(segments) !== null &&
+            segments.length <= 2 ? (
               <DrawerEdgeGesture
                 progress={drawerProgress}
                 onDragStart={beginDrawerDrag}
@@ -240,6 +293,16 @@ function RootNavigator() {
                 onThreadPin={pinThread}
                 onThreadRename={renameThread}
                 onThreadDelete={deleteThread}
+              />
+            ) : null}
+            {expertPresented && activeAgent ? (
+              <ExpertPanel
+                visible={expertOpen}
+                progress={expertProgress}
+                agent={activeAgent}
+                onClose={closeExpert}
+                onDismissed={finishExpertClose}
+                onOpenDetail={openActiveExpertDetail}
               />
             ) : null}
           </Animated.View>

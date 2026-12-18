@@ -4,7 +4,10 @@ import {
   DRAWER_MAIN_SHIFT,
   drawerDragProgress,
   drawerMainTransform,
+  chatSwipeSide,
   drawerSnapTarget,
+  sidePanelMainTransform,
+  sidePanelSnapTarget,
   shouldCloseDrawer,
   shouldOpenDrawer,
 } from '@/utils/drawer-gesture';
@@ -98,5 +101,55 @@ describe('drawerMainTransform', () => {
     expect(mid.borderRadius).toBe(DRAWER_MAIN_RADIUS / 2);
     expect(drawerMainTransform(2)).toEqual(drawerMainTransform(1));
     expect(drawerMainTransform(-1)).toEqual(drawerMainTransform(0));
+  });
+});
+
+describe('chatSwipeSide', () => {
+  it('locks rightward to the drawer and leftward to the expert panel', () => {
+    expect(chatSwipeSide(40, 4)).toBe('drawer');
+    expect(chatSwipeSide(-40, 4)).toBe('expert');
+  });
+
+  it('stays undecided below the lock distance', () => {
+    expect(chatSwipeSide(13, 0)).toBeNull();
+    expect(chatSwipeSide(-13, 0)).toBeNull();
+    expect(chatSwipeSide(14, 0)).toBe('drawer');
+  });
+
+  it('never claims a mostly-vertical drag', () => {
+    expect(chatSwipeSide(30, 40)).toBeNull();
+    expect(chatSwipeSide(-30, -40)).toBeNull();
+    // Exactly at the dominance ratio it locks.
+    expect(chatSwipeSide(36, 30)).toBe('drawer');
+  });
+});
+
+describe('sidePanelSnapTarget', () => {
+  it('mirrors the drawer decision for the expert panel', () => {
+    // Opening moves leftward: a fast leftward flick opens, rightward closes.
+    expect(sidePanelSnapTarget(0.2, -600, 320, -1)).toBe(1);
+    expect(sidePanelSnapTarget(0.8, 600, 320, -1)).toBe(0);
+    expect(sidePanelSnapTarget(0.6, 0, 320, -1)).toBe(1);
+    expect(sidePanelSnapTarget(0.4, 0, 320, -1)).toBe(0);
+  });
+
+  it('matches drawerSnapTarget for the drawer side', () => {
+    expect(sidePanelSnapTarget(0.45, 300, 320, 1)).toBe(drawerSnapTarget(0.45, 300, 320));
+    expect(sidePanelSnapTarget(0.55, -300, 320, 1)).toBe(drawerSnapTarget(0.55, -300, 320));
+  });
+});
+
+describe('sidePanelMainTransform', () => {
+  it('shifts right for the drawer and left for the expert panel', () => {
+    expect(sidePanelMainTransform(1, 0).translateX).toBe(DRAWER_MAIN_SHIFT);
+    expect(sidePanelMainTransform(0, 1).translateX).toBe(-DRAWER_MAIN_SHIFT);
+    expect(sidePanelMainTransform(0, 0)).toEqual({ scale: 1, translateX: 0, borderRadius: 0 });
+  });
+
+  it('lets the further-open panel drive scale and radius', () => {
+    const t = sidePanelMainTransform(0.25, 0.75);
+    expect(t.scale).toBeCloseTo(drawerMainTransform(0.75).scale);
+    expect(t.borderRadius).toBe(drawerMainTransform(0.75).borderRadius);
+    expect(t.translateX).toBeCloseTo(-DRAWER_MAIN_SHIFT / 2);
   });
 });

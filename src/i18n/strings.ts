@@ -934,6 +934,14 @@ const zh = {
     notAllowed: '你没有在这台服务器上创建专家的权限',
     unconfirmed: '没收到服务器的确认。下拉刷新专家列表看看是否已创建',
   },
+  expertPanel: {
+    close: '关闭专家资料',
+    model: '模型',
+    status: '状态',
+    persona: '性格',
+    source: '来源',
+    openDetail: '专家设置',
+  },
   expertDetail: {
     title: '专家',
     open: (name: string) => `${name} 的设置`,
@@ -2108,6 +2116,14 @@ const en: Dict = {
     quota: 'You have reached your expert limit. Ask an admin to raise it.',
     notAllowed: 'You do not have permission to create experts on this server',
     unconfirmed: 'The server did not confirm. Pull down the list to check whether it was created.',
+  },
+  expertPanel: {
+    close: 'Close expert profile',
+    model: 'Model',
+    status: 'Status',
+    persona: 'Persona',
+    source: 'Source',
+    openDetail: 'Expert settings',
   },
   expertDetail: {
     title: 'Expert',

@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react';
 
 import type { DrawerRoute, DrawerTaskGroup, DrawerThread } from '@/components/AppDrawer';
+import type { AgentSummary } from '@/core/api/types';
 import type { ThreadActivity } from '@/core/chat/thread-activity';
 
 /**
@@ -25,6 +26,20 @@ export interface AppShellValue {
   closeDrawer: () => void;
   /** Called by the drawer once its close animation completes. */
   finishDrawerClose: () => void;
+  /** Requested expert-panel state — the panel animates toward it. */
+  expertOpen: boolean;
+  /** True while the expert panel is mounted (open or animating shut). */
+  expertPresented: boolean;
+  openExpert: () => void;
+  /** Chat swipe locked leftward: mount the panel so it can follow. */
+  beginExpertDrag: () => void;
+  closeExpert: () => void;
+  /** Called by the panel once its close animation completes. */
+  finishExpertClose: () => void;
+  /** The on-screen conversation's expert summary, when known. */
+  activeAgent: AgentSummary | null;
+  /** Opens the active expert's detail/settings screen. */
+  openActiveExpertDetail: () => void;
   drawerGroups: DrawerTaskGroup[];
   /** The conversation on screen when the drawer opened, if any. */
   drawerActiveChat: ActiveChat | null;

@@ -3,7 +3,7 @@ import { Alert, AppState } from 'react-native';
 import { useNavigationContainerRef, useRouter } from 'expo-router';
 
 import type { DrawerRoute, DrawerTaskGroup, DrawerThread } from '@/components/AppDrawer';
-import type { ThreadSummary } from '@/core/api/types';
+import type { AgentSummary, ThreadSummary } from '@/core/api/types';
 import { OctopApiError } from '@/core/api/errors';
 import { ThreadsApi } from '@/core/api/threads';
 import {
@@ -78,6 +78,14 @@ export function AppShellProvider({ children }: { children: ReactNode }) {
   const { t: strings } = useI18n();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerPresented, setDrawerPresented] = useState(false);
+  const [expertOpen, setExpertOpen] = useState(false);
+  const [expertPresented, setExpertPresented] = useState(false);
+  // Full expert summaries for the profile panel; the drawer tree only
+  // carries name/icon/color.
+  const [agents, setAgents] = useState<AgentSummary[]>([]);
+  // Reactive mirror of openChatRef so the expert panel re-renders when the
+  // on-screen conversation changes.
+  const [activeChat, setActiveChatState] = useState<ActiveChat | null>(null);
   // The conversation on screen when the drawer opened; its row reads as current.
   const [drawerActiveChat, setDrawerActiveChat] = useState<ActiveChat | null>(null);
   const [groups, setGroups] = useState<DrawerTaskGroup[]>([]);
@@ -131,6 +139,7 @@ export function AppShellProvider({ children }: { children: ReactNode }) {
           return;
         }
         ticket.markApplied();
+        setAgents(agents);
         setGroups(prev =>
           populated
             .map(({ agent, threads }): DrawerTaskGroup => {
@@ -176,8 +185,12 @@ export function AppShellProvider({ children }: { children: ReactNode }) {
         return;
       }
       setGroups([]);
+      setAgents([]);
       setDrawerOpen(false);
       setDrawerPresented(false);
+      setExpertOpen(false);
+      setExpertPresented(false);
+      setActiveChatState(null);
       openChatRef.current = null;
     })();
     return () => {
@@ -342,6 +355,7 @@ export function AppShellProvider({ children }: { children: ReactNode }) {
     (chat: ActiveChat | null) => {
       const previous = openChatRef.current;
       openChatRef.current = chat;
+      setActiveChatState(chat);
       const changed =
         chat !== null &&
         (previous === null ||
@@ -399,6 +413,7 @@ export function AppShellProvider({ children }: { children: ReactNode }) {
     const open = openChatRef.current;
     if (open && open.agentId === chat.agentId && open.threadId === chat.threadId) {
       openChatRef.current = null;
+      setActiveChatState(null);
     }
   }, []);
 
@@ -544,9 +559,21 @@ export function AppShellProvider({ children }: { children: ReactNode }) {
   }, [refreshAgentThreads]);
 
   const openDrawer = useCallback(() => {
+    // Panels are mutually exclusive: opening one closes the other.
+    setExpertOpen(false);
     presentDrawer();
     setDrawerOpen(true);
   }, [presentDrawer]);
+
+  const openExpert = useCallback(() => {
+    setDrawerOpen(false);
+    setExpertPresented(true);
+    setExpertOpen(true);
+  }, []);
+  const beginExpertDrag = useCallback(() => {
+    setDrawerOpen(false);
+    setExpertPresented(true);
+  }, []);
 
   // While the drawer is up, keep re-reading the experts that have a live row
   // until those states settle. Keyed on the agent list, not the tree, so a
@@ -578,6 +605,23 @@ export function AppShellProvider({ children }: { children: ReactNode }) {
 
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
   const finishDrawerClose = useCallback(() => setDrawerPresented(false), []);
+  const closeExpert = useCallback(() => setExpertOpen(false), []);
+  const finishExpertClose = useCallback(() => setExpertPresented(false), []);
+  const activeAgent = useMemo(
+    () => agents.find(a => a.agent_id === activeChat?.agentId) ?? null,
+    [agents, activeChat],
+  );
+  const openActiveExpertDetail = useCallback(() => {
+    const agentId = openChatRef.current?.agentId;
+    if (!agentId) {
+      return;
+    }
+    setExpertOpen(false);
+    router.push({
+      pathname: '/experts/[agentId]',
+      params: { agentId, name: activeAgent?.name ?? '' },
+    });
+  }, [router, activeAgent]);
 
   const value = useMemo<AppShellValue>(
     () => ({
@@ -587,6 +631,14 @@ export function AppShellProvider({ children }: { children: ReactNode }) {
       beginDrawerDrag: presentDrawer,
       closeDrawer,
       finishDrawerClose,
+      expertOpen,
+      expertPresented,
+      openExpert,
+      beginExpertDrag,
+      closeExpert,
+      finishExpertClose,
+      activeAgent: user ? activeAgent : null,
+      openActiveExpertDetail,
       // Render-level gate keeps the tree empty when signed out.
       drawerGroups: user ? groups : [],
       drawerActiveChat,
@@ -635,6 +687,14 @@ export function AppShellProvider({ children }: { children: ReactNode }) {
       presentDrawer,
       closeDrawer,
       finishDrawerClose,
+      expertOpen,
+      expertPresented,
+      openExpert,
+      beginExpertDrag,
+      closeExpert,
+      finishExpertClose,
+      activeAgent,
+      openActiveExpertDetail,
       groups,
       drawerActiveChat,
       user,

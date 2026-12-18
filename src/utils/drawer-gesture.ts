@@ -92,3 +92,74 @@ export const DRAWER_SPRING = {
   mass: 1,
   overshootClamping: true,
 } as const;
+
+/** Which side panel a horizontal chat swipe is pulling in. */
+export type ChatSwipeSide = 'drawer' | 'expert';
+
+/** Horizontal travel before a chat swipe locks to a side. */
+export const CHAT_SWIPE_LOCK_DISTANCE = 14;
+/** Horizontal must beat vertical by this factor to claim the swipe. */
+export const CHAT_SWIPE_DOMINANCE = 1.2;
+
+/**
+ * Direction lock for the full-width chat swipe: rightward pulls the drawer
+ * (session list) in from the left, leftward pulls the expert panel in from
+ * the right. Returns null until the drag is clearly horizontal, so vertical
+ * message scrolling and diagonal drags never claim a panel.
+ */
+export function chatSwipeSide(translationX: number, translationY: number): ChatSwipeSide | null {
+  'worklet';
+  if (Math.abs(translationX) < CHAT_SWIPE_LOCK_DISTANCE) {
+    return null;
+  }
+  if (Math.abs(translationX) < Math.abs(translationY) * CHAT_SWIPE_DOMINANCE) {
+    return null;
+  }
+  return translationX > 0 ? 'drawer' : 'expert';
+}
+
+/**
+ * Snap decision for either side panel. `openVelocitySign` is +1 when opening
+ * moves rightward (drawer) and -1 when it moves leftward (expert panel);
+ * a fast flick in the opening direction opens, against it closes, otherwise
+ * the velocity-projected position decides.
+ */
+export function sidePanelSnapTarget(
+  progress: number,
+  velocityX: number,
+  panelWidth: number,
+  openVelocitySign: 1 | -1,
+): 0 | 1 {
+  'worklet';
+  const openVelocity = velocityX * openVelocitySign;
+  if (openVelocity > DRAWER_SNAP_VELOCITY) {
+    return 1;
+  }
+  if (openVelocity < -DRAWER_SNAP_VELOCITY) {
+    return 0;
+  }
+  const projected =
+    panelWidth > 0 ? progress + (openVelocity * SNAP_PROJECTION) / panelWidth : progress;
+  return projected >= 0.5 ? 1 : 0;
+}
+
+/**
+ * Main-surface transform with both panels in play: whichever panel is
+ * further open drives the shrink/radius, and the shift follows its side
+ * (drawer pushes right, expert panel pushes left). The panels are mutually
+ * exclusive, so at most one progress is non-zero outside a hand-off.
+ */
+export function sidePanelMainTransform(
+  drawerProgress: number,
+  expertProgress: number,
+): { scale: number; translateX: number; borderRadius: number } {
+  'worklet';
+  const drawer = drawerMainTransform(drawerProgress);
+  const expert = drawerMainTransform(expertProgress);
+  const dominant = drawerProgress >= expertProgress ? drawer : expert;
+  return {
+    scale: dominant.scale,
+    translateX: drawer.translateX - expert.translateX,
+    borderRadius: dominant.borderRadius,
+  };
+}
