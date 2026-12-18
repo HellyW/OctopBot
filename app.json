@@ -165,7 +165,8 @@
           "locationWhenInUsePermission": "Allow Octop to read your current location when your assistant asks, after you confirm in the conversation.",
           "locationAlwaysAndWhenInUsePermission": false,
           "locationAlwaysPermission": false,
-          "isAndroidBackgroundLocationEnabled": false
+          "isAndroidBackgroundLocationEnabled": false,
+          "isAndroidForegroundServiceEnabled": true
         }
       ],
       [
