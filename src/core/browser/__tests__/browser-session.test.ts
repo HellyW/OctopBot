@@ -9,6 +9,8 @@ import {
   isBrowserToolName,
   normalizeBrowserUrl,
   parseBrowserStreamMessage,
+  pinchZoomAt,
+  scrollInputEvent,
 } from '../browser-session';
 
 describe('isBrowserToolName', () => {
@@ -166,5 +168,40 @@ describe('tapInputEvents', () => {
       { type: 'mousedown', x: 120, y: 340, button: 'left', buttons: 1 },
       { type: 'mouseup', x: 120, y: 340, button: 'left', buttons: 0 },
     ]);
+  });
+});
+
+describe('scrollInputEvent', () => {
+  const box = { width: 400, height: 800 };
+  const viewport = { width: 720, height: 1280 };
+  it('refuses zero deltas (server would scroll up 50px)', () => {
+    expect(scrollInputEvent({ x: 1, y: 2 }, { dx: 0, dy: 0 }, box, viewport)).toBeNull();
+    expect(scrollInputEvent({ x: 1, y: 2 }, { dx: 0.1, dy: -0.1 }, box, viewport)).toBeNull();
+  });
+  it('inverts finger travel at the drawn scale', () => {
+    expect(scrollInputEvent({ x: 360, y: 640 }, { dx: 0, dy: -100 }, box, viewport)).toEqual({
+      type: 'scroll',
+      x: 360,
+      y: 640,
+      deltaX: 0,
+      deltaY: 180,
+    });
+  });
+});
+
+describe('pinchZoomAt', () => {
+  it('keeps the anchored point under the fingers', () => {
+    const box = { width: 400, height: 800 };
+    const zoom = pinchZoomAt(
+      { scale: 1, tx: 0, ty: 0 },
+      { x: 100, y: 200 },
+      { x: 100, y: 200 },
+      2,
+      box,
+    );
+    expect(zoom.scale).toBe(2);
+    // Point (100,200) maps to itself: centre + tx + 2*(100-centre) = 100.
+    expect(200 + zoom.tx + 2 * (100 - 200)).toBe(100);
+    expect(400 + zoom.ty + 2 * (200 - 400)).toBe(200);
   });
 });

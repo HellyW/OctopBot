@@ -45,6 +45,8 @@ import {
   IDENTITY_ZOOM,
   normalizeBrowserUrl,
   parseBrowserStreamMessage,
+  pinchZoomAt,
+  scrollInputEvent,
   reconnectDelayMs,
   tapInputEvents,
   typingDiff,
@@ -162,28 +164,52 @@ export function BrowserScreen() {
   const [zoom, setZoom] = useState<FrameZoom>(IDENTITY_ZOOM);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [box, setBox] = useState({ width: 0, height: 0 });
+  const [socketOpen, setSocketOpen] = useState(false);
+  const [sessionFresh, setSessionFresh] = useState(false);
+  const [handoffPending, setHandoffPending] = useState(false);
 
   const socketRef = useRef<WebSocket | null>(null);
   const frameRef = useRef<FrameHandle>(null);
   const reconnectsRef = useRef(0);
   const driving = session?.controlOwner === 'user';
+  // Input is only safe on a live socket whose session state is current:
+  // after a reconnect the owner may have changed while we were away.
+  const drivingEffective = driving && socketOpen && sessionFresh && !reconnecting;
   const drivingRef = useRef(false);
+  const drivingEffectiveRef = useRef(false);
   const boxRef = useRef(box);
   const zoomRef = useRef(zoom);
   const viewportRef = useRef(viewportForBox(box));
   const loadingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     drivingRef.current = driving;
+    drivingEffectiveRef.current = drivingEffective;
     boxRef.current = box;
     zoomRef.current = zoom;
-  }, [driving, box, zoom]);
+  }, [driving, drivingEffective, box, zoom]);
 
-  const send = useCallback((event: BrowserInputEvent) => {
+  const mouseDownRef = useRef<{ x: number; y: number } | null>(null);
+  const send = useCallback((event: BrowserInputEvent): boolean => {
     const socket = socketRef.current;
     if (socket && socket.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify(event));
+      if (event.type === 'mousedown') {
+        mouseDownRef.current = { x: event.x, y: event.y };
+      } else if (event.type === 'mouseup') {
+        mouseDownRef.current = null;
+      }
+      return true;
     }
+    return false;
   }, []);
+  /** Whoever pressed the remote button releases it, on every exit path. */
+  const releaseMouse = useCallback(() => {
+    const point = mouseDownRef.current;
+    if (point) {
+      send({ type: 'mouseup', ...point, button: 'left', buttons: 0 });
+      mouseDownRef.current = null;
+    }
+  }, [send]);
 
   const markLoading = useCallback(() => {
     setLoadingPage(true);
@@ -196,14 +222,16 @@ export function BrowserScreen() {
   }, []);
 
   useEffect(() => {
-    const show = Keyboard.addListener('keyboardWillShow', event =>
-      setKeyboardHeight(event.endCoordinates.height),
-    );
-    const hide = Keyboard.addListener('keyboardWillHide', () => setKeyboardHeight(0));
-    return () => {
-      show.remove();
-      hide.remove();
-    };
+    const onShow = (event: { endCoordinates: { height: number } }) =>
+      setKeyboardHeight(event.endCoordinates.height);
+    const onHide = () => setKeyboardHeight(0);
+    const subs = [
+      Keyboard.addListener('keyboardWillShow', onShow),
+      Keyboard.addListener('keyboardDidShow', onShow),
+      Keyboard.addListener('keyboardWillHide', onHide),
+      Keyboard.addListener('keyboardDidHide', onHide),
+    ];
+    return () => subs.forEach(sub => sub.remove());
   }, []);
 
   useEffect(() => {
@@ -229,10 +257,15 @@ export function BrowserScreen() {
         return;
       }
       setPhase(current => (current === 'live' ? current : 'connecting'));
+      setSessionFresh(false);
       const viewport = viewportRef.current;
       const socket = new WebSocket(browserStreamUrl(baseUrl, token, viewport));
       socketRef.current = socket;
       socket.onopen = () => {
+        if (cancelled || socketRef.current !== socket) {
+          return;
+        }
+        setSocketOpen(true);
         socket.send(
           JSON.stringify({
             type: 'start',
@@ -244,7 +277,7 @@ export function BrowserScreen() {
         );
       };
       socket.onmessage = event => {
-        if (typeof event.data !== 'string') {
+        if (cancelled || socketRef.current !== socket || typeof event.data !== 'string') {
           return;
         }
         const message = parseBrowserStreamMessage(event.data);
@@ -255,12 +288,15 @@ export function BrowserScreen() {
           frameRef.current?.push(message.data);
           setHasFrame(true);
           setReconnecting(false);
-          reconnectsRef.current = 0;
           setPhase(current => (current === 'live' ? current : 'live'));
         } else if (message.kind === 'tabs') {
           setTabs(message.tabs);
         } else if (message.kind === 'session') {
-          setSession(message.session);
+          if (message.session.sessionId) {
+            setSession(message.session);
+            setSessionFresh(true);
+            reconnectsRef.current = 0;
+          }
         } else if (message.kind === 'error') {
           setPhase('failed');
         }
@@ -271,9 +307,12 @@ export function BrowserScreen() {
         }
       };
       socket.onclose = () => {
-        if (cancelled) {
+        if (cancelled || socketRef.current !== socket) {
           return;
         }
+        setSocketOpen(false);
+        setSessionFresh(false);
+        releaseMouse();
         reconnectsRef.current += 1;
         if (reconnectsRef.current > 8) {
           setReconnecting(false);
@@ -296,13 +335,22 @@ export function BrowserScreen() {
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);
       }
+      releaseMouse();
       socketRef.current?.close();
       socketRef.current = null;
+      setSocketOpen(false);
     };
-  }, [api, attempt, baseUrl, token]);
+  }, [api, attempt, baseUrl, token, releaseMouse]);
+
+  useEffect(() => {
+    if (!driving) {
+      releaseMouse();
+    }
+  }, [driving, releaseMouse]);
 
   const activeUrl = tabs.find(tab => tab.active)?.url ?? session?.currentUrl ?? '';
-  const address = addressFocused && addressEdit !== null ? addressEdit : activeUrl;
+  const address =
+    driving && !fullscreen && addressFocused && addressEdit !== null ? addressEdit : activeUrl;
   const secure = activeUrl.startsWith('https://');
 
   // The page is done loading when its URL settles after a navigation.
@@ -316,45 +364,84 @@ export function BrowserScreen() {
     return undefined;
   }, [activeUrl]);
 
+  const handoffSeqRef = useRef(0);
   const toggleControl = async () => {
-    if (!session?.sessionId) {
+    if (!session?.sessionId || handoffPending) {
       return;
     }
+    const sessionId = session.sessionId;
+    const seq = ++handoffSeqRef.current;
+    setHandoffPending(true);
     haptics.impact('medium');
     try {
-      const result = await api.handoff(session.sessionId, driving ? 'agent' : 'user');
-      setSession(current =>
-        current ? { ...current, controlOwner: result.session.control_owner } : current,
-      );
+      const result = await api.handoff(sessionId, driving ? 'agent' : 'user');
+      if (handoffSeqRef.current === seq) {
+        setSession(current =>
+          current && current.sessionId === sessionId
+            ? { ...current, controlOwner: result.session.control_owner }
+            : current,
+        );
+        if (result.session.control_owner === 'user') {
+          // Fit the remote viewport to this phone now that we drive.
+          send({ type: 'resize', ...viewportRef.current });
+        } else {
+          releaseMouse();
+        }
+      }
     } catch {
-      // The next session_update reconciles the owner either way.
+      // Reconcile from REST instead of waiting for a push that may
+      // already have happened.
+      try {
+        const listed = await api.sessions();
+        const mine = listed.sessions.find(entry => entry.session_id === sessionId);
+        if (mine && handoffSeqRef.current === seq) {
+          setSession(current =>
+            current && current.sessionId === sessionId
+              ? { ...current, controlOwner: mine.control_owner }
+              : current,
+          );
+        }
+      } catch {
+        // Still unreachable; the reconnect path re-reads session state.
+      }
+    } finally {
+      if (handoffSeqRef.current === seq) {
+        setHandoffPending(false);
+      }
     }
   };
 
   const goAddress = () => {
     const url = normalizeBrowserUrl(address);
-    if (url) {
+    if (url && drivingEffective && send({ type: 'navigate', url })) {
       markLoading();
-      send({ type: 'navigate', url });
+      setTyped('');
+      setZoom(IDENTITY_ZOOM);
       Keyboard.dismiss();
     }
   };
 
   /** Live typing: every keystroke (and IME commit) reaches the page. */
   const onTypedChange = (next: string) => {
+    if (!drivingEffective) {
+      return;
+    }
     const diff = typingDiff(typed, next);
     for (let index = 0; index < diff.backspaces; index += 1) {
-      send({ type: 'keydown', key: 'Backspace' });
+      if (!send({ type: 'keydown', key: 'Backspace' })) {
+        return;
+      }
     }
-    if (diff.text) {
-      send({ type: 'type', text: diff.text });
+    if (diff.text && !send({ type: 'type', text: diff.text })) {
+      return;
     }
     setTyped(next);
   };
 
   const pressEnter = () => {
-    send({ type: 'keydown', key: 'Enter' });
-    setTyped('');
+    if (send({ type: 'keydown', key: 'Enter' })) {
+      setTyped('');
+    }
   };
 
   // ---- Touch: native-browser gestures over the remote page ----
@@ -374,6 +461,9 @@ export function BrowserScreen() {
     longPressTimer: ReturnType<typeof setTimeout> | null;
     pendingDx: number;
     pendingDy: number;
+    pinchStartX: number;
+    pinchStartY: number;
+    watchTapTimer: ReturnType<typeof setTimeout> | null;
   }>({
     mode: 'idle',
     startX: 0,
@@ -390,6 +480,9 @@ export function BrowserScreen() {
     longPressTimer: null,
     pendingDx: 0,
     pendingDy: 0,
+    pinchStartX: 0,
+    pinchStartY: 0,
+    watchTapTimer: null,
   });
 
   const touchPoint = (x: number, y: number) =>
@@ -404,8 +497,9 @@ export function BrowserScreen() {
 
   const onTouchStart = (event: GestureResponderEvent) => {
     const touches = event.nativeEvent.touches;
-    if (touches.length === 2) {
+    if (touches.length >= 2) {
       clearLongPress();
+      releaseMouse();
       const [a, b] = touches;
       gesture.current.mode = 'pinch';
       gesture.current.pinchDistance = Math.hypot(
@@ -413,10 +507,17 @@ export function BrowserScreen() {
         a.locationY - b.locationY,
       );
       gesture.current.pinchZoom = zoomRef.current;
-      gesture.current.lastX = (a.locationX + b.locationX) / 2;
-      gesture.current.lastY = (a.locationY + b.locationY) / 2;
+      gesture.current.pinchStartX = (a.locationX + b.locationX) / 2;
+      gesture.current.pinchStartY = (a.locationY + b.locationY) / 2;
+      gesture.current.lastX = gesture.current.pinchStartX;
+      gesture.current.lastY = gesture.current.pinchStartY;
+      gesture.current.pendingDx = 0;
+      gesture.current.pendingDy = 0;
+      gesture.current.lastTapTime = 0;
       return;
     }
+    gesture.current.pendingDx = 0;
+    gesture.current.pendingDy = 0;
     const { locationX, locationY } = event.nativeEvent;
     const timestamp = Date.now();
     gesture.current.mode = 'pending';
@@ -426,15 +527,15 @@ export function BrowserScreen() {
     gesture.current.lastY = locationY;
     gesture.current.startTime = timestamp;
     clearLongPress();
-    if (drivingRef.current && zoomRef.current.scale <= 1) {
+    if (drivingEffectiveRef.current && zoomRef.current.scale <= 1) {
       // Hold still → drag (text selection, sliders); move early → scroll.
       gesture.current.longPressTimer = setTimeout(() => {
-        if (gesture.current.mode !== 'pending') {
+        if (gesture.current.mode !== 'pending' || !drivingEffectiveRef.current) {
           return;
         }
         gesture.current.mode = 'drag';
         haptics.impact('light');
-        const point = touchPoint(gesture.current.startX, gesture.current.startY);
+        const point = touchPoint(gesture.current.lastX, gesture.current.lastY);
         if (point) {
           send({ type: 'mousedown', ...point, button: 'left', buttons: 1 });
         }
@@ -445,22 +546,28 @@ export function BrowserScreen() {
   const onTouchMove = (event: GestureResponderEvent) => {
     const touches = event.nativeEvent.touches;
     const g = gesture.current;
-    if (g.mode === 'pinch' && touches.length === 2) {
+    if (g.mode === 'pinch') {
+      if (touches.length < 2) {
+        // One finger left: hand over to pan from where it is.
+        g.mode = zoomRef.current.scale > 1 ? 'pan' : 'idle';
+        g.lastX = event.nativeEvent.locationX;
+        g.lastY = event.nativeEvent.locationY;
+        return;
+      }
       const [a, b] = touches;
       const distance = Math.hypot(a.locationX - b.locationX, a.locationY - b.locationY);
       const centreX = (a.locationX + b.locationX) / 2;
       const centreY = (a.locationY + b.locationY) / 2;
       if (g.pinchDistance > 0) {
-        setZoom(
-          clampZoom(
-            {
-              scale: g.pinchZoom.scale * (distance / g.pinchDistance),
-              tx: g.pinchZoom.tx + (centreX - g.lastX),
-              ty: g.pinchZoom.ty + (centreY - g.lastY),
-            },
-            boxRef.current,
-          ),
+        const next = pinchZoomAt(
+          g.pinchZoom,
+          { x: g.pinchStartX, y: g.pinchStartY },
+          { x: centreX, y: centreY },
+          distance / g.pinchDistance,
+          boxRef.current,
         );
+        zoomRef.current = next;
+        setZoom(next);
       }
       return;
     }
@@ -470,34 +577,33 @@ export function BrowserScreen() {
     const dy = locationY - g.lastY;
     if (g.mode === 'pending') {
       if (Math.hypot(locationX - g.startX, locationY - g.startY) < 10) {
+        g.lastX = locationX;
+        g.lastY = locationY;
         return;
       }
       clearLongPress();
+      g.lastTapTime = 0;
       g.mode = zoomRef.current.scale > 1 ? 'pan' : 'scroll';
     }
     if (g.mode === 'pan') {
       setZoom(current =>
         clampZoom({ ...current, tx: current.tx + dx, ty: current.ty + dy }, boxRef.current),
       );
-    } else if (g.mode === 'scroll' && drivingRef.current) {
+    } else if (g.mode === 'scroll' && drivingEffectiveRef.current) {
       g.pendingDx += dx;
       g.pendingDy += dy;
       if (timestamp - g.lastSent >= 40) {
-        g.lastSent = timestamp;
         const point = touchPoint(locationX, locationY);
-        if (point) {
-          const scale = viewportRef.current.width / Math.max(1, boxRef.current.width);
-          send({
-            type: 'scroll',
-            ...point,
-            deltaX: Math.round(-g.pendingDx * scale),
-            deltaY: Math.round(-g.pendingDy * scale),
-          });
+        const event2 = point
+          ? scrollInputEvent(point, { dx: g.pendingDx, dy: g.pendingDy }, boxRef.current, viewportRef.current)
+          : null;
+        if (event2 && send(event2)) {
+          g.lastSent = timestamp;
           g.pendingDx = 0;
           g.pendingDy = 0;
         }
       }
-    } else if (g.mode === 'drag' && drivingRef.current) {
+    } else if (g.mode === 'drag' && drivingEffectiveRef.current) {
       if (timestamp - g.lastSent >= 40) {
         g.lastSent = timestamp;
         const point = touchPoint(locationX, locationY);
@@ -510,24 +616,51 @@ export function BrowserScreen() {
     g.lastY = locationY;
   };
 
-  const onTouchEnd = (event: GestureResponderEvent) => {
+  const onTouchEnd = (event: GestureResponderEvent, cancelled = false) => {
     const g = gesture.current;
     clearLongPress();
     const { locationX, locationY } = event.nativeEvent;
     const timestamp = Date.now();
-    if (g.mode === 'drag' && drivingRef.current) {
+    if (g.mode === 'scroll' && !cancelled && drivingEffectiveRef.current) {
+      // Flush the tail the 40ms throttle was still holding.
       const point = touchPoint(locationX, locationY);
-      if (point) {
-        send({ type: 'mouseup', ...point, button: 'left', buttons: 0 });
+      const flush = point
+        ? scrollInputEvent(
+            point,
+            { dx: g.pendingDx, dy: g.pendingDy },
+            boxRef.current,
+            viewportRef.current,
+          )
+        : null;
+      if (flush) {
+        send(flush);
       }
-    } else if (g.mode === 'pending' && timestamp - g.startTime < 350) {
+    }
+    g.pendingDx = 0;
+    g.pendingDy = 0;
+    if (g.mode === 'drag') {
+      const point = touchPoint(locationX, locationY);
+      if (point && !cancelled) {
+        send({ type: 'mousemove', ...point, button: 'left', buttons: 1 });
+        send({ type: 'mouseup', ...point, button: 'left', buttons: 0 });
+      } else {
+        releaseMouse();
+      }
+    } else if (
+      !cancelled &&
+      g.mode === 'pending' &&
+      timestamp - g.startTime < 350 &&
+      Math.hypot(locationX - g.startX, locationY - g.startY) < 10
+    ) {
       const isDoubleTap =
         timestamp - g.lastTapTime < 320 &&
         Math.hypot(locationX - g.lastTapX, locationY - g.lastTapY) < 48;
-      g.lastTapTime = timestamp;
-      g.lastTapX = locationX;
-      g.lastTapY = locationY;
       if (isDoubleTap) {
+        g.lastTapTime = 0;
+        if (g.watchTapTimer) {
+          clearTimeout(g.watchTapTimer);
+          g.watchTapTimer = null;
+        }
         haptics.impact('light');
         setZoom(current =>
           current.scale > 1
@@ -541,14 +674,27 @@ export function BrowserScreen() {
                 boxRef.current,
               ),
         );
-      } else if (!drivingRef.current) {
-        // Watching: a tap summons (or dismisses) the chrome, like a video.
-        setFullscreen(current => !current);
       } else {
-        const point = touchPoint(locationX, locationY);
-        if (point) {
-          for (const input of tapInputEvents(point)) {
-            send(input);
+        g.lastTapTime = timestamp;
+        g.lastTapX = locationX;
+        g.lastTapY = locationY;
+        if (!drivingRef.current) {
+          // Watching: defer the chrome toggle so a double-tap zoom does
+          // not first resize the frame (and the remote viewport).
+          if (g.watchTapTimer) {
+            clearTimeout(g.watchTapTimer);
+          }
+          g.watchTapTimer = setTimeout(() => {
+            g.watchTapTimer = null;
+            setFullscreen(current => !current);
+          }, 300);
+        } else if (drivingEffectiveRef.current) {
+          const point = touchPoint(locationX, locationY);
+          if (point) {
+            for (const input of tapInputEvents(point)) {
+              send(input);
+            }
+            setTyped('');
           }
         }
       }
@@ -559,6 +705,23 @@ export function BrowserScreen() {
   };
 
   const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      clearLongPress();
+      if (gesture.current.watchTapTimer) {
+        clearTimeout(gesture.current.watchTapTimer);
+      }
+      if (resizeTimerRef.current) {
+        clearTimeout(resizeTimerRef.current);
+      }
+      if (loadingTimerRef.current) {
+        clearTimeout(loadingTimerRef.current);
+      }
+      releaseMouse();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
   const onFrameLayout = (event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
     if (
@@ -567,7 +730,9 @@ export function BrowserScreen() {
     ) {
       return;
     }
+    boxRef.current = { width, height };
     setBox({ width, height });
+    setZoom(current => clampZoom(current, { width, height }));
     const viewport = viewportForBox({ width, height });
     const previous = viewportRef.current;
     if (
@@ -578,7 +743,12 @@ export function BrowserScreen() {
       if (resizeTimerRef.current) {
         clearTimeout(resizeTimerRef.current);
       }
-      resizeTimerRef.current = setTimeout(() => send({ type: 'resize', ...viewport }), 250);
+      resizeTimerRef.current = setTimeout(() => {
+        // Watchers never reflow the agent's page; takeover re-fits it.
+        if (drivingEffectiveRef.current) {
+          send({ type: 'resize', ...viewport });
+        }
+      }, 250);
     }
   };
 
@@ -590,7 +760,7 @@ export function BrowserScreen() {
   ) => (
     <BrowserIconButton
       label={label}
-      disabled={!driving}
+      disabled={!drivingEffective}
       testID={testID}
       onPress={() => {
         markLoading();
@@ -625,6 +795,7 @@ export function BrowserScreen() {
     <Pressable
       accessibilityRole="button"
       testID="browser-takeover"
+      disabled={handoffPending}
       onPress={() => void toggleControl()}
       style={[styles.primaryButton, { backgroundColor: driving ? tokens.surface : tokens.accent }]}
     >
@@ -724,7 +895,7 @@ export function BrowserScreen() {
                     ) : null}
                     <TextInput
                       value={address}
-                      editable={driving}
+                      editable={drivingEffective}
                       onChangeText={setAddressEdit}
                       onFocus={() => {
                         setAddressEdit(activeUrl);
@@ -789,10 +960,13 @@ export function BrowserScreen() {
                         key={tab.id}
                         accessibilityRole="button"
                         accessibilityState={{ selected: tab.active }}
-                        disabled={!driving}
+                        disabled={!drivingEffective}
                         onPress={() => {
-                          markLoading();
-                          send({ type: 'tab_switch', tab_id: tab.id });
+                          if (send({ type: 'tab_switch', tab_id: tab.id })) {
+                            markLoading();
+                            setTyped('');
+                            setZoom(IDENTITY_ZOOM);
+                          }
                         }}
                         style={[
                           styles.tab,
@@ -849,7 +1023,7 @@ export function BrowserScreen() {
               onTouchStart={onTouchStart}
               onTouchMove={onTouchMove}
               onTouchEnd={onTouchEnd}
-              onTouchCancel={onTouchEnd}
+              onTouchCancel={event => onTouchEnd(event, true)}
             >
               <FrameView ref={frameRef} label={activeUrl || strings.browser.title} zoom={zoom} />
               {!hasFrame ? (
@@ -865,14 +1039,21 @@ export function BrowserScreen() {
                 <LoadingBar color={tokens.accent} label={strings.browser.loadingPage} />
               ) : null}
               {reconnecting ? (
-                <View style={[styles.reconnectBanner, { backgroundColor: tokens.surface }]}>
+                <View
+                  pointerEvents="none"
+                  style={[styles.reconnectBanner, { backgroundColor: tokens.surface }]}
+                >
                   <Text style={[styles.statusLabel, { color: tokens.textPrimary }]}>
                     {strings.browser.reconnecting}
                   </Text>
                 </View>
               ) : null}
               {fullscreen ? (
-                <View style={styles.fullscreenBar}>
+                <View
+                  style={styles.fullscreenBar}
+                  onTouchStart={event => event.stopPropagation()}
+                  onTouchEnd={event => event.stopPropagation()}
+                >
                   {statusPill}
                   {takeoverButton}
                   <Pressable

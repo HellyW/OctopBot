@@ -268,3 +268,50 @@ export function tapInputEvents(point: { x: number; y: number }): BrowserInputEve
 export function reconnectDelayMs(attempt: number): number {
   return Math.min(15000, 800 * 2 ** Math.max(0, attempt));
 }
+
+/**
+ * Scroll event from accumulated finger travel, or null when the rounded
+ * deltas are both zero — the server treats a zero-delta scroll as a legacy
+ * "scroll up 50px" command, so a still finger must send nothing.
+ * Deltas use the drawn (letterboxed) scale so both axes match the tap map.
+ */
+export function scrollInputEvent(
+  point: { x: number; y: number },
+  pending: { dx: number; dy: number },
+  box: { width: number; height: number },
+  viewport: { width: number; height: number },
+): BrowserInputEvent | null {
+  if (box.width <= 0 || box.height <= 0 || viewport.width <= 0 || viewport.height <= 0) {
+    return null;
+  }
+  const drawnScale = Math.min(box.width / viewport.width, box.height / viewport.height);
+  const deltaX = Math.round(-pending.dx / drawnScale) + 0;
+  const deltaY = Math.round(-pending.dy / drawnScale) + 0;
+  if (deltaX === 0 && deltaY === 0) {
+    return null;
+  }
+  return { type: 'scroll', ...point, deltaX, deltaY };
+}
+
+/**
+ * Pinch zoom anchored at the fingers: the page point under the starting
+ * centre stays under the current centre as scale and centre move.
+ */
+export function pinchZoomAt(
+  start: FrameZoom,
+  startCentre: { x: number; y: number },
+  centre: { x: number; y: number },
+  scaleRatio: number,
+  box: { width: number; height: number },
+): FrameZoom {
+  const scale = start.scale * scaleRatio;
+  const ratio = scale / start.scale;
+  return clampZoom(
+    {
+      scale,
+      tx: centre.x - box.width / 2 - ratio * (startCentre.x - box.width / 2 - start.tx),
+      ty: centre.y - box.height / 2 - ratio * (startCentre.y - box.height / 2 - start.ty),
+    },
+    box,
+  );
+}
