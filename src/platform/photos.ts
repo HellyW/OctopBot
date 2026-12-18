@@ -1,4 +1,3 @@
-import * as MediaLibrary from 'expo-media-library';
 import { Platform } from 'react-native';
 
 import type { DevicePhoto, ListPhotosInput } from '@/core/device-tools';
@@ -24,6 +23,30 @@ export interface PhotosReader {
 
 const supported = Platform.OS === 'ios' || Platform.OS === 'android';
 
+type MediaLibraryModule = typeof import('expo-media-library');
+
+let cached: MediaLibraryModule | null | undefined;
+
+/**
+ * Lazy: expo-media-library's entry evaluates
+ * `class Query extends ExpoMediaLibraryNext.Query` at import time, and the
+ * native module is undefined outside a native runtime — a top-level import
+ * crashes Metro's Node-environment server-manifest bundle (release builds)
+ * with "Class extends value undefined". Load it only on first native use.
+ */
+function loadMediaLibrary(): MediaLibraryModule | null {
+  if (cached !== undefined) {
+    return cached;
+  }
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    cached = require('expo-media-library') as MediaLibraryModule;
+  } catch {
+    cached = null;
+  }
+  return cached;
+}
+
 function toState(response: { granted?: boolean; status?: string }): PhotosPermissionState {
   if (response.granted) {
     return 'granted';
@@ -47,6 +70,8 @@ const expoReader: PhotosReader = {
   supported: true,
   getPermissionStatus: async () => {
     try {
+      const MediaLibrary = loadMediaLibrary();
+      if (!MediaLibrary) return 'denied';
       return toState(await MediaLibrary.getPermissionsAsync(false, ['photo', 'video']));
     } catch {
       return 'denied';
@@ -54,12 +79,18 @@ const expoReader: PhotosReader = {
   },
   requestPermissions: async () => {
     try {
+      const MediaLibrary = loadMediaLibrary();
+      if (!MediaLibrary) return 'denied';
       return toState(await MediaLibrary.requestPermissionsAsync(false, ['photo', 'video']));
     } catch {
       return 'denied';
     }
   },
   listPhotos: async input => {
+    const MediaLibrary = loadMediaLibrary();
+    if (!MediaLibrary) {
+      throw new Error('photos unsupported on this platform');
+    }
     const limit = Math.min(100, Math.max(1, Math.round(input.limit ?? 20)));
     let query = new MediaLibrary.Query()
       .orderBy({ key: MediaLibrary.AssetField.CREATION_TIME, ascending: false })
