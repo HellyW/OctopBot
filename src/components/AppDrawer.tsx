@@ -30,6 +30,7 @@ import {
   Blocks,
   BookOpen,
   Clock,
+  Globe,
   MessagesSquare,
   Search,
   Settings,
@@ -151,7 +152,7 @@ export interface DrawerTaskGroup {
 /** The Today surface is removed until the server grows the APIs it needs
  *  (no entry anywhere; git history has the screen and digest). */
 export type DrawerRoute =
-  DrawerSection | 'knowledge' | 'usage' | 'settings' | 'connect' | 'resources';
+  DrawerSection | 'knowledge' | 'usage' | 'settings' | 'connect' | 'resources' | 'browser';
 
 interface AppDrawerProps {
   /** Requested state; the drawer animates toward it. */
@@ -472,6 +473,12 @@ export function AppDrawer({
                   label={strings.drawer.resources}
                   testID="drawer-resources"
                   onPress={() => onNavigate('resources')}
+                />
+                <NavRow
+                  icon={<Globe size={20} color={t.textBody} />}
+                  label={strings.browser.title}
+                  testID="drawer-browser"
+                  onPress={() => onNavigate('browser')}
                 />
                 <NavRow
                   icon={<Blocks size={20} color={t.textBody} />}

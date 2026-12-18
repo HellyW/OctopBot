@@ -214,6 +214,34 @@ The expert roster merges remote experts the same way the web console does. Requi
 
 Creating, editing and disconnecting links stays on the web console.
 
+## Agent browser (`src/octop/api/routers/browser/`) — verified against v1.0.3b11
+
+The agent drives one Chromium profile per user over CDP (`browser_use` /
+`browser_control` harness tools); the same session is watchable and drivable
+by clients, as the dashboard Workbench does. Requires the server's `browser`
+extra (a Chromium binary); the Docker image does not ship one.
+
+| Method | Path                                           | Notes                                                                                                                      |
+| ------ | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/api/browser/env-status`                      | `{playwright, browsers_ok, harness_browser, chrome_path?, error}`.                                                         |
+| GET    | `/api/browser/harness-sessions`                | `{ok, environment, sessions[]}`; a session carries `session_id`, `state`, `control_owner` (`agent`/`user`), `current_url`. |
+| POST   | `/api/browser/sessions/{id}/handoff`           | Body `{target: "agent"\|"user", reason}`; switches who drives.                                                             |
+| WS     | `/api/browser-stream/ws?token=&width=&height=` | Screencast + input, below.                                                                                                 |
+
+Stream protocol: client sends `{type:"start", url:"", width, height,
+reuse_session:true}` first (attaches to the user's profile session, launching
+Chromium if needed; `?listen_only=1` never launches and sends no frames).
+Server pushes `{type:"frame", data:<base64 jpeg>}` at ~12 fps,
+`{type:"tabs", tabs:[{id,url,title,active}]}`, `{type:"session_update",
+session_id, state, control_owner, current_url, conversation_id}`,
+`{type:"status", status}` and `{type:"error", message}`. Client input:
+`navigate {url}`, `goback`, `goforward`, `reload`, `click`/`mousedown`/
+`mousemove`/`mouseup {x,y,button,buttons}`, `scroll {x,y,deltaX,deltaY}`,
+`type {text}`, `keydown {key}`, `tab_switch`/`tab_close {tab_id}`, `tab_new`,
+`resize {width,height}` — coordinates are remote-viewport pixels. The app
+watches read-only until the user takes over via handoff, so phone and agent
+never drive at once.
+
 ## Out of scope for mobile v1
 
 Admin/user management, provider admin CRUD, IM channels, connectors, memory, workspace files, skills CRUD, bridge link management, update, terminal, plugins, `/api/mobile/*` (capability-gated, revisit later). Available if the design calls for them.

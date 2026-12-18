@@ -148,9 +148,9 @@ function openActiveExpertDetail(): void {
  * 资源库 route is handled here so it does not fall through to Settings.
  */
 function navigate(route: DrawerRoute): void {
-  if (route === 'resources' && deps.router) {
+  if ((route === 'resources' || route === 'browser') && deps.router) {
     useAppShellStore.getState().closeDrawer();
-    deps.router.push('/resources');
+    deps.router.push(route === 'resources' ? '/resources' : '/browser');
     return;
   }
   useAppShellStore.getState().navigate(route);

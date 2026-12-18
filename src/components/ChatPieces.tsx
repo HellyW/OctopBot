@@ -32,6 +32,7 @@ import {
   useTokens,
 } from '@/theme';
 import type { KnowledgeCitation } from '@/core/chat/knowledge-citations';
+import { isBrowserToolName } from '@/core/browser/browser-session';
 import {
   reasoningText,
   stepIsVisible,
@@ -222,6 +223,7 @@ export function ProcessCard({
   steps,
   defaultExpanded = false,
   onToggle,
+  onViewBrowser,
   labelTool: _labelTool,
 }: {
   tools: number;
@@ -234,6 +236,8 @@ export function ProcessCard({
   labelTool?: (name: string) => string;
   /** Reports the new state so the transcript can keep its reading position. */
   onToggle?: (expanded: boolean) => void;
+  /** Opens the live agent-browser screen; shown when a browser tool ran. */
+  onViewBrowser?: () => void;
 }) {
   const t = useTokens();
   const { t: strings } = useI18n();
@@ -316,6 +320,25 @@ export function ProcessCard({
           </Animated.View>
         ) : null}
       </PressableHighlight>
+
+      {onViewBrowser && trace.some(step => step.kind === 'tool' && isBrowserToolName(step.tool)) ? (
+        <PressableHighlight
+          accessibilityRole="button"
+          accessibilityLabel={strings.chat.viewBrowser}
+          testID="process-view-browser"
+          highlightInset="flush"
+          highlightRadius={radius.field}
+          highlightColor={t.overlaySubtle}
+          style={styles.processCard}
+          onPress={() => {
+            haptics.selection();
+            onViewBrowser();
+          }}
+        >
+          <IconGlobe width={16} height={16} color={t.accent} />
+          <Text style={[styles.processText, { color: t.accent }]}>{strings.chat.viewBrowser}</Text>
+        </PressableHighlight>
+      ) : null}
 
       {mounted ? (
         <Animated.View

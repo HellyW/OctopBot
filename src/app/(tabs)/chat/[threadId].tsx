@@ -1943,6 +1943,10 @@ export default function ThreadScreen() {
   // Opening the trace grows the row in place. Follow-the-end would scroll
   // that row away, so hold the viewport until the height animation settles,
   // then resume only if the reader is still at the bottom.
+  const onViewBrowser = useCallback(() => {
+    router.push('/browser');
+  }, [router]);
+
   const onProcessToggle = useCallback((expanded: boolean) => {
     holdProcessScrollRef.current = true;
     if (expanded) {
@@ -2390,6 +2394,7 @@ export default function ThreadScreen() {
             steps={chat.trace}
             defaultExpanded={chatPreferences.expandThinking}
             onToggle={onProcessToggle}
+            onViewBrowser={onViewBrowser}
             labelTool={toolLabel}
           />
         ) : null}
@@ -2459,6 +2464,7 @@ export default function ThreadScreen() {
               thinking={item.process.thinking}
               steps={item.process.steps}
               onToggle={onProcessToggle}
+              onViewBrowser={onViewBrowser}
               labelTool={toolLabel}
             />
             {card}
@@ -2485,6 +2491,7 @@ export default function ThreadScreen() {
             onLinkPress={onMarkdownLink}
             process={item.process}
             onProcessToggle={onProcessToggle}
+            onViewBrowser={onViewBrowser}
             citations={item.citations}
             onOpenCitation={openCitation}
             labelTool={toolLabel}
@@ -3135,6 +3142,7 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   onLinkPress,
   process,
   onProcessToggle,
+  onViewBrowser,
   citations,
   onOpenCitation,
   labelTool,
@@ -3159,6 +3167,7 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   /** How this answer was produced — shown above it, not after it. */
   process?: { tools: number; thinking: number; steps: ProcessStep[] };
   onProcessToggle?: (expanded: boolean) => void;
+  onViewBrowser?: () => void;
   /** Knowledge documents the answer drew on, shown as chips under it. */
   citations?: KnowledgeCitation[];
   onOpenCitation: (citation: KnowledgeCitation) => void;
@@ -3229,6 +3238,7 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
           thinking={process.thinking}
           steps={process.steps}
           onToggle={onProcessToggle}
+          onViewBrowser={onViewBrowser}
           labelTool={labelTool}
         />
       ) : null}
