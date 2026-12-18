@@ -1,30 +1,14 @@
-import { useMemo, type ReactNode } from 'react';
+import { useMemo } from 'react';
 import { StyleSheet, Text } from 'react-native';
-import Markdown, { MarkdownIt } from 'react-native-markdown-display';
+import Markdown from 'react-native-markdown-display';
 
-import { CodeFence, InlineCode } from '@/components/MarkdownCode';
-import { MarkdownTable } from '@/components/MarkdownTable';
+import { createMarkdownParser, useMarkdownRules } from '@/components/MarkdownRules';
 import { useI18n } from '@/i18n/I18nProvider';
 import { confirmOpenHttpUrl } from '@/platform/linking';
 import { continuousCorners, radius, typeScale, useTokens } from '@/theme';
 
-/** Minimal node shape used by the custom rules below. */
-interface MdNode {
-  key: string;
-  content?: string;
-  sourceInfo?: string;
-}
-
-type MdRule = (
-  node: MdNode,
-  children: ReactNode[],
-  parent: MdNode[],
-  styles: Record<string, object>,
-  inheritedStyles?: object,
-) => ReactNode;
-
-/** Bare URLs read as links, as in chat replies. */
-const markdownParser = MarkdownIt({ linkify: true });
+/** Bare URLs read as links, as in chat replies; TeX math renders too. */
+const markdownParser = createMarkdownParser();
 
 /**
  * A whole document (knowledge preview) drawn with the chat's Markdown
@@ -101,43 +85,7 @@ export function MarkdownDocument({ text, format }: { text: string; format: 'mark
     [tokens],
   );
 
-  const mdRules = useMemo<Record<string, MdRule>>(
-    () => ({
-      fence: (node: MdNode) => {
-        const language =
-          typeof node.sourceInfo === 'string' && node.sourceInfo.length > 0
-            ? node.sourceInfo.trim()
-            : undefined;
-        return <CodeFence key={node.key} code={String(node.content ?? '')} language={language} />;
-      },
-      code_inline: (node, _children, _parent, _styles, inheritedStyles) => (
-        <InlineCode
-          key={node.key}
-          text={String(node.content ?? '')}
-          inheritedStyle={inheritedStyles}
-        />
-      ),
-      code_block: (node: MdNode) => <CodeFence key={node.key} code={String(node.content ?? '')} />,
-      // Selectable so a passage can be copied out of the document.
-      text: (node: MdNode, _children, _parent, styles, inheritedStyles = {}) => (
-        <Text key={node.key} selectable style={[inheritedStyles, styles.text]}>
-          {node.content}
-        </Text>
-      ),
-      table: (node, children, _parent, styles) => (
-        <MarkdownTable key={node.key} style={styles._VIEW_SAFE_table}>
-          {children}
-        </MarkdownTable>
-      ),
-      // Remote images contact third-party hosts — refuse by default.
-      image: (node: MdNode) => (
-        <Text key={node.key} style={{ color: tokens.textTertiary, ...typeScale.footnote }}>
-          {strings.chat.imageBlocked}
-        </Text>
-      ),
-    }),
-    [strings.chat.imageBlocked, tokens.textTertiary],
-  );
+  const mdRules = useMarkdownRules({ selectableText: true });
 
   // Plain text bypasses the parser: even a paragraph-only Markdown pass
   // strips each line's indentation and collapses blank lines.

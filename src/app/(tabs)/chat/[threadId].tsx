@@ -7,7 +7,6 @@ import {
   useRef,
   useState,
   type ComponentRef,
-  type ReactNode,
 } from 'react';
 import {
   AccessibilityInfo,
@@ -33,7 +32,7 @@ import Animated, {
   useReducedMotion,
 } from 'react-native-reanimated';
 import { Check, ChevronDown, Copy, RefreshCw, Share, Square, Volume2 } from 'lucide-react-native';
-import Markdown, { MarkdownIt } from 'react-native-markdown-display';
+import Markdown from 'react-native-markdown-display';
 
 import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
 import { useTabBarFootprint } from '@/platform/tab-bar';
@@ -48,8 +47,7 @@ import {
   type BubbleImage,
 } from '@/components/ChatPieces';
 import { SelectTextSheet } from '@/components/SelectTextSheet';
-import { CodeFence, InlineCode } from '@/components/MarkdownCode';
-import { MarkdownTable } from '@/components/MarkdownTable';
+import { createMarkdownParser, useMarkdownRules, type MdRules } from '@/components/MarkdownRules';
 import { IconButton } from '@/components/IconButton';
 import { PlanReadyCard } from '@/components/PlanReadyCard';
 import { PressableScale } from '@/components/PressableScale';
@@ -204,23 +202,6 @@ import { conversationShareActions } from '@/utils/share-actions';
 import { balanceStreamingMarkdown } from '@/utils/streaming-markdown';
 import { timeSeparators } from '@/utils/time-separators';
 
-/** Minimal node shape used by custom fence / inline-code rules. */
-interface MdNode {
-  key: string;
-  content?: string;
-  sourceInfo?: string;
-}
-
-type MdRule = (
-  node: MdNode,
-  children: ReactNode[],
-  parent: MdNode[],
-  styles: Record<string, object>,
-  inheritedStyles?: object,
-) => ReactNode;
-
-type MdRules = Record<string, MdRule>;
-
 /** The message a long press opened the menu for. */
 interface MessageMenuTarget {
   kind: 'user' | 'assistant';
@@ -256,7 +237,7 @@ interface HitlAnswer {
 }
 
 /** Bare URLs in replies must read as links (accent, tappable), not prose. */
-const mdParser = MarkdownIt({ typographer: true, linkify: true });
+const mdParser = createMarkdownParser({ typographer: true });
 
 /** Thrown when a reopened thread's history cannot be shown; the screen offers Retry. */
 class HistoryLoadError extends Error {}
@@ -718,40 +699,7 @@ export default function ThreadScreen() {
     [tokens, textScale],
   );
 
-  const mdRules = useMemo<MdRules>(
-    () => ({
-      fence: (node: MdNode) => {
-        const language =
-          typeof node.sourceInfo === 'string' && node.sourceInfo.length > 0
-            ? node.sourceInfo.trim()
-            : undefined;
-        return <CodeFence key={node.key} code={String(node.content ?? '')} language={language} />;
-      },
-      code_inline: (node, _children, _parent, _styles, inheritedStyles) => (
-        <InlineCode
-          key={node.key}
-          text={String(node.content ?? '')}
-          inheritedStyle={inheritedStyles}
-        />
-      ),
-      code_block: (node: MdNode) => <CodeFence key={node.key} code={String(node.content ?? '')} />,
-      // Prose keeps the library's plain Text: the long press belongs to the
-      // reply's menu, whose Select Text opens the reply in a sheet where any
-      // part can be selected.
-      table: (node, children, _parent, styles) => (
-        <MarkdownTable key={node.key} style={styles._VIEW_SAFE_table}>
-          {children}
-        </MarkdownTable>
-      ),
-      // Remote images contact third-party hosts — refuse by default.
-      image: (node: MdNode) => (
-        <Text key={node.key} style={{ color: tokens.textTertiary, ...typeScale.footnote }}>
-          {strings.chat.imageBlocked}
-        </Text>
-      ),
-    }),
-    [strings.chat.imageBlocked, tokens.textTertiary],
-  );
+  const mdRules = useMarkdownRules();
 
   const onMarkdownLink = useCallback(
     (url: string) => {

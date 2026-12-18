@@ -18,6 +18,10 @@ import {
 } from '@/core/chat-preferences';
 import type { ActiveVoice, VoiceProvider } from '@/core/api/types';
 import { useAuth } from '@/features/auth';
+import { useAppLock } from '@/features/app-lock-context';
+import type { AppRelease } from '@/core/update-check';
+import { checkForUpdate, downloadUrlFor } from '@/platform/app-update';
+import { expoSecureStorage } from '@/platform/secure-store';
 import { useChatPreferences } from '@/features/chat-preferences-context';
 import { useVoiceCallSettings } from '@/features/voice-call-settings-context';
 import { useNotifications } from '@/features/notifications-context';
@@ -44,6 +48,7 @@ const BROWSER_STT = 'browser';
 const SWATCH = 28;
 const SWATCH_RING = 40;
 const PROJECT_URL = 'https://github.com/jubaoliang/OctopBot';
+const ACKNOWLEDGED_UPDATE_KEY = 'update.acknowledgedTag';
 const REPORT_URL = `${PROJECT_URL}/issues/new`;
 
 function supportsStt(provider: VoiceProvider): boolean {
@@ -84,6 +89,14 @@ export function SettingsScreen() {
   // Read-aloud settings only mean something where the server can speak.
   const [canSpeak, setCanSpeak] = useState(false);
   const [cacheSize, setCacheSize] = useState<number | null>(() => localCacheSize());
+  const appLock = useAppLock();
+  const [updateState, setUpdateState] = useState<
+    | { kind: 'idle' }
+    | { kind: 'checking' }
+    | { kind: 'latest' }
+    | { kind: 'failed' }
+    | { kind: 'update'; release: AppRelease }
+  >({ kind: 'idle' });
   const canEditVoice = Boolean(user?.permissions?.includes('voice'));
   // On only when the user wants notifications AND the OS will deliver them.
   const notificationsOn = notificationsEnabled && permission === 'granted';
@@ -183,6 +196,43 @@ export function SettingsScreen() {
         },
       ],
     );
+  };
+
+  const toggleBiometricLock = (next: boolean) => {
+    haptics.selection();
+    void appLock.setEnabled(next).then(ok => {
+      if (!ok) {
+        Alert.alert(strings.settings.securityTitle, strings.settings.biometricEnableFailed);
+      }
+    });
+  };
+
+  const runUpdateCheck = async () => {
+    if (updateState.kind === 'checking') {
+      return;
+    }
+    if (updateState.kind === 'update') {
+      // Second tap downloads; remembering the tag stops re-prompting for
+      // the same daily build.
+      void expoSecureStorage
+        .set(ACKNOWLEDGED_UPDATE_KEY, updateState.release.tag)
+        .catch(() => undefined);
+      openAppPage(downloadUrlFor(updateState.release), browserColors);
+      return;
+    }
+    setUpdateState({ kind: 'checking' });
+    try {
+      const acknowledged = await expoSecureStorage.get(ACKNOWLEDGED_UPDATE_KEY);
+      const verdict = await checkForUpdate(acknowledged);
+      if (verdict.status === 'update') {
+        haptics.notify('success');
+        setUpdateState({ kind: 'update', release: verdict.release });
+      } else {
+        setUpdateState({ kind: 'latest' });
+      }
+    } catch {
+      setUpdateState({ kind: 'failed' });
+    }
   };
 
   const browserColors = { toolbar: tokens.bg, controls: tokens.accent };
@@ -460,6 +510,23 @@ export function SettingsScreen() {
           ) : null}
 
           <SettingsSection
+            title={strings.settings.securityTitle}
+            footer={
+              appLock.available === false
+                ? strings.settings.biometricUnavailable
+                : strings.settings.biometricLockFooter
+            }
+          >
+            <SettingsSwitchRow
+              title={strings.settings.biometricLock}
+              value={appLock.enabled}
+              onValueChange={toggleBiometricLock}
+              last
+              testID="settings-biometric-lock"
+            />
+          </SettingsSection>
+
+          <SettingsSection
             title={strings.settings.storageTitle}
             footer={strings.settings.clearCacheFooter}
           >
@@ -479,6 +546,28 @@ export function SettingsScreen() {
               value={formatAppVersion()}
               last={false}
               testID="settings-version"
+            />
+            <SettingsRow
+              title={
+                updateState.kind === 'update'
+                  ? strings.settings.updateAvailable(updateState.release.tag)
+                  : strings.settings.checkUpdate
+              }
+              value={
+                updateState.kind === 'checking'
+                  ? strings.settings.checkingUpdate
+                  : updateState.kind === 'latest'
+                    ? strings.settings.updateLatest
+                    : updateState.kind === 'failed'
+                      ? strings.settings.updateFailed
+                      : updateState.kind === 'update'
+                        ? strings.settings.updateDownload
+                        : undefined
+              }
+              disclosure
+              last={false}
+              testID="settings-check-update"
+              onPress={() => void runUpdateCheck()}
             />
             <SettingsRow
               title={strings.settings.connectionDiagnostics}

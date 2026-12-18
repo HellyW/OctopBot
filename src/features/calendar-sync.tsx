@@ -5,6 +5,9 @@ import { calendarReader, type DeviceCalendar } from '@/platform/calendar';
 import { contactsReader, type ContactsPermissionState } from '@/platform/contacts';
 import type { SecureStorage } from '@/platform/secure-storage';
 import { telephony, type TelephonyPermissionState } from '@/platform/telephony';
+import { locationReader, type LocationPermissionState } from '@/platform/location';
+import { photosReader, type PhotosPermissionState } from '@/platform/photos';
+import { healthReader, type HealthPermissionState } from '@/platform/health';
 
 import {
   CalendarSyncContext,
@@ -19,6 +22,9 @@ const SMS_KEY = 'sms.enabled';
 const REMINDERS_KEY = 'reminders.enabled';
 const NOTIFY_KEY = 'notify.enabled';
 const CLIPBOARD_KEY = 'clipboard.enabled';
+const LOCATION_KEY = 'location.enabled';
+const PHOTOS_KEY = 'photos.enabled';
+const HEALTH_KEY = 'health.enabled';
 
 /**
  * Device-capability consent. The Connect switches decide which device tools
@@ -41,6 +47,9 @@ export function CalendarSyncProvider({
     reminders: false,
     notify: false,
     clipboard: false,
+    location: false,
+    photos: false,
+    health: false,
   });
   const [permission, setPermission] = useState<'granted' | 'denied' | 'undetermined'>(
     'undetermined',
@@ -48,6 +57,10 @@ export function CalendarSyncProvider({
   const [contactsPermission, setContactsPermission] =
     useState<ContactsPermissionState>('undetermined');
   const [smsPermission, setSmsPermission] = useState<TelephonyPermissionState>('undetermined');
+  const [locationPermission, setLocationPermission] =
+    useState<LocationPermissionState>('undetermined');
+  const [photosPermission, setPhotosPermission] = useState<PhotosPermissionState>('undetermined');
+  const [healthPermission, setHealthPermission] = useState<HealthPermissionState>('undetermined');
   const [calendars, setCalendars] = useState<DeviceCalendar[]>([]);
 
   // Hydrate persisted consent once per mount. Every capability is opt-in:
@@ -63,21 +76,40 @@ export function CalendarSyncProvider({
       storage.get(REMINDERS_KEY),
       storage.get(NOTIFY_KEY),
       storage.get(CLIPBOARD_KEY),
+      storage.get(LOCATION_KEY),
+      storage.get(PHOTOS_KEY),
+      storage.get(HEALTH_KEY),
     ])
-      .then(([calendarValue, contactsValue, actionsValue, smsValue, remindersValue, notifyValue, clipboardValue]) => {
-        if (cancelled) {
-          return;
-        }
-        setConsentState({
-          calendar: calendarValue === 'true',
-          contacts: contactsValue === 'true',
-          actions: actionsValue === 'true',
-          sms: smsValue === 'true',
-          reminders: remindersValue === 'true',
-          notify: notifyValue === 'true',
-          clipboard: clipboardValue === 'true',
-        });
-      })
+      .then(
+        ([
+          calendarValue,
+          contactsValue,
+          actionsValue,
+          smsValue,
+          remindersValue,
+          notifyValue,
+          clipboardValue,
+          locationValue,
+          photosValue,
+          healthValue,
+        ]) => {
+          if (cancelled) {
+            return;
+          }
+          setConsentState({
+            calendar: calendarValue === 'true',
+            contacts: contactsValue === 'true',
+            actions: actionsValue === 'true',
+            sms: smsValue === 'true',
+            reminders: remindersValue === 'true',
+            notify: notifyValue === 'true',
+            clipboard: clipboardValue === 'true',
+            location: locationValue === 'true',
+            photos: photosValue === 'true',
+            health: healthValue === 'true',
+          });
+        },
+      )
       .catch(() => undefined);
     return () => {
       cancelled = true;
@@ -85,14 +117,21 @@ export function CalendarSyncProvider({
   }, [storage]);
 
   const refreshPermission = useCallback(async () => {
-    const [calendarState, contactsState, smsState] = await Promise.all([
-      calendarReader.getPermissionStatus(),
-      contactsReader.getPermissionStatus(),
-      telephony.getPermissionStatus('sms'),
-    ]);
+    const [calendarState, contactsState, smsState, locationState, photosState, healthState] =
+      await Promise.all([
+        calendarReader.getPermissionStatus(),
+        contactsReader.getPermissionStatus(),
+        telephony.getPermissionStatus('sms'),
+        locationReader.getPermissionStatus(),
+        photosReader.getPermissionStatus(),
+        healthReader.getPermissionStatus(),
+      ]);
     setPermission(calendarState);
     setContactsPermission(contactsState);
     setSmsPermission(smsState);
+    setLocationPermission(locationState);
+    setPhotosPermission(photosState);
+    setHealthPermission(healthState);
   }, []);
 
   const requestCalendarPermissions = useCallback(
@@ -117,6 +156,33 @@ export function CalendarSyncProvider({
     () =>
       telephony.requestPermissions('sms').then(state => {
         setSmsPermission(state);
+        return state;
+      }),
+    [],
+  );
+
+  const requestLocationPermissions = useCallback(
+    () =>
+      locationReader.requestPermissions().then(state => {
+        setLocationPermission(state);
+        return state;
+      }),
+    [],
+  );
+
+  const requestPhotosPermissions = useCallback(
+    () =>
+      photosReader.requestPermissions().then(state => {
+        setPhotosPermission(state);
+        return state;
+      }),
+    [],
+  );
+
+  const requestHealthPermissions = useCallback(
+    () =>
+      healthReader.requestPermissions().then(state => {
+        setHealthPermission(state);
         return state;
       }),
     [],
@@ -169,9 +235,18 @@ export function CalendarSyncProvider({
         if (patch.sms !== undefined) {
           void storage.set(SMS_KEY, String(next.sms)).catch(() => undefined);
         }
-        if (patch.reminders !== undefined) void storage.set(REMINDERS_KEY, String(next.reminders)).catch(() => undefined);
-        if (patch.notify !== undefined) void storage.set(NOTIFY_KEY, String(next.notify)).catch(() => undefined);
-        if (patch.clipboard !== undefined) void storage.set(CLIPBOARD_KEY, String(next.clipboard)).catch(() => undefined);
+        if (patch.reminders !== undefined)
+          void storage.set(REMINDERS_KEY, String(next.reminders)).catch(() => undefined);
+        if (patch.notify !== undefined)
+          void storage.set(NOTIFY_KEY, String(next.notify)).catch(() => undefined);
+        if (patch.clipboard !== undefined)
+          void storage.set(CLIPBOARD_KEY, String(next.clipboard)).catch(() => undefined);
+        if (patch.location !== undefined)
+          void storage.set(LOCATION_KEY, String(next.location)).catch(() => undefined);
+        if (patch.photos !== undefined)
+          void storage.set(PHOTOS_KEY, String(next.photos)).catch(() => undefined);
+        if (patch.health !== undefined)
+          void storage.set(HEALTH_KEY, String(next.health)).catch(() => undefined);
         return next;
       });
       if (patch.calendar === true) {
@@ -183,8 +258,25 @@ export function CalendarSyncProvider({
       if (patch.sms === true) {
         void requestSmsPermissions();
       }
+      if (patch.location === true) {
+        void requestLocationPermissions();
+      }
+      if (patch.photos === true) {
+        void requestPhotosPermissions();
+      }
+      if (patch.health === true) {
+        void requestHealthPermissions();
+      }
     },
-    [storage, requestCalendarPermissions, requestContactsPermissions, requestSmsPermissions],
+    [
+      storage,
+      requestCalendarPermissions,
+      requestContactsPermissions,
+      requestSmsPermissions,
+      requestLocationPermissions,
+      requestPhotosPermissions,
+      requestHealthPermissions,
+    ],
   );
 
   // App resume: permissions can change in OS Settings while we're backgrounded.
@@ -208,10 +300,16 @@ export function CalendarSyncProvider({
       permission,
       contactsPermission,
       smsPermission,
+      locationPermission,
+      photosPermission,
+      healthPermission,
       refreshPermission,
       requestCalendarPermissions,
       requestContactsPermissions,
       requestSmsPermissions,
+      requestLocationPermissions,
+      requestPhotosPermissions,
+      requestHealthPermissions,
       calendars,
     }),
     [
@@ -220,10 +318,16 @@ export function CalendarSyncProvider({
       permission,
       contactsPermission,
       smsPermission,
+      locationPermission,
+      photosPermission,
+      healthPermission,
       refreshPermission,
       requestCalendarPermissions,
       requestContactsPermissions,
       requestSmsPermissions,
+      requestLocationPermissions,
+      requestPhotosPermissions,
+      requestHealthPermissions,
       calendars,
     ],
   );

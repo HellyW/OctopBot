@@ -159,6 +159,35 @@
       "expo-secure-store",
       "expo-status-bar",
       "expo-web-browser",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow Octop to read your current location when your assistant asks, after you confirm in the conversation.",
+          "locationAlwaysAndWhenInUsePermission": false,
+          "locationAlwaysPermission": false,
+          "isAndroidBackgroundLocationEnabled": false
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Allow Octop to see recent photo details (name, size, time) when your assistant asks, after you confirm in the conversation.",
+          "savePhotosPermission": false,
+          "granularPermissions": ["photo", "video"]
+        }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Allow Octop to use Face ID to unlock the app."
+        }
+      ],
+      [
+        "expo-sensors",
+        {
+          "motionPermission": "Allow Octop to read your daily step count when your assistant asks, after you confirm in the conversation."
+        }
+      ],
       "./plugins/with-cleartext-http.js",
       "./plugins/with-widgets.js",
       "@expo-harmony/expo-constants",

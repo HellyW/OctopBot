@@ -29,7 +29,10 @@ export type DeviceToolName =
   | 'clipboard.read'
   | 'clipboard.write'
   | 'app.open_url'
-  | 'maps.navigate';
+  | 'maps.navigate'
+  | 'location.current'
+  | 'photos.list'
+  | 'health.summary';
 
 export interface ListEventsInput {
   /** Window length in days from now (1..30). Defaults to 7. */
@@ -93,9 +96,79 @@ export interface ComposeMailInput {
   body?: string;
 }
 
-export interface CreateReminderInput { title: string; due?: string; notes?: string }
-export interface ScheduleNotifyInput { title: string; body?: string; at: string }
-export interface DeviceReminder { id: string; title: string; due: number | null; completed: boolean }
+export interface CurrentLocationInput {
+  /** 'high' asks the OS for a precise fix; defaults to 'balanced'. */
+  accuracy?: 'balanced' | 'high';
+}
+
+export interface ListPhotosInput {
+  /** Newest-first cap, 1..100. Defaults to 20. */
+  limit?: number;
+  /** Restrict to photos or videos; defaults to photos. */
+  mediaType?: 'photo' | 'video' | 'all';
+  /** Only assets created within this many days (1..3650). */
+  sinceDays?: number;
+}
+
+export interface HealthSummaryInput {
+  /** Window length in days ending today (1..30). Defaults to 7. */
+  days?: number;
+}
+
+export interface DeviceLocation {
+  latitude: number;
+  longitude: number;
+  /** Horizontal accuracy radius in metres, when the OS reports one. */
+  accuracyMeters: number | null;
+  altitudeMeters: number | null;
+  /** Epoch milliseconds of the fix. */
+  timestamp: number;
+}
+
+export interface DevicePhoto {
+  id: string;
+  filename: string | null;
+  mediaType: 'photo' | 'video' | 'audio' | 'unknown';
+  width: number | null;
+  height: number | null;
+  /** Epoch milliseconds, when the library records one. */
+  creationTime: number | null;
+  /** Seconds, for videos. */
+  duration: number | null;
+  favorite: boolean;
+}
+
+export interface DeviceHealthDay {
+  /** Local calendar day, YYYY-MM-DD. */
+  date: string;
+  steps: number | null;
+}
+
+export interface DeviceHealthSummary {
+  days: DeviceHealthDay[];
+  /** Sleep and weight need HealthKit / Health Connect entitlements this
+   *  build does not carry; they are reported unavailable, never invented. */
+  sleepMinutes: null;
+  weightKg: null;
+  unavailable: string[];
+}
+
+export interface CreateReminderInput {
+  title: string;
+  due?: string;
+  notes?: string;
+}
+export interface ScheduleNotifyInput {
+  title: string;
+  body?: string;
+  at: string;
+}
+export interface DeviceReminder {
+  id: string;
+  title: string;
+  due: number | null;
+  completed: boolean;
+}
 
 export interface DeviceCalendarEvent {
   id: string;
@@ -149,6 +222,9 @@ export interface DeviceToolHandlers {
   writeClipboard?: (input: { text: string }) => Promise<{ status: 'copied' }>;
   openUrl?: (input: { url: string }) => Promise<DeviceActionResult>;
   navigate?: (input: { destination: string }) => Promise<DeviceActionResult>;
+  currentLocation?: (input: CurrentLocationInput) => Promise<DeviceLocation>;
+  listPhotos?: (input: ListPhotosInput) => Promise<DevicePhoto[]>;
+  healthSummary?: (input: HealthSummaryInput) => Promise<DeviceHealthSummary>;
 }
 
 export interface DeviceToolSpec {
@@ -274,14 +350,80 @@ export const DEVICE_TOOL_SPECS: DeviceToolSpec[] = [
     inputSchema: schema({ to: STRING, subject: STRING, body: STRING }, ['to']),
     requiresConfirmation: true,
   },
-  { name: 'reminders.list', description: "List the user's incomplete device reminders. Read-only.", inputSchema: schema({}), requiresConfirmation: false },
-  { name: 'reminders.create', description: "Create a device reminder. Inline approval card first.", inputSchema: schema({ title: STRING, due: STRING, notes: STRING }, ['title']), requiresConfirmation: true },
-  { name: 'reminders.complete', description: "Mark a device reminder complete by id. Inline approval card first.", inputSchema: schema({ id: STRING }, ['id']), requiresConfirmation: true },
-  { name: 'notify.schedule', description: "Schedule a local notification on the user's phone at an ISO time. Inline approval card first.", inputSchema: schema({ title: STRING, body: STRING, at: STRING }, ['title', 'at']), requiresConfirmation: true },
-  { name: 'clipboard.read', description: "Read the current clipboard text. Inline approval card first.", inputSchema: schema({}), requiresConfirmation: true },
-  { name: 'clipboard.write', description: "Copy text to the clipboard. Inline approval card first.", inputSchema: schema({ text: STRING }, ['text']), requiresConfirmation: true },
-  { name: 'app.open_url', description: "Open an https URL or app deep link on the phone. Inline approval card first.", inputSchema: schema({ url: STRING }, ['url']), requiresConfirmation: true },
-  { name: 'maps.navigate', description: "Open maps navigation to a destination. Inline approval card first.", inputSchema: schema({ destination: STRING }, ['destination']), requiresConfirmation: true },
+  {
+    name: 'reminders.list',
+    description: "List the user's incomplete device reminders. Read-only.",
+    inputSchema: schema({}),
+    requiresConfirmation: false,
+  },
+  {
+    name: 'reminders.create',
+    description: 'Create a device reminder. Inline approval card first.',
+    inputSchema: schema({ title: STRING, due: STRING, notes: STRING }, ['title']),
+    requiresConfirmation: true,
+  },
+  {
+    name: 'reminders.complete',
+    description: 'Mark a device reminder complete by id. Inline approval card first.',
+    inputSchema: schema({ id: STRING }, ['id']),
+    requiresConfirmation: true,
+  },
+  {
+    name: 'notify.schedule',
+    description:
+      "Schedule a local notification on the user's phone at an ISO time. Inline approval card first.",
+    inputSchema: schema({ title: STRING, body: STRING, at: STRING }, ['title', 'at']),
+    requiresConfirmation: true,
+  },
+  {
+    name: 'clipboard.read',
+    description: 'Read the current clipboard text. Inline approval card first.',
+    inputSchema: schema({}),
+    requiresConfirmation: true,
+  },
+  {
+    name: 'clipboard.write',
+    description: 'Copy text to the clipboard. Inline approval card first.',
+    inputSchema: schema({ text: STRING }, ['text']),
+    requiresConfirmation: true,
+  },
+  {
+    name: 'app.open_url',
+    description: 'Open an https URL or app deep link on the phone. Inline approval card first.',
+    inputSchema: schema({ url: STRING }, ['url']),
+    requiresConfirmation: true,
+  },
+  {
+    name: 'maps.navigate',
+    description: 'Open maps navigation to a destination. Inline approval card first.',
+    inputSchema: schema({ destination: STRING }, ['destination']),
+    requiresConfirmation: true,
+  },
+  {
+    name: 'location.current',
+    description:
+      "Read the phone's current GPS location (latitude, longitude, accuracy in metres). Sensitive: the thread shows an inline approval card before it runs.",
+    inputSchema: schema({ accuracy: { type: 'string', enum: ['balanced', 'high'] } }),
+    requiresConfirmation: true,
+  },
+  {
+    name: 'photos.list',
+    description:
+      'List recent photos/videos from the phone library as metadata only (filename, dimensions, creation time) — no image data leaves the phone. Newest first. Inline approval card first.',
+    inputSchema: schema({
+      limit: { ...NUMBER, minimum: 1, maximum: 100 },
+      mediaType: { type: 'string', enum: ['photo', 'video', 'all'] },
+      sinceDays: { ...NUMBER, minimum: 1, maximum: 3650 },
+    }),
+    requiresConfirmation: true,
+  },
+  {
+    name: 'health.summary',
+    description:
+      'Read-only health summary from the phone: daily step counts for the last N days. Sleep and weight are unavailable in this build (no HealthKit/Health Connect entitlement) and come back null. Inline approval card first.',
+    inputSchema: schema({ days: { ...NUMBER, minimum: 1, maximum: 30 } }),
+    requiresConfirmation: true,
+  },
 ];
 
 export interface DeviceTool extends DeviceToolSpec {
@@ -388,7 +530,8 @@ export function validateDeviceToolInput(name: DeviceToolName, input: unknown): s
       return null;
     case 'reminders.create':
       if (!str(rec.title)) return 'title is required';
-      if (rec.due !== undefined && Number.isNaN(Date.parse(str(rec.due) ?? ''))) return 'due must be a parseable ISO date';
+      if (rec.due !== undefined && Number.isNaN(Date.parse(str(rec.due) ?? '')))
+        return 'due must be a parseable ISO date';
       return null;
     case 'reminders.complete':
       return str(rec.id) ? null : 'id is required';
@@ -407,6 +550,32 @@ export function validateDeviceToolInput(name: DeviceToolName, input: unknown): s
     }
     case 'maps.navigate':
       return str(rec.destination) ? null : 'destination is required';
+    case 'location.current':
+      if (rec.accuracy !== undefined && rec.accuracy !== 'balanced' && rec.accuracy !== 'high') {
+        return "accuracy must be 'balanced' or 'high'";
+      }
+      return null;
+    case 'photos.list':
+      if (rec.limit !== undefined && num(rec.limit, 1, 100) === null) {
+        return 'limit must be a number in 1..100';
+      }
+      if (
+        rec.mediaType !== undefined &&
+        rec.mediaType !== 'photo' &&
+        rec.mediaType !== 'video' &&
+        rec.mediaType !== 'all'
+      ) {
+        return "mediaType must be 'photo', 'video' or 'all'";
+      }
+      if (rec.sinceDays !== undefined && num(rec.sinceDays, 1, 3650) === null) {
+        return 'sinceDays must be a number in 1..3650';
+      }
+      return null;
+    case 'health.summary':
+      if (rec.days !== undefined && num(rec.days, 1, 30) === null) {
+        return 'days must be a number in 1..30';
+      }
+      return null;
   }
 }
 
@@ -494,19 +663,31 @@ export function createDeviceToolRegistry(handlers: DeviceToolHandlers): DeviceTo
         if (!handlers.listReminders) throw new Error('reminders.list unsupported on this platform');
         return handlers.listReminders();
       case 'reminders.create':
-        if (!handlers.createReminder) throw new Error('reminders.create unsupported on this platform');
-        return handlers.createReminder({ title: str(rec.title) ?? '', due: str(rec.due) ?? undefined, notes: str(rec.notes) ?? undefined });
+        if (!handlers.createReminder)
+          throw new Error('reminders.create unsupported on this platform');
+        return handlers.createReminder({
+          title: str(rec.title) ?? '',
+          due: str(rec.due) ?? undefined,
+          notes: str(rec.notes) ?? undefined,
+        });
       case 'reminders.complete':
-        if (!handlers.completeReminder) throw new Error('reminders.complete unsupported on this platform');
+        if (!handlers.completeReminder)
+          throw new Error('reminders.complete unsupported on this platform');
         return handlers.completeReminder({ id: str(rec.id) ?? '' });
       case 'notify.schedule':
-        if (!handlers.scheduleNotify) throw new Error('notify.schedule unsupported on this platform');
-        return handlers.scheduleNotify({ title: str(rec.title) ?? '', body: str(rec.body) ?? undefined, at: str(rec.at) ?? '' });
+        if (!handlers.scheduleNotify)
+          throw new Error('notify.schedule unsupported on this platform');
+        return handlers.scheduleNotify({
+          title: str(rec.title) ?? '',
+          body: str(rec.body) ?? undefined,
+          at: str(rec.at) ?? '',
+        });
       case 'clipboard.read':
         if (!handlers.readClipboard) throw new Error('clipboard.read unsupported on this platform');
         return handlers.readClipboard();
       case 'clipboard.write':
-        if (!handlers.writeClipboard) throw new Error('clipboard.write unsupported on this platform');
+        if (!handlers.writeClipboard)
+          throw new Error('clipboard.write unsupported on this platform');
         return handlers.writeClipboard({ text: str(rec.text) ?? '' });
       case 'app.open_url':
         if (!handlers.openUrl) throw new Error('app.open_url unsupported on this platform');
@@ -514,6 +695,22 @@ export function createDeviceToolRegistry(handlers: DeviceToolHandlers): DeviceTo
       case 'maps.navigate':
         if (!handlers.navigate) throw new Error('maps.navigate unsupported on this platform');
         return handlers.navigate({ destination: str(rec.destination) ?? '' });
+      case 'location.current':
+        if (!handlers.currentLocation)
+          throw new Error('location.current unsupported on this platform');
+        return handlers.currentLocation({
+          accuracy: rec.accuracy === 'high' ? 'high' : 'balanced',
+        });
+      case 'photos.list':
+        if (!handlers.listPhotos) throw new Error('photos.list unsupported on this platform');
+        return handlers.listPhotos({
+          limit: num(rec.limit, 1, 100) ?? undefined,
+          mediaType: rec.mediaType === 'video' || rec.mediaType === 'all' ? rec.mediaType : 'photo',
+          sinceDays: num(rec.sinceDays, 1, 3650) ?? undefined,
+        });
+      case 'health.summary':
+        if (!handlers.healthSummary) throw new Error('health.summary unsupported on this platform');
+        return handlers.healthSummary({ days: num(rec.days, 1, 30) ?? undefined });
     }
   };
   const hasHandler = (name: DeviceToolName): boolean => {
@@ -528,14 +725,28 @@ export function createDeviceToolRegistry(handlers: DeviceToolHandlers): DeviceTo
         return handlers.sendSms !== undefined;
       case 'phone.call':
         return handlers.call !== undefined;
-      case 'reminders.list': return handlers.listReminders !== undefined;
-      case 'reminders.create': return handlers.createReminder !== undefined;
-      case 'reminders.complete': return handlers.completeReminder !== undefined;
-      case 'notify.schedule': return handlers.scheduleNotify !== undefined;
-      case 'clipboard.read': return handlers.readClipboard !== undefined;
-      case 'clipboard.write': return handlers.writeClipboard !== undefined;
-      case 'app.open_url': return handlers.openUrl !== undefined;
-      case 'maps.navigate': return handlers.navigate !== undefined;
+      case 'reminders.list':
+        return handlers.listReminders !== undefined;
+      case 'reminders.create':
+        return handlers.createReminder !== undefined;
+      case 'reminders.complete':
+        return handlers.completeReminder !== undefined;
+      case 'notify.schedule':
+        return handlers.scheduleNotify !== undefined;
+      case 'clipboard.read':
+        return handlers.readClipboard !== undefined;
+      case 'clipboard.write':
+        return handlers.writeClipboard !== undefined;
+      case 'app.open_url':
+        return handlers.openUrl !== undefined;
+      case 'maps.navigate':
+        return handlers.navigate !== undefined;
+      case 'location.current':
+        return handlers.currentLocation !== undefined;
+      case 'photos.list':
+        return handlers.listPhotos !== undefined;
+      case 'health.summary':
+        return handlers.healthSummary !== undefined;
       default:
         return true;
     }
@@ -596,6 +807,9 @@ export interface DeviceToolConsent {
   reminders: boolean;
   notify: boolean;
   clipboard: boolean;
+  location: boolean;
+  photos: boolean;
+  health: boolean;
 }
 
 /** The tools the user has consented to advertise to their experts. */
@@ -616,6 +830,9 @@ export function consentedDeviceTools<T extends { name: string }>(
     if (tool.name.startsWith('reminders.')) return consent.reminders;
     if (tool.name.startsWith('notify.')) return consent.notify;
     if (tool.name.startsWith('clipboard.')) return consent.clipboard;
+    if (tool.name.startsWith('location.')) return consent.location;
+    if (tool.name.startsWith('photos.')) return consent.photos;
+    if (tool.name.startsWith('health.')) return consent.health;
     return consent.actions;
   });
 }

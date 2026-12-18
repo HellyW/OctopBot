@@ -30,6 +30,11 @@ const copy: DeviceToolCardCopy = {
   writeClipboard: 'Copy to clipboard',
   openUrl: 'Open link: {url}',
   navigate: 'Navigate to: {destination}',
+  currentLocation: 'Read current location',
+  listPhotos: 'List recent photo details',
+  healthSummary: 'Read health data (steps)',
+  photosLimit: 'Newest {limit} items',
+  healthDays: 'Last {days} days',
 };
 
 describe('formatDeviceToolCall', () => {
@@ -117,7 +122,25 @@ describe('formatDeviceToolCall', () => {
 
 describe('new device tools copy', () => {
   it('renders reminder and notify cards', () => {
-    expect(formatDeviceToolCall('reminders.create', { title: 'Buy milk' }, copy).summary).toBe('Create reminder: Buy milk');
-    expect(formatDeviceToolCall('maps.navigate', { destination: 'Home' }, copy).summary).toBe('Navigate to: Home');
+    expect(formatDeviceToolCall('reminders.create', { title: 'Buy milk' }, copy).summary).toBe(
+      'Create reminder: Buy milk',
+    );
+    expect(formatDeviceToolCall('maps.navigate', { destination: 'Home' }, copy).summary).toBe(
+      'Navigate to: Home',
+    );
+  });
+});
+
+describe('formatDeviceToolCall sensitive reads', () => {
+  it('summarises location, photos and health approvals', () => {
+    expect(formatDeviceToolCall('location.current', {}, copy).summary).toBe(
+      'Read current location',
+    );
+    const photos = formatDeviceToolCall('photos.list', { limit: 5 }, copy);
+    expect(photos.summary).toBe('List recent photo details');
+    expect(photos.detail).toBe('Newest 5 items');
+    const health = formatDeviceToolCall('health.summary', {}, copy);
+    expect(health.summary).toBe('Read health data (steps)');
+    expect(health.detail).toBe('Last 7 days');
   });
 });

@@ -42,8 +42,16 @@ describe('device tool specs', () => {
       'clipboard.write',
       'app.open_url',
       'maps.navigate',
+      'location.current',
+      'photos.list',
+      'health.summary',
     ]);
-    const reads = new Set(['calendar.list_events', 'contacts.search', 'sms.read', 'reminders.list']);
+    const reads = new Set([
+      'calendar.list_events',
+      'contacts.search',
+      'sms.read',
+      'reminders.list',
+    ]);
     for (const spec of DEVICE_TOOL_SPECS) {
       expect(spec.requiresConfirmation).toBe(!reads.has(spec.name));
     }
@@ -83,6 +91,20 @@ describe('device tool specs', () => {
         writeClipboard: async () => ({ status: 'copied' as const }),
         openUrl: async () => ({ status: 'opened' as const }),
         navigate: async () => ({ status: 'opened' as const }),
+        currentLocation: async () => ({
+          latitude: 0,
+          longitude: 0,
+          accuracyMeters: null,
+          altitudeMeters: null,
+          timestamp: 0,
+        }),
+        listPhotos: async () => [],
+        healthSummary: async () => ({
+          days: [],
+          sleepMinutes: null,
+          weightKg: null,
+          unavailable: [],
+        }),
       }),
     );
     expect(full.map(tool => tool.name)).toEqual(DEVICE_TOOL_SPECS.map(spec => spec.name));
@@ -259,7 +281,18 @@ describe('dispatchDeviceTool', () => {
 });
 
 describe('consentedDeviceTools', () => {
-  const none = { calendar: false, contacts: false, sms: false, actions: false, reminders: false, notify: false, clipboard: false };
+  const none = {
+    calendar: false,
+    contacts: false,
+    sms: false,
+    actions: false,
+    reminders: false,
+    notify: false,
+    clipboard: false,
+    location: false,
+    photos: false,
+    health: false,
+  };
 
   it('advertises nothing when every capability is off', () => {
     expect(consentedDeviceTools(DEVICE_TOOL_SPECS, none)).toEqual([]);
@@ -269,7 +302,14 @@ describe('consentedDeviceTools', () => {
     const names = consentedDeviceTools(DEVICE_TOOL_SPECS, { ...none, actions: true }).map(
       tool => tool.name,
     );
-    expect(names).toEqual(['phone.dial', 'phone.call', 'sms.compose', 'mail.compose', 'app.open_url', 'maps.navigate']);
+    expect(names).toEqual([
+      'phone.dial',
+      'phone.call',
+      'sms.compose',
+      'mail.compose',
+      'app.open_url',
+      'maps.navigate',
+    ]);
   });
 
   it('maps each other switch to its own tools', () => {
@@ -283,8 +323,74 @@ describe('consentedDeviceTools', () => {
     ]);
     expect(names({ ...none, contacts: true })).toEqual(['contacts.search']);
     expect(names({ ...none, sms: true })).toEqual(['sms.read', 'sms.send']);
-    expect(names({ ...none, reminders: true })).toEqual(['reminders.list', 'reminders.create', 'reminders.complete']);
+    expect(names({ ...none, reminders: true })).toEqual([
+      'reminders.list',
+      'reminders.create',
+      'reminders.complete',
+    ]);
     expect(names({ ...none, notify: true })).toEqual(['notify.schedule']);
     expect(names({ ...none, clipboard: true })).toEqual(['clipboard.read', 'clipboard.write']);
+    expect(names({ ...none, location: true })).toEqual(['location.current']);
+    expect(names({ ...none, photos: true })).toEqual(['photos.list']);
+    expect(names({ ...none, health: true })).toEqual(['health.summary']);
+  });
+});
+
+describe('location / photos / health tools', () => {
+  it('validates their inputs', () => {
+    expect(validateDeviceToolInput('location.current', {})).toBeNull();
+    expect(validateDeviceToolInput('location.current', { accuracy: 'high' })).toBeNull();
+    expect(validateDeviceToolInput('location.current', { accuracy: 'gps' })).toMatch(/accuracy/);
+    expect(validateDeviceToolInput('photos.list', { limit: 10, mediaType: 'video' })).toBeNull();
+    expect(validateDeviceToolInput('photos.list', { limit: 0 })).toMatch(/limit/);
+    expect(validateDeviceToolInput('photos.list', { mediaType: 'audio' })).toMatch(/mediaType/);
+    expect(validateDeviceToolInput('photos.list', { sinceDays: 99999 })).toMatch(/sinceDays/);
+    expect(validateDeviceToolInput('health.summary', { days: 7 })).toBeNull();
+    expect(validateDeviceToolInput('health.summary', { days: 90 })).toMatch(/days/);
+  });
+
+  it('requires confirmation for these sensitive reads', () => {
+    for (const name of ['location.current', 'photos.list', 'health.summary']) {
+      expect(DEVICE_TOOL_SPECS.find(spec => spec.name === name)?.requiresConfirmation).toBe(true);
+    }
+  });
+
+  it('dispatches to handlers with normalized input', async () => {
+    const seen: Record<string, unknown> = {};
+    const tools = createDeviceToolRegistry(
+      handlers({
+        currentLocation: async input => {
+          seen.location = input;
+          return {
+            latitude: 1,
+            longitude: 2,
+            accuracyMeters: 5,
+            altitudeMeters: null,
+            timestamp: 3,
+          };
+        },
+        listPhotos: async input => {
+          seen.photos = input;
+          return [];
+        },
+        healthSummary: async input => {
+          seen.health = input;
+          return { days: [], sleepMinutes: null, weightKg: null, unavailable: ['sleep', 'weight'] };
+        },
+      }),
+    );
+    expect((await dispatchDeviceTool(tools, 'location.current', {})).ok).toBe(true);
+    expect(seen.location).toEqual({ accuracy: 'balanced' });
+    expect((await dispatchDeviceTool(tools, 'photos.list', { limit: 5 })).ok).toBe(true);
+    expect(seen.photos).toEqual({ limit: 5, mediaType: 'photo', sinceDays: undefined });
+    expect((await dispatchDeviceTool(tools, 'health.summary', {})).ok).toBe(true);
+    expect(seen.health).toEqual({ days: undefined });
+  });
+
+  it('drops the tools when the platform has no handler', () => {
+    const names = createDeviceToolRegistry(handlers()).map(tool => tool.name);
+    expect(names).not.toContain('location.current');
+    expect(names).not.toContain('photos.list');
+    expect(names).not.toContain('health.summary');
   });
 });

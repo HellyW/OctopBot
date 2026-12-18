@@ -27,6 +27,7 @@ import { sidePanelMainTransform, type ChatSwipeSide } from '@/utils/drawer-gestu
 import { LaunchSplash } from '@/components/LaunchSplash';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { AuthProvider, useAuth } from '@/features/auth';
+import { AppLockProvider } from '@/features/app-lock';
 import { LoginScreen } from '@/features/LoginScreen';
 import { AppShellProvider, useAppShell } from '@/features/app-shell';
 import { CalendarSyncProvider } from '@/features/calendar-sync';
@@ -378,7 +379,9 @@ export default function RootLayout() {
           <I18nProvider storage={expoSecureStorage}>
             <ChatPreferencesProvider storage={expoSecureStorage}>
               <VoiceCallSettingsProvider storage={expoSecureStorage}>
-                <RootWithBoundary />
+                <AppLockProvider storage={expoSecureStorage}>
+                  <RootWithBoundary />
+                </AppLockProvider>
               </VoiceCallSettingsProvider>
             </ChatPreferencesProvider>
           </I18nProvider>

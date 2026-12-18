@@ -3,6 +3,9 @@ import { createContext, useContext } from 'react';
 import type { CalendarPermissionState, DeviceCalendar } from '@/platform/calendar';
 import type { ContactsPermissionState } from '@/platform/contacts';
 import type { TelephonyPermissionState } from '@/platform/telephony';
+import type { LocationPermissionState } from '@/platform/location';
+import type { PhotosPermissionState } from '@/platform/photos';
+import type { HealthPermissionState } from '@/platform/health';
 
 /**
  * Isolated from `calendar-sync.tsx` so Fast Refresh of provider logic does
@@ -18,6 +21,9 @@ export interface DeviceConsent {
   reminders: boolean;
   notify: boolean;
   clipboard: boolean;
+  location: boolean;
+  photos: boolean;
+  health: boolean;
 }
 
 export interface CalendarSyncValue {
@@ -26,10 +32,16 @@ export interface CalendarSyncValue {
   permission: CalendarPermissionState;
   contactsPermission: ContactsPermissionState;
   smsPermission: TelephonyPermissionState;
+  locationPermission: LocationPermissionState;
+  photosPermission: PhotosPermissionState;
+  healthPermission: HealthPermissionState;
   refreshPermission: () => Promise<void>;
   requestCalendarPermissions: () => Promise<CalendarPermissionState>;
   requestContactsPermissions: () => Promise<ContactsPermissionState>;
   requestSmsPermissions: () => Promise<TelephonyPermissionState>;
+  requestLocationPermissions: () => Promise<LocationPermissionState>;
+  requestPhotosPermissions: () => Promise<PhotosPermissionState>;
+  requestHealthPermissions: () => Promise<HealthPermissionState>;
   /** Device calendars holding events (loaded when permission is granted). */
   calendars: DeviceCalendar[];
 }
