@@ -82,6 +82,21 @@ export const notificationsActions: {
   askPermissionInContext: () => undefined,
 };
 
+// Module-stable wrappers over the bound slots. Callers key effects on
+// these identities (the thread screen's socket effect keys on a frame
+// handler that closes over `notifyReply`); minting fresh closures per
+// render rebuilt the socket every render, and the reconnect status
+// updates re-rendered the screen in a loop that ended at the
+// ErrorBoundary right after sending.
+const refreshPermission: NotificationsValue['refreshPermission'] = () =>
+  notificationsActions.refreshPermission();
+const requestPermission: NotificationsValue['requestPermission'] = () =>
+  notificationsActions.requestPermission();
+const notifyReply: NotificationsValue['notifyReply'] = (...args) =>
+  notificationsActions.notifyReply(...args);
+const askPermissionInContext: NotificationsValue['askPermissionInContext'] = () =>
+  notificationsActions.askPermissionInContext();
+
 export function useNotifications(): NotificationsValue {
   const state = useNotificationsStore(
     useShallow(s => ({
@@ -94,9 +109,9 @@ export function useNotifications(): NotificationsValue {
   );
   return {
     ...state,
-    refreshPermission: () => notificationsActions.refreshPermission(),
-    requestPermission: () => notificationsActions.requestPermission(),
-    notifyReply: (...args) => notificationsActions.notifyReply(...args),
-    askPermissionInContext: () => notificationsActions.askPermissionInContext(),
+    refreshPermission,
+    requestPermission,
+    notifyReply,
+    askPermissionInContext,
   };
 }
