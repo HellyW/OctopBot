@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, FlatList, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Check, File, Film, Image as ImageIcon, Music } from 'lucide-react-native';
@@ -177,16 +177,24 @@ export function ResourcesScreen() {
             ]}
           />
           {agents.length > 1 ? (
-            <View style={styles.chips}>
-              <PressableScale accessibilityRole="button" testID="resources-agent-all" onPress={() => setAgentId(null)} style={[styles.chip, { backgroundColor: agentId === null ? tokens.accent : tokens.overlaySubtle }]}>
-                <Text style={{ color: agentId === null ? tokens.textInverse : tokens.textPrimary }}>{strings.resources.all}</Text>
+            <ScrollView
+              horizontal
+              testID="resources-agent-filter"
+              accessibilityLabel={strings.resources.expertFilter}
+              contentContainerStyle={styles.chips}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+              showsHorizontalScrollIndicator={false}
+            >
+              <PressableScale accessibilityRole="button" accessibilityState={{ selected: agentId === null }} testID="resources-agent-all" onPress={() => setAgentId(null)} style={[styles.chip, { backgroundColor: agentId === null ? tokens.accent : tokens.overlaySubtle, borderColor: agentId === null ? tokens.accent : tokens.borderSubtle }]}>
+                <Text numberOfLines={1} style={[styles.chipText, { color: agentId === null ? tokens.textInverse : tokens.textPrimary, fontWeight: agentId === null ? '600' : '400' }]}>{strings.resources.all}</Text>
               </PressableScale>
               {agents.map(([id, name]) => (
-                <PressableScale key={id} accessibilityRole="button" testID={`resources-agent-${id}`} onPress={() => setAgentId(id)} style={[styles.chip, { backgroundColor: agentId === id ? tokens.accent : tokens.overlaySubtle }]}>
-                  <Text style={{ color: agentId === id ? tokens.textInverse : tokens.textPrimary }}>{name}</Text>
+                <PressableScale key={id} accessibilityRole="button" accessibilityState={{ selected: agentId === id }} testID={`resources-agent-${id}`} onPress={() => setAgentId(id)} style={[styles.chip, { backgroundColor: agentId === id ? tokens.accent : tokens.overlaySubtle, borderColor: agentId === id ? tokens.accent : tokens.borderSubtle }]}>
+                  <Text numberOfLines={1} style={[styles.chipText, { color: agentId === id ? tokens.textInverse : tokens.textPrimary, fontWeight: agentId === id ? '600' : '400' }]}>{name}</Text>
                 </PressableScale>
               ))}
-            </View>
+            </ScrollView>
           ) : null}
           {selected.size > 0 ? (
             <View style={styles.actions}>
@@ -258,8 +266,9 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   safe: { flex: 1 },
   controls: { gap: 12, paddingTop: 8 },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { minHeight: layout.hitTarget, paddingHorizontal: 14, borderRadius: radius.pill, ...continuousCorners, alignItems: 'center', justifyContent: 'center' },
+  chips: { flexDirection: 'row', flexWrap: 'nowrap', gap: 8, paddingEnd: 4 },
+  chip: { minHeight: layout.hitTarget, maxWidth: 220, paddingHorizontal: 14, borderRadius: radius.pill, ...continuousCorners, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center' },
+  chipText: { ...typeScale.subheadline },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 16 },
   action: { minHeight: layout.hitTarget, justifyContent: 'center' },
   loading: { marginTop: 48 },

@@ -19,6 +19,11 @@ describe('resources', () => {
     expect(filterResources(items, { category: 'video', query: '', agentId: null, hidden: new Set() })).toHaveLength(1);
     expect(filterResources(items, { category: 'all', query: 'chat', agentId: null, hidden: new Set([items[0].id]) })).toHaveLength(1);
   });
+  it('filters by expert, with null meaning every expert', () => {
+    const items = mergeResources([item('a.png', 'image/png', 1, 'main'), item('b.png', 'image/png', 2, 'writer'), item('c.mp4', 'video/mp4', 3, 'writer')]);
+    expect(filterResources(items, { category: 'all', query: '', agentId: 'writer', hidden: new Set() }).map(i => i.file.name)).toEqual(['c.mp4', 'b.png']);
+    expect(filterResources(items, { category: 'all', query: '', agentId: null, hidden: new Set() })).toHaveLength(3);
+  });
   it('parses hidden set safely', () => {
     expect(parseHiddenResources('["a",1]')).toEqual(new Set(['a']));
     expect(parseHiddenResources('nope')).toEqual(new Set());
