@@ -1,6 +1,25 @@
 import { createContext, useContext } from 'react';
 
+import type { ApprovalDecision } from '@/core/notifications/approval-action';
 import type { NotificationPermissionState } from '@/platform/notifications';
+
+/** A pause the notification shade can answer in one tap. */
+export interface ApprovalNotificationInfo {
+  pendingId: string;
+  /** Action requests the one decision answers. */
+  actionCount: number;
+}
+
+/**
+ * A mounted thread's answer to a shade decision: `handled` when its live
+ * approval flow took it, `stale` when the pause it shows is a different
+ * one (already answered, superseded) — the provider then reports the
+ * failure instead of guessing.
+ */
+export type ApprovalActionHandler = (
+  pendingId: string,
+  decision: ApprovalDecision,
+) => 'handled' | 'stale';
 
 /**
  * Isolated from `notifications.tsx` so Fast Refresh of provider logic does
@@ -34,10 +53,27 @@ export interface NotificationsValue {
   /**
    * Posts a system notification for a turn paused on approval while the user
    * is not looking at that thread (app backgrounded or another screen up).
-   * Tapping it opens the thread, where the approval card can be answered.
-   * Never prompts for permission, same as `notifyReply`.
+   * With `approval` the shade itself offers Approve / Reject; without it
+   * (a question, a mixed pause) tapping opens the thread's card. Never
+   * prompts for permission, same as `notifyReply`.
    */
-  notifyApproval: (agentId: string, threadId: string, title?: string | null) => void;
+  notifyApproval: (
+    agentId: string,
+    threadId: string,
+    title?: string | null,
+    approval?: ApprovalNotificationInfo | null,
+  ) => void;
+  /**
+   * A mounted thread registers how a shade decision reaches its live
+   * approval flow, so the transcript, busy state and failure restore stay
+   * exactly the in-thread ones. Returns the unregister. Without a handler
+   * (cold start, thread never opened) the provider resumes directly.
+   */
+  registerApprovalHandler: (
+    agentId: string,
+    threadId: string,
+    handler: ApprovalActionHandler,
+  ) => () => void;
   /**
    * Contextual one-shot permission ask while the app is foregrounded —
    * called when the user has a reason to want notifications (just sent a

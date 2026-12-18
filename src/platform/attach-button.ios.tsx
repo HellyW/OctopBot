@@ -55,6 +55,11 @@ export function AttachButton({ onPick, settings, disabled: isDisabled }: AttachB
               systemImage="folder"
               onPress={() => onPick('files')}
             />
+            <Button
+              label={strings.attachments.paste}
+              systemImage="doc.on.clipboard"
+              onPress={() => onPick('paste')}
+            />
           </Section>
         ) : null}
         {settings && settings.length > 0 ? (

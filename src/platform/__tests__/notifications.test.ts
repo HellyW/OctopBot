@@ -6,6 +6,8 @@ import { localNotifications } from '../notifications';
 jest.mock('expo-notifications', () => ({
   setNotificationHandler: jest.fn(),
   setNotificationChannelAsync: jest.fn(),
+  setNotificationCategoryAsync: jest.fn(),
+  dismissNotificationAsync: jest.fn(),
   requestPermissionsAsync: jest.fn(),
   getPermissionsAsync: jest.fn(),
   scheduleNotificationAsync: jest.fn(),
@@ -13,6 +15,7 @@ jest.mock('expo-notifications', () => ({
   addNotificationResponseReceivedListener: jest.fn(),
   getLastNotificationResponseAsync: jest.fn(),
   clearLastNotificationResponseAsync: jest.fn(),
+  DEFAULT_ACTION_IDENTIFIER: 'expo.modules.notifications.actions.DEFAULT',
   AndroidImportance: { DEFAULT: 3, HIGH: 4 },
 }));
 // The wrapper imports the enum from its defining module (see the wrapper's
@@ -28,6 +31,8 @@ describe('localNotifications (native)', () => {
     jest.resetAllMocks();
     (expo.setNotificationHandler as jest.Mock).mockResolvedValue(undefined);
     (expo.setNotificationChannelAsync as jest.Mock).mockResolvedValue(undefined);
+    (expo.setNotificationCategoryAsync as jest.Mock).mockResolvedValue(undefined);
+    (expo.dismissNotificationAsync as jest.Mock).mockResolvedValue(undefined);
   });
 
   it('configures the foreground handler', async () => {
@@ -115,6 +120,70 @@ describe('localNotifications (native)', () => {
     expect(seen).toEqual([{ threadId: 't-9' }]);
     unsubscribe();
     expect(remove).toHaveBeenCalledTimes(1);
+  });
+
+  it('registers the approval category with approve / reject actions', () => {
+    localNotifications.registerApprovalCategory({ approve: '批准', reject: '拒绝' });
+    expect(expo.setNotificationCategoryAsync).toHaveBeenCalledWith('approval', [
+      {
+        identifier: 'approve',
+        buttonTitle: '批准',
+        // Test env is iOS: the action must open the app or a killed app
+        // never hears the decision.
+        options: { opensAppToForeground: true },
+      },
+      {
+        identifier: 'reject',
+        buttonTitle: '拒绝',
+        options: { opensAppToForeground: true, isDestructive: true },
+      },
+    ]);
+  });
+
+  it('presents an approval notification under its category', async () => {
+    (expo.scheduleNotificationAsync as jest.Mock).mockResolvedValue('id');
+    await localNotifications.presentLocal({
+      title: 'Approval needed',
+      data: { kind: 'approval', pendingId: 'p-1' },
+      categoryId: 'approval',
+    });
+    expect(expo.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.objectContaining({ categoryIdentifier: 'approval' }),
+      }),
+    );
+  });
+
+  it('reports the action identifier and notification id on a shade answer', () => {
+    const remove = jest.fn();
+    (expo.addNotificationResponseReceivedListener as jest.Mock).mockReturnValue({ remove });
+    const seen: unknown[] = [];
+    localNotifications.onTap(tap => seen.push(tap));
+    const listener = (expo.addNotificationResponseReceivedListener as jest.Mock).mock
+      .calls[0][0] as (response: unknown) => void;
+    listener({
+      actionIdentifier: 'approve',
+      notification: {
+        request: { identifier: 'n-1', content: { data: { kind: 'approval' } } },
+      },
+    });
+    listener({
+      actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+      notification: {
+        request: { identifier: 'n-2', content: { data: { threadId: 't-1' } } },
+      },
+    });
+    expect(seen).toEqual([
+      { data: { kind: 'approval' }, actionId: 'approve', notificationId: 'n-1' },
+      { data: { threadId: 't-1' }, notificationId: 'n-2' },
+    ]);
+  });
+
+  it('dismisses a handled notification and swallows failures', async () => {
+    await localNotifications.dismiss('n-1');
+    expect(expo.dismissNotificationAsync).toHaveBeenCalledWith('n-1');
+    (expo.dismissNotificationAsync as jest.Mock).mockRejectedValue(new Error('gone'));
+    await expect(localNotifications.dismiss('n-1')).resolves.toBeUndefined();
   });
 
   it('maps the cold-start tap', async () => {

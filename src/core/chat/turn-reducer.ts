@@ -910,16 +910,20 @@ export function reduceChatTurn(state: ChatTurnState, action: ChatTurnAction): Ch
       if (!action.delta) {
         return state;
       }
+      // Painted text ends any reasoning stretch, as the token frame did
+      // before coalescing moved the paint onto this action.
+      const process = applyProcessFrame(state.process, { type: 'token' });
       const appended = appendAssistant(
         state.turns,
         state.idSeq,
         action.delta,
-        buildTurnProcess(state.trace, state.process),
+        buildTurnProcess(state.trace, process),
         action.at,
         state.citations,
       );
       return {
         ...state,
+        process,
         turns: appended.turns,
         idSeq: appended.idSeq,
         streaming: true,

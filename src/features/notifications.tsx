@@ -1,11 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Alert, AppState } from 'react-native';
 
+import { ChatApi } from '@/core/api/chat';
+import type { HitlRequest } from '@/core/api/types';
 import { stripCitationMarkers } from '@/core/chat/knowledge-citations';
+import { parseHitlRequest } from '@/core/chat/turn-reducer';
+import {
+  APPROVAL_CATEGORY_ID,
+  approvalActionCount,
+  approvalActionKey,
+  approvalDecisions,
+  approvalNotificationData,
+  parseApprovalActionTap,
+  type ApprovalActionTap,
+} from '@/core/notifications/approval-action';
 import { mayAskForNotifications } from '@/core/notifications/ask-cooldown';
 import { parseDashboardPush } from '@/core/notifications/push-frame';
 import type { SecureStorage } from '@/platform/secure-storage';
-import { localNotifications, type NotificationPermissionState } from '@/platform/notifications';
+import {
+  localNotifications,
+  type NotificationPermissionState,
+  type NotificationTap,
+} from '@/platform/notifications';
 
 import { useAuth } from '@/features/auth';
 import { useAppShell } from '@/features/app-shell';
@@ -13,7 +29,11 @@ import { useSessionSocket } from '@/features/session-socket-context';
 import { countUnreadThreads } from '@/utils/count-unread';
 import { replyPreview } from '@/utils/reply-preview';
 import { useI18n } from '@/i18n/I18nProvider';
-import { NotificationsContext, type NotificationsValue } from '@/features/notifications-context';
+import {
+  NotificationsContext,
+  type ApprovalActionHandler,
+  type NotificationsValue,
+} from '@/features/notifications-context';
 
 /** Persisted master switch (secure storage, ThemeProvider pattern). */
 const ENABLED_KEY = 'notifications.enabled';
@@ -30,7 +50,7 @@ export function NotificationsProvider({
   children: ReactNode;
 }) {
   const { t: strings } = useI18n();
-  const { user, ready, dropSession } = useAuth();
+  const { user, ready, dropSession, httpClient } = useAuth();
   const { reload, getActiveChat, drawerGroups, openConversation } = useAppShell();
 
   const [enabled, setEnabledState] = useState(true);
@@ -47,6 +67,18 @@ export function NotificationsProvider({
   const handlePushRef = useRef<
     (agentId: string, threadId: string | null, text: string, agentName: string | null) => void
   >(() => undefined);
+  // Mounted threads that can take a shade decision into their live flow,
+  // keyed `agentId\nthreadId`.
+  const approvalHandlersRef = useRef(new Map<string, ApprovalActionHandler>());
+  // Shade answers already taken: the warm listener and the cold-start
+  // response can both report one tap, and a decision must land once.
+  const handledApprovalsRef = useRef(new Set<string>());
+  // A shade answer that arrived before sign-in restored; taken once ready.
+  const queuedApprovalRef = useRef<ApprovalActionTap | null>(null);
+  const stringsRef = useRef(strings);
+  useEffect(() => {
+    stringsRef.current = strings;
+  }, [strings]);
 
   // Hydrate the persisted switch once per mount. Storage failure keeps the
   // default (enabled) — the OS permission still gates presentation.
@@ -169,16 +201,42 @@ export function NotificationsProvider({
     [ready, user, openConversation],
   );
 
-  // Configure once; register warm taps for the provider lifetime.
+  const registerApprovalHandler = useCallback(
+    (agentId: string, threadId: string, handler: ApprovalActionHandler) => {
+      const key = `${agentId}\n${threadId}`;
+      approvalHandlersRef.current.set(key, handler);
+      return () => {
+        if (approvalHandlersRef.current.get(key) === handler) {
+          approvalHandlersRef.current.delete(key);
+        }
+      };
+    },
+    [],
+  );
+
+  // Latest tap routing; the listeners below subscribe once for the
+  // provider's lifetime and read through this ref.
+  const handleTapRef = useRef<(tap: NotificationTap) => void>(() => undefined);
+
+  // Configure once; register warm taps for the provider lifetime. The
+  // approval category re-registers when the locale changes so the shade
+  // buttons follow the app language.
   useEffect(() => {
     localNotifications.configure();
-    const unsubscribe = localNotifications.onTap(tap => openFromTap(tap.data));
+    const unsubscribe = localNotifications.onTap(tap => handleTapRef.current(tap));
     return unsubscribe;
-  }, [openFromTap]);
+  }, []);
+  useEffect(() => {
+    localNotifications.registerApprovalCategory({
+      approve: strings.notifications.approvalApprove,
+      reject: strings.notifications.approvalReject,
+    });
+  }, [strings.notifications.approvalApprove, strings.notifications.approvalReject]);
 
   // Cold start: a tap may have launched the app. Routed only once the auth
   // gate has mounted a navigator — earlier pushes cannot be delivered by
-  // the router and are consumed without replay (one-shot).
+  // the router and are consumed without replay (one-shot). A shade
+  // decision that launched the app is taken the same way.
   useEffect(() => {
     if (!ready || !user) {
       return;
@@ -190,10 +248,10 @@ export function NotificationsProvider({
     void localNotifications.getInitialTap().then(tap => {
       void localNotifications.clearInitialTap();
       if (tap) {
-        openFromTap(tap.data);
+        handleTapRef.current(tap);
       }
     });
-  }, [ready, user, openFromTap]);
+  }, [ready, user]);
 
   const handlePush = useCallback(
     (agentId: string, threadId: string | null, text: string, agentName: string | null) => {
@@ -270,9 +328,11 @@ export function NotificationsProvider({
 
   // A turn paused for approval while the user is elsewhere: without this
   // the pause only exists inside the thread, so nothing tells them an
-  // action is waiting. The tap deep-links back to the approval card.
-  const notifyApproval = useCallback(
-    (agentId: string, threadId: string, title?: string | null) => {
+  // action is waiting. When the pause can be answered in one tap the
+  // shade carries Approve / Reject; otherwise the tap deep-links back to
+  // the approval card.
+  const notifyApproval = useCallback<NotificationsValue['notifyApproval']>(
+    (agentId, threadId, title, approval) => {
       if (!enabled || !threadId) {
         return;
       }
@@ -287,12 +347,153 @@ export function NotificationsProvider({
           body: title?.trim()
             ? `${title.trim()} · ${strings.notifications.approvalBody}`
             : strings.notifications.approvalBody,
-          data: { agentId, threadId, title: title ?? '' },
+          data: approval
+            ? approvalNotificationData({
+                agentId,
+                threadId,
+                pendingId: approval.pendingId,
+                actionCount: approval.actionCount,
+                title: title ?? '',
+              })
+            : { agentId, threadId, title: title ?? '' },
+          ...(approval ? { categoryId: APPROVAL_CATEGORY_ID } : {}),
         });
       })();
     },
     [enabled, strings.notifications],
   );
+
+  /** The shade answer did not land: say so where the user answered. */
+  const notifyApprovalFailed = useCallback((tap: ApprovalActionTap) => {
+    const copy = stringsRef.current.notifications;
+    void localNotifications.presentLocal({
+      title: copy.approvalFailedTitle,
+      body: copy.approvalFailedBody,
+      data: {
+        agentId: tap.target.agentId,
+        threadId: tap.target.threadId,
+        title: tap.target.title,
+      },
+    });
+  }, []);
+
+  /**
+   * A shade decision with no mounted thread behind it (cold start, or the
+   * thread was never opened): resume directly and drain the stream. A
+   * follow-up pause re-notifies with its own actions; the finished reply
+   * notifies like any background reply. Failure is announced, never
+   * swallowed — the pause is still waiting in the thread.
+   */
+  const resumeFromShade = useCallback(
+    async (tap: ApprovalActionTap) => {
+      const { target, decision } = tap;
+      let replyText = '';
+      let pausedAgain = false;
+      try {
+        await new ChatApi(httpClient).resumeHitl(
+          target.agentId,
+          {
+            thread_id: target.threadId,
+            pending_id: target.pendingId,
+            decisions: approvalDecisions(decision, target.actionCount),
+          },
+          frame => {
+            if (frame.type === 'token' && typeof frame.content === 'string') {
+              replyText = (replyText + frame.content).slice(-4096);
+            }
+            if (frame.type === 'hitl_required') {
+              pausedAgain = true;
+              const request = (frame as { request?: HitlRequest }).request;
+              const parsed = request
+                ? parseHitlRequest(
+                    request,
+                    stringsRef.current.chat.hitlTitle,
+                    stringsRef.current.chat.hitlQuestionTitle,
+                  )
+                : null;
+              const count = parsed ? approvalActionCount(parsed.actionType, parsed.actions) : null;
+              notifyApproval(
+                target.agentId,
+                target.threadId,
+                target.title || null,
+                count !== null && request && typeof request.pending_id === 'string'
+                  ? { pendingId: request.pending_id, actionCount: count }
+                  : null,
+              );
+            }
+          },
+        );
+      } catch {
+        notifyApprovalFailed(tap);
+        return;
+      }
+      if (!pausedAgain && replyText.trim()) {
+        notifyReply(target.agentId, target.threadId, replyText, target.title || null);
+      }
+    },
+    [httpClient, notifyApproval, notifyApprovalFailed, notifyReply],
+  );
+
+  const handleApprovalTap = useCallback(
+    (tap: ApprovalActionTap) => {
+      const key = approvalActionKey(tap);
+      if (handledApprovalsRef.current.has(key)) {
+        return;
+      }
+      handledApprovalsRef.current.add(key);
+      if (!ready || !user) {
+        // Sign-in is still restoring (cold start): take it once ready.
+        queuedApprovalRef.current = tap;
+        return;
+      }
+      const handler = approvalHandlersRef.current.get(
+        `${tap.target.agentId}\n${tap.target.threadId}`,
+      );
+      if (handler) {
+        // The mounted thread runs its ordinary approval flow — transcript,
+        // busy state and failure restore included.
+        if (handler(tap.target.pendingId, tap.decision) === 'stale') {
+          notifyApprovalFailed(tap);
+        }
+        return;
+      }
+      void resumeFromShade(tap);
+    },
+    [ready, user, notifyApprovalFailed, resumeFromShade],
+  );
+
+  // A queued shade answer lands as soon as sign-in has restored.
+  useEffect(() => {
+    if (ready && user && queuedApprovalRef.current) {
+      const tap = queuedApprovalRef.current;
+      queuedApprovalRef.current = null;
+      // Already in the handled set from queueing; take it directly.
+      const handler = approvalHandlersRef.current.get(
+        `${tap.target.agentId}\n${tap.target.threadId}`,
+      );
+      if (handler) {
+        if (handler(tap.target.pendingId, tap.decision) === 'stale') {
+          notifyApprovalFailed(tap);
+        }
+      } else {
+        void resumeFromShade(tap);
+      }
+    }
+  }, [ready, user, notifyApprovalFailed, resumeFromShade]);
+
+  useEffect(() => {
+    handleTapRef.current = tap => {
+      const approvalTap = parseApprovalActionTap(tap.actionId, tap.data);
+      if (approvalTap) {
+        if (tap.notificationId) {
+          void localNotifications.dismiss(tap.notificationId);
+        }
+        handleApprovalTap(approvalTap);
+        return;
+      }
+      openFromTap(tap.data);
+    };
+  }, [handleApprovalTap, openFromTap]);
 
   // Latest handler into the ref after commit — never during render.
   useEffect(() => {
@@ -352,6 +553,7 @@ export function NotificationsProvider({
       clearLiveUnread,
       notifyReply,
       notifyApproval,
+      registerApprovalHandler,
       askPermissionInContext,
     }),
     [
@@ -364,6 +566,7 @@ export function NotificationsProvider({
       clearLiveUnread,
       notifyReply,
       notifyApproval,
+      registerApprovalHandler,
       askPermissionInContext,
     ],
   );

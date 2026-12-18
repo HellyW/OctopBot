@@ -613,6 +613,7 @@ export default function ChatHomeScreen() {
                 }
                 canSend={selected !== null && !runtime.blocked}
                 onPickImages={selected ? attachmentFlow.pick : undefined}
+                onPasteImage={selected ? attachmentFlow.pasteImage : undefined}
                 pendingAttachments={attachmentFlow.pending}
                 onRemovePending={attachmentFlow.remove}
                 onRetryPending={attachmentFlow.retry}

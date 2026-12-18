@@ -37,6 +37,32 @@ export function homeDraftKey(server: string, userId: string): string {
   return draftKey({ server, userId, threadId: HOME_DRAFT_THREAD });
 }
 
+/**
+ * What the composer field does when its draft key changes under it (a
+ * conversation switch reusing the screen, a thread id arriving after
+ * mount): keep-and-file a seed that arrived before the key existed, swap
+ * to the new conversation's stored draft, or leave the field alone.
+ */
+export type DraftSwitch =
+  | { kind: 'keep-and-file'; text: string }
+  | { kind: 'swap'; text: string }
+  | { kind: 'keep' };
+
+export function resolveDraftSwitch(
+  previousKey: string | undefined,
+  nextKey: string | undefined,
+  fieldText: string,
+  storedDraft: string,
+): DraftSwitch {
+  if (previousKey === nextKey || !nextKey) {
+    return { kind: 'keep' };
+  }
+  if (!previousKey && fieldText.trim().length > 0) {
+    return { kind: 'keep-and-file', text: fieldText };
+  }
+  return { kind: 'swap', text: storedDraft };
+}
+
 interface DraftEntry {
   text: string;
   updatedAt: number;

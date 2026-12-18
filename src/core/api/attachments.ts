@@ -2,9 +2,10 @@ import type { InboundAttachmentMeta, TurnAttachment, UploadResult, UserTurnFrame
 
 /**
  * Where a pick comes from. Library / camera use the system photo UI;
- * files uses the system document picker. All resolve through platform wrappers.
+ * files uses the system document picker; paste reads a copied image or
+ * file off the clipboard. All resolve through platform wrappers.
  */
-export type AttachSource = 'library' | 'camera' | 'files';
+export type AttachSource = 'library' | 'camera' | 'files' | 'paste';
 
 /** One composer chip: a local pick plus the state of its upload. */
 export interface PendingAttachment {

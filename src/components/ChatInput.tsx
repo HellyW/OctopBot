@@ -1,5 +1,6 @@
 import {
   ActivityIndicator,
+  AppState,
   ScrollView,
   StyleSheet,
   Text,
@@ -25,10 +26,13 @@ import { IconButton } from '@/components/IconButton';
 import { IconMic } from '@/components/icons';
 import { PressableScale } from '@/components/PressableScale';
 import { AttachButton } from '@/platform/attach-button';
+import { onClipboardChange, probeClipboardAttachment } from '@/platform/clipboard-attachment';
+import { PasteAttachmentButton } from '@/platform/paste-button';
 import type { ComposerMenuItem } from '@/platform/attach-button.types';
 import type { AttachSource, PendingAttachment } from '@/core/api/attachments';
 import type { TurnAttachment } from '@/core/api/types';
 import { useVoiceInput } from '@/features/useVoiceInput';
+import { resolveDraftSwitch } from '@/core/drafts';
 import { composerDrafts } from '@/features/composer-drafts';
 import { useI18n } from '@/i18n/I18nProvider';
 import { INPUT_TEXT_METRICS } from '@/platform/font-metrics';
@@ -51,6 +55,11 @@ interface ChatInputProps {
   onSend?: (text: string, attachments?: TurnAttachment[]) => void;
   /** Leading + opens a source chooser, then calls this. Omit to hide the button. */
   onPickImages?: (source: AttachSource) => void;
+  /**
+   * The system paste control handed over image data (iOS). Omit and the
+   * paste affordance reads the clipboard through `onPickImages('paste')`.
+   */
+  onPasteImage?: (dataUri: string) => void;
   /** Chips above the field; the screen owns upload state. */
   pendingAttachments?: PendingAttachment[];
   onRemovePending?: (id: string) => void;
@@ -118,6 +127,7 @@ export function ChatInput({
   streaming = false,
   canSend = true,
   onPickImages,
+  onPasteImage,
   pendingAttachments,
   onRemovePending,
   onRetryPending,
@@ -147,16 +157,53 @@ export function ChatInput({
   );
   // Set once the user (or a seed) has put text in the field, so a draft that
   // finishes loading late never overwrites it.
-  const edited = useRef(initialText !== undefined);
+  const [edited, setEdited] = useState(initialText !== undefined);
   const [appliedRestore, setAppliedRestore] = useState(0);
+  const [appliedDraftKey, setAppliedDraftKey] = useState(draftKey);
 
-  const updateText = (next: string) => {
-    edited.current = true;
+  /** Every path that puts unsent text in the field also persists it. */
+  const applyText = (next: string) => {
+    setEdited(true);
     setText(next);
     if (draftKey) {
       composerDrafts.set(draftKey, next);
     }
   };
+
+  const updateText = applyText;
+
+  // The composer can outlive a conversation switch (the thread screen is
+  // reused, a thread id arrives after mount): swap the field to the new
+  // conversation's draft instead of carrying the old one's text across.
+  // Adjusting state during render, like the restore token below.
+  if (draftKey !== appliedDraftKey) {
+    const previousKey = appliedDraftKey;
+    setAppliedDraftKey(draftKey);
+    const decision = resolveDraftSwitch(
+      previousKey,
+      draftKey,
+      text,
+      draftKey ? composerDrafts.get(draftKey) : '',
+    );
+    if (decision.kind === 'keep-and-file' && draftKey) {
+      // A seed arrived before the thread had an id: it belongs to this
+      // conversation now, so keep it and file it under the new key.
+      composerDrafts.set(draftKey, decision.text);
+    } else if (decision.kind === 'swap') {
+      setEdited(false);
+      setText(decision.text);
+    }
+  }
+
+  // A seed (handoff text) is unsent text like any other: persist it so
+  // leaving the thread before sending does not lose it.
+  const seedPersisted = useRef(false);
+  useEffect(() => {
+    if (!seedPersisted.current && initialText !== undefined && draftKey) {
+      seedPersisted.current = true;
+      composerDrafts.set(draftKey, initialText);
+    }
+  }, [draftKey, initialText]);
 
   useEffect(() => {
     if (!draftKey || composerDrafts.hydrated()) {
@@ -164,21 +211,26 @@ export function ChatInput({
     }
     let cancelled = false;
     void composerDrafts.whenHydrated().then(() => {
-      if (!cancelled && !edited.current) {
+      if (!cancelled && !edited) {
         setText(composerDrafts.get(draftKey));
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [draftKey]);
+  }, [draftKey, edited]);
   const baseBeforeVoice = useRef('');
   // A withdrawn or edited draft comes back through a new token. Adjusting
   // state during render is how a prop change resets the field without an effect.
   if (restoreToken !== appliedRestore) {
     setAppliedRestore(restoreToken);
     if (restoreToken !== 0) {
+      // A withdrawn queued message is unsent text again — persist it.
+      setEdited(true);
       setText(restoreText);
+      if (draftKey) {
+        composerDrafts.set(draftKey, restoreText);
+      }
     }
   }
   useEffect(() => {
@@ -195,12 +247,14 @@ export function ChatInput({
     () => ({
       draft: () => text,
       fill: next => {
-        setText(next);
+        applyText(next);
         baseBeforeVoice.current = next;
         fieldRef.current?.focus();
       },
     }),
-    [fieldRef, text],
+    // applyText reads the current draftKey; text identity drives the rest.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [fieldRef, text, draftKey],
   );
   const pending = pendingAttachments ?? [];
   const hasPending = pending.length > 0;
@@ -214,7 +268,9 @@ export function ChatInput({
   const mergeVoice = (spoken: string, interim: boolean) => {
     const base = baseBeforeVoice.current;
     const joined = base ? `${base}${base.endsWith(' ') || !spoken ? '' : ' '}${spoken}` : spoken;
-    setText(joined);
+    // Dictated text is a draft too — interim included, so a restart
+    // mid-dictation keeps what was already heard.
+    applyText(joined);
     if (!interim) {
       baseBeforeVoice.current = joined;
     }
@@ -231,6 +287,49 @@ export function ChatInput({
       mergeVoice(spoken, false);
     },
   });
+
+  // A copied screenshot has no native paste target in a text field, so the
+  // composer offers it explicitly: probe (never reads content, so no iOS
+  // paste prompt) when the field gains focus, the app returns to the
+  // foreground, or the pasteboard changes. Dismissing or pasting silences
+  // the offer until the clipboard changes again.
+  const [pasteOffered, setPasteOffered] = useState(false);
+  const pasteDismissed = useRef(false);
+  const probePaste = () => {
+    if (!onPickImages || pasteDismissed.current) {
+      return;
+    }
+    void probeClipboardAttachment().then(kind => {
+      setPasteOffered(kind === 'image' && !pasteDismissed.current);
+    });
+  };
+  const probePasteRef = useRef(probePaste);
+  useEffect(() => {
+    probePasteRef.current = probePaste;
+  });
+  useEffect(() => {
+    if (!onPickImages) {
+      return undefined;
+    }
+    const appState = AppState.addEventListener('change', state => {
+      if (state === 'active') {
+        probePasteRef.current();
+      }
+    });
+    const unsubscribe = onClipboardChange(() => {
+      pasteDismissed.current = false;
+      probePasteRef.current();
+    });
+    return () => {
+      appState.remove();
+      unsubscribe();
+    };
+  }, [onPickImages]);
+  const showPasteOffer = pasteOffered && !!onPickImages && !streaming && !voice.busy;
+  const dismissPasteOffer = () => {
+    pasteDismissed.current = true;
+    setPasteOffered(false);
+  };
 
   const submit = () => {
     if (!composing || !canSend || !attachmentsReady || streaming || voice.busy) {
@@ -432,6 +531,33 @@ export function ChatInput({
           {strings.attachments.failedHint}
         </Text>
       ) : null}
+      {showPasteOffer ? (
+        <View style={styles.pasteRow}>
+          <PasteAttachmentButton
+            label={strings.attachments.pasteImage}
+            onPasteImage={dataUri => {
+              dismissPasteOffer();
+              if (onPasteImage) {
+                onPasteImage(dataUri);
+              } else {
+                onPickImages?.('paste');
+              }
+            }}
+            onPaste={() => {
+              dismissPasteOffer();
+              onPickImages?.('paste');
+            }}
+          />
+          <IconButton
+            label={strings.attachments.dismissPaste}
+            testID="composer-paste-dismiss"
+            size={28}
+            onPress={dismissPasteOffer}
+          >
+            <X size={16} color={t.textTertiary} />
+          </IconButton>
+        </View>
+      ) : null}
       <View style={styles.bar}>
         {onPickImages || (menuItems && menuItems.length > 0) ? (
           <AttachButton
@@ -460,6 +586,7 @@ export function ChatInput({
             selectionColor={t.accent}
             value={text}
             onChangeText={updateText}
+            onFocus={probePaste}
             // Return adds a line, as in Messages; the send button sends.
             multiline
             submitBehavior="newline"
@@ -689,6 +816,15 @@ const styles = StyleSheet.create({
     ...typeScale.footnote,
     paddingHorizontal: 12,
     paddingTop: 6,
+  },
+  pasteRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingTop: 8,
+    // 36pt control + 8pt of row padding = the 44pt target.
+    minHeight: 44,
   },
   chipRemove: {
     position: 'absolute',

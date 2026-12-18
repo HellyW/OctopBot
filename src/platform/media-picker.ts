@@ -159,7 +159,9 @@ async function finish(result: ImagePickerResult): Promise<PickedImage[]> {
  * when the user cancels; rejects with `MediaPickerError` on denial or when
  * the native module is missing. Files go through `pickDocuments` instead.
  */
-export async function pickImages(source: Exclude<AttachSource, 'files'>): Promise<PickedImage[]> {
+export async function pickImages(
+  source: Exclude<AttachSource, 'files' | 'paste'>,
+): Promise<PickedImage[]> {
   try {
     const ImagePicker = loadImagePicker();
     if (source === 'camera') {

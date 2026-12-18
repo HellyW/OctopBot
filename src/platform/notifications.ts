@@ -4,6 +4,12 @@ import * as ExpoNotifications from 'expo-notifications';
 import { AndroidImportance } from 'expo-notifications/build/NotificationChannelManager.types';
 import { Platform } from 'react-native';
 
+import {
+  APPROVAL_ACTION_APPROVE,
+  APPROVAL_ACTION_REJECT,
+  APPROVAL_CATEGORY_ID,
+} from '@/core/notifications/approval-action';
+
 /**
  * Platform local notifications — the ONLY place expo-notifications is
  * imported (AGENTS.md wrapper hygiene; a HarmonyOS shim swaps this module).
@@ -24,15 +30,35 @@ export interface LocalNotificationPayload {
   body?: string;
   /** Tap-handling payload; flat string/null values only. */
   data?: Record<string, string | null>;
+  /** Registered action category (see `registerApprovalCategory`). */
+  categoryId?: string;
 }
 
 export interface NotificationTap {
   data: Record<string, unknown>;
+  /** The action button pressed; absent for a plain tap on the body. */
+  actionId?: string;
+  /** The delivered notification, so a handled action can dismiss it. */
+  notificationId?: string;
+}
+
+/** Labels for the approval category's two shade buttons (i18n at the caller). */
+export interface ApprovalCategoryLabels {
+  approve: string;
+  reject: string;
 }
 
 export interface LocalNotifications {
   /** iOS foreground presentation + the Android channel. Call once at mount. */
   configure: () => void;
+  /**
+   * Registers the approval action category (Approve / Reject in the shade).
+   * Call at mount and again when the locale changes — the OS keeps the
+   * labels it was last given.
+   */
+  registerApprovalCategory: (labels: ApprovalCategoryLabels) => void;
+  /** Removes one delivered notification (a handled approval leaves the shade). */
+  dismiss: (notificationId: string) => Promise<void>;
   requestPermission: () => Promise<NotificationPermissionState>;
   getPermissionStatus: () => Promise<NotificationPermissionState>;
   presentLocal: (payload: LocalNotificationPayload) => Promise<void>;
@@ -72,12 +98,26 @@ function tapDataOf(data: unknown): Record<string, unknown> {
   return typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : {};
 }
 
+function tapOf(response: ExpoNotifications.NotificationResponse): NotificationTap {
+  const actionId = response.actionIdentifier;
+  return {
+    data: tapDataOf(response.notification.request.content.data),
+    // A body tap reports the SDK's default identifier, not an action.
+    ...(actionId && actionId !== ExpoNotifications.DEFAULT_ACTION_IDENTIFIER ? { actionId } : {}),
+    notificationId: response.notification.request.identifier,
+  };
+}
+
 const noopNotifications: LocalNotifications = {
   configure: () => undefined,
+  registerApprovalCategory: () => undefined,
+  dismiss: async () => undefined,
   requestPermission: async () => 'denied',
   getPermissionStatus: async () => 'denied',
   presentLocal: async () => undefined,
-  scheduleLocal: async () => { throw new Error('notifications unsupported'); },
+  scheduleLocal: async () => {
+    throw new Error('notifications unsupported');
+  },
   setBadgeCount: async () => undefined,
   onTap: () => () => undefined,
   getInitialTap: async () => null,
@@ -112,6 +152,38 @@ const expoNotifications: LocalNotifications = {
       }).catch(() => undefined);
     }
   },
+  registerApprovalCategory: labels => {
+    if (!supported) {
+      return;
+    }
+    // iOS only delivers a shade action to a killed app when the action
+    // opens it; a silent approve that never lands is worse than the app
+    // coming forward to show the decision taking effect. Android delivers
+    // in the background, so the shade stays up there.
+    const opensAppToForeground = Platform.OS === 'ios';
+    void ExpoNotifications.setNotificationCategoryAsync(APPROVAL_CATEGORY_ID, [
+      {
+        identifier: APPROVAL_ACTION_APPROVE,
+        buttonTitle: labels.approve,
+        options: { opensAppToForeground },
+      },
+      {
+        identifier: APPROVAL_ACTION_REJECT,
+        buttonTitle: labels.reject,
+        options: { opensAppToForeground, isDestructive: true },
+      },
+    ]).catch(() => undefined);
+  },
+  dismiss: async notificationId => {
+    if (!supported) {
+      return;
+    }
+    try {
+      await ExpoNotifications.dismissNotificationAsync(notificationId);
+    } catch {
+      // Best-effort; a handled approval lingering in the shade is cosmetic.
+    }
+  },
   requestPermission: async () => {
     if (!supported) {
       return 'denied';
@@ -142,6 +214,7 @@ const expoNotifications: LocalNotifications = {
           title: payload.title,
           body: payload.body,
           data: payload.data ?? {},
+          ...(payload.categoryId ? { categoryIdentifier: payload.categoryId } : {}),
         },
         // Android: the channel only travels on the trigger — `{ channelId }`
         // is the SDK's immediate-delivery trigger; `null` would drop the
@@ -158,7 +231,11 @@ const expoNotifications: LocalNotifications = {
     if (perm.status !== 'granted') throw new Error('notification permission not granted');
     return ExpoNotifications.scheduleNotificationAsync({
       content: { title: payload.title, body: payload.body, data: payload.data ?? {} },
-      trigger: { type: ExpoNotifications.SchedulableTriggerInputTypes.DATE, date: payload.at, channelId: 'alerts' },
+      trigger: {
+        type: ExpoNotifications.SchedulableTriggerInputTypes.DATE,
+        date: payload.at,
+        channelId: 'alerts',
+      },
     });
   },
   setBadgeCount: async count => {
@@ -176,7 +253,7 @@ const expoNotifications: LocalNotifications = {
       return () => undefined;
     }
     const subscription = ExpoNotifications.addNotificationResponseReceivedListener(response => {
-      callback({ data: tapDataOf(response.notification.request.content.data) });
+      callback(tapOf(response));
     });
     return () => subscription.remove();
   },
@@ -189,7 +266,7 @@ const expoNotifications: LocalNotifications = {
       if (!response) {
         return null;
       }
-      return { data: tapDataOf(response.notification.request.content.data) };
+      return tapOf(response);
     } catch {
       return null;
     }

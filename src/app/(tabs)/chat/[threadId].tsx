@@ -74,6 +74,7 @@ import { processCountsFromHistory, ThreadsApi, type ForkRequest } from '@/core/a
 import type {
   ConversationMode,
   HistoryMessage,
+  HitlRequest,
   ServerFrame,
   TurnAttachment,
 } from '@/core/api/types';
@@ -125,6 +126,7 @@ import { stepsFromHistory, type ProcessStep } from '@/core/chat/process-steps';
 import {
   endsStopWait,
   initialChatTurnState,
+  parseHitlRequest,
   reduceChatTurn,
   type ChatTurn,
   type HitlActionSpec,
@@ -133,6 +135,8 @@ import {
   type HitlDecisionType,
 } from '@/core/chat/turn-reducer';
 import { liveThreadActivity, type ThreadActivity } from '@/core/chat/thread-activity';
+import { TOKEN_FLUSH_MS, createTokenBuffer } from '@/core/chat/token-buffer';
+import { approvalActionCount } from '@/core/notifications/approval-action';
 import { speakableText } from '@/core/speech/speakable-text';
 import {
   parseConversationMode,
@@ -249,7 +253,6 @@ interface HitlAnswer {
   display?: string;
 }
 
-const TOKEN_FLUSH_MS = 120;
 /** Bare URLs in replies must read as links (accent, tappable), not prose. */
 const mdParser = MarkdownIt({ typographer: true, linkify: true });
 
@@ -288,8 +291,13 @@ export default function ThreadScreen() {
     drawerGroups,
     reportThreadActivity,
   } = useAppShell();
-  const { clearLiveUnread, notifyReply, notifyApproval, askPermissionInContext } =
-    useNotifications();
+  const {
+    clearLiveUnread,
+    notifyReply,
+    notifyApproval,
+    registerApprovalHandler,
+    askPermissionInContext,
+  } = useNotifications();
   const deviceTools = useDeviceTools();
   const readAloud = useReadAloud();
   const [voiceMode, setVoiceMode] = useState(false);
@@ -767,10 +775,12 @@ export default function ThreadScreen() {
   useEffect(() => {
     tokenRef.current = token;
   }, [token]);
-  // Streamed tokens buffer in a ref and flush ~8x/s — per-token renders
-  // re-render the whole screen (incl. full markdown re-parse) at model
-  // speed and visibly jank scrolling/animations.
-  const pendingTokensRef = useRef('');
+  // Streamed tokens coalesce in a buffer and paint on a fixed cadence —
+  // per-token renders re-render the whole screen (incl. full markdown
+  // re-parse of a long reply) at model speed and visibly jank scrolling.
+  // The first delta of a turn paints at once; structural frames flush the
+  // remainder before they land, so a finished reply is complete at once.
+  const tokenBufferRef = useRef(createTokenBuffer());
   // Tail of the current turn's assistant text, for a system notification
   // when the turn ends while the app is in the background.
   const replyTextRef = useRef('');
@@ -779,9 +789,8 @@ export default function ThreadScreen() {
     replyTitleRef.current = typeof params.title === 'string' ? params.title : null;
   }, [params.title]);
   const flushTokens = useCallback(() => {
-    const delta = pendingTokensRef.current;
+    const delta = tokenBufferRef.current.flush();
     if (delta) {
-      pendingTokensRef.current = '';
       dispatch({ type: 'flushTokens', delta, at: Date.now() });
     }
   }, []);
@@ -877,7 +886,25 @@ export default function ThreadScreen() {
       ) {
         // Paused for approval while the user is not looking at this thread:
         // announce it, or the action waits silently inside the conversation.
-        notifyApproval(agentId, threadRef.current ?? '', replyTitleRef.current);
+        // A pause one tap can answer carries Approve / Reject in the shade;
+        // a question keeps the tap-to-open card.
+        const request = (frame as { request?: HitlRequest }).request;
+        const parsed = request
+          ? parseHitlRequest(
+              request,
+              stringsRef.current.chat.hitlTitle,
+              stringsRef.current.chat.hitlQuestionTitle,
+            )
+          : null;
+        const count = parsed ? approvalActionCount(parsed.actionType, parsed.actions) : null;
+        notifyApproval(
+          agentId,
+          threadRef.current ?? '',
+          replyTitleRef.current,
+          count !== null && request && typeof request.pending_id === 'string'
+            ? { pendingId: request.pending_id, actionCount: count }
+            : null,
+        );
       }
       if (!foreign) {
         const cue = replyHapticsRef.current.onFrame(frame);
@@ -887,6 +914,7 @@ export default function ThreadScreen() {
       }
       if (!foreign && frame.type === 'turn.started') {
         replyTextRef.current = '';
+        tokenBufferRef.current.reset();
       }
       if (!foreign && frame.type === 'done') {
         const pending = pendingPlanFromDone(
@@ -917,26 +945,26 @@ export default function ThreadScreen() {
       }
       if (frame.type === 'token') {
         if (!foreign && typeof frame.content === 'string') {
-          pendingTokensRef.current += frame.content;
           replyTextRef.current = (replyTextRef.current + frame.content).slice(-4096);
-          // First token still marks busy; later tokens only buffer text.
-          if (!streamingRef.current) {
-            dispatch({
-              type: 'frame',
-              frame,
-              defaults: {
-                hitlTitle: stringsRef.current.chat.hitlTitle,
-                hitlQuestionTitle: stringsRef.current.chat.hitlQuestionTitle,
-                sendFailed: stringsRef.current.chat.sendFailed,
-              },
-            });
-            streamingRef.current = true;
+          // The turn's first delta paints immediately; the rest coalesce
+          // into the cadence flush. Either way the screen is busy now.
+          const immediate = tokenBufferRef.current.push(frame.content);
+          if (immediate !== null) {
+            dispatch({ type: 'flushTokens', delta: immediate, at: Date.now() });
           }
+          streamingRef.current = true;
         }
         return;
       }
-      // Buffered text lands before any terminal / structural frame.
+      // Buffered text lands before any terminal / structural frame, so the
+      // complete reply renders the moment the stream ends.
       flushTokens();
+      if (
+        !foreign &&
+        (frame.type === 'turn.ended' || frame.type === 'done' || frame.type === 'error')
+      ) {
+        tokenBufferRef.current.reset();
+      }
       if (frame.type === 'error' && isAgentUnavailableCode(frame.error_code)) {
         // The expert went down since the screen opened: show the banner.
         void refreshRuntime();
@@ -1772,6 +1800,18 @@ export default function ThreadScreen() {
             setPolicyState(null);
           }
           void reloadHistoryRef.current?.();
+          // A decision made from the shade failed while the app is in the
+          // background: re-post the actionable notification so the pause
+          // can be answered again from where the user already is.
+          if (AppState.currentState !== 'active' && pending) {
+            const count = approvalActionCount(pending.actionType, pending.actions);
+            notifyApproval(
+              agentId,
+              threadId,
+              replyTitleRef.current,
+              count !== null ? { pendingId: pending.pendingId, actionCount: count } : null,
+            );
+          }
           return;
         }
       } finally {
@@ -1784,6 +1824,60 @@ export default function ThreadScreen() {
       }
     })();
   };
+
+  // A shade Approve / Reject for this thread runs the ordinary approval
+  // flow above. The pending id must still be the pause on screen — a
+  // stale notification answers nothing and reports back as stale.
+  const decideHitlRef = useRef(decideHitl);
+  useEffect(() => {
+    decideHitlRef.current = decideHitl;
+  });
+  const approvalThreadId = draftThreadId;
+  useEffect(() => {
+    if (!approvalThreadId) {
+      return undefined;
+    }
+    return registerApprovalHandler(agentId, approvalThreadId, (pendingId, decision) => {
+      const pending = chatRef.current.hitl;
+      if (
+        !pending ||
+        pending.pendingId !== pendingId ||
+        pending.deviceCall ||
+        decidingRef.current ||
+        approvalActionCount(pending.actionType, pending.actions) === null
+      ) {
+        return 'stale';
+      }
+      const actions = pending.actions ?? [];
+      decideHitlRef.current({
+        choices:
+          actions.length > 0
+            ? Object.fromEntries(actions.map((_, index) => [String(index), decision]))
+            : { [HITL_PLAIN_CHOICE_KEY]: decision },
+      });
+      return 'handled';
+    });
+  }, [agentId, approvalThreadId, registerApprovalHandler]);
+
+  // Stable identities for the memoized turn rows: a fresh closure per
+  // render would re-render every completed turn on each streamed flush.
+  const stableDecideHitl = useCallback((answer: HitlAnswer) => {
+    decideHitlRef.current(answer);
+  }, []);
+  const retrySendRef = useRef(retrySend);
+  useEffect(() => {
+    retrySendRef.current = retrySend;
+  });
+  const stableRetrySend = useCallback((text: string, attachments?: TurnAttachment[]) => {
+    retrySendRef.current(text, attachments);
+  }, []);
+  const hitlSessionTools = useMemo(
+    () =>
+      hitlPolicy && chat.hitl && !chat.hitl.deviceCall
+        ? sessionApprovalTools(chat.hitl.actions)
+        : null,
+    [hitlPolicy, chat.hitl],
+  );
 
   // Back to asking before every tool in this chat (the composer notice).
   const resetHitlPolicy = () => {
@@ -2285,16 +2379,13 @@ export default function ThreadScreen() {
           />
         );
       case 'error': {
-        const retryText = item.retryText;
         return (
           <ErrorTurnItem
             text={item.text}
             retryLabel={strings.chat.retrySend}
-            onRetry={
-              retryText !== undefined
-                ? () => retrySend(retryText, item.retryAttachments)
-                : undefined
-            }
+            retryText={item.retryText}
+            retryAttachments={item.retryAttachments}
+            onRetry={stableRetrySend}
           />
         );
       }
@@ -2309,13 +2400,11 @@ export default function ThreadScreen() {
             actions={item.actions}
             calls={item.calls}
             toolLabel={toolLabel}
-            sessionTools={
-              hitlPolicy && !chat.hitl?.deviceCall ? sessionApprovalTools(item.actions) : null
-            }
+            sessionTools={hitlSessionTools}
             approveLabel={strings.chat.hitlApprove}
             rejectLabel={strings.chat.hitlReject}
             submitLabel={strings.chat.hitlSubmit}
-            onDecide={decideHitl}
+            onDecide={stableDecideHitl}
             onCardLayout={onHitlLayout}
           />
         );
@@ -2358,7 +2447,8 @@ export default function ThreadScreen() {
             citations={item.citations}
             onOpenCitation={openCitation}
             labelTool={toolLabel}
-            onRegenerate={prompt ? () => retrySend(prompt.text, prompt.attachments) : undefined}
+            regeneratePrompt={prompt}
+            onRegenerate={stableRetrySend}
             onMenu={openMessageMenu}
             readAloud={readAloud.available ? readAloud.toggle : undefined}
             readAloudPhase={readAloud.activeId === item.id ? readAloud.phase : null}
@@ -2552,6 +2642,13 @@ export default function ThreadScreen() {
               data={chat.turns}
               keyExtractor={turnKey}
               renderItem={renderTurn}
+              // Long transcripts: a tighter render window than the default
+              // 21 screens keeps far fewer markdown trees mounted, so
+              // scrolling and streamed flushes stay on the frame budget.
+              windowSize={11}
+              maxToRenderPerBatch={8}
+              initialNumToRender={12}
+              updateCellsBatchingPeriod={50}
               ItemSeparatorComponent={TurnSeparator}
               // Always present (renders nothing without older rows) so the
               // header offset maintainVisibleContentPosition applies is stable.
@@ -2682,7 +2779,10 @@ export default function ThreadScreen() {
               </View>
             ) : null}
             {hitlSubmitting ? (
-              <Text style={[styles.hitlSubmitting, { color: tokens.textSecondary }]} testID="hitl-submitting">
+              <Text
+                style={[styles.hitlSubmitting, { color: tokens.textSecondary }]}
+                testID="hitl-submitting"
+              >
                 {strings.chat.hitlSubmitting}
               </Text>
             ) : null}
@@ -2711,6 +2811,7 @@ export default function ThreadScreen() {
               onSend={sendWithAttachments}
               inputRef={composerInputRef}
               onPickImages={attachmentFlow.pick}
+              onPasteImage={attachmentFlow.pasteImage}
               pendingAttachments={attachmentFlow.pending}
               onRemovePending={attachmentFlow.remove}
               onRetryPending={attachmentFlow.retry}
@@ -2903,6 +3004,7 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   citations,
   onOpenCitation,
   labelTool,
+  regeneratePrompt,
   onRegenerate,
   speaker,
   onMenu,
@@ -2927,8 +3029,10 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   citations?: KnowledgeCitation[];
   onOpenCitation: (citation: KnowledgeCitation) => void;
   labelTool?: (name: string) => string;
-  /** Re-asks the same prompt; only the newest answer offers it. */
-  onRegenerate?: () => void;
+  /** The prompt this answer replies to; only the newest answer can re-ask it. */
+  regeneratePrompt: Extract<ChatTurn, { kind: 'user' }> | null;
+  /** Re-asks a prompt — a stable callback, so memo holds across flushes. */
+  onRegenerate: (text: string, attachments?: TurnAttachment[]) => void;
   speaker: string;
   /** Long press on a finished reply: Copy, Share and, where allowed, Regenerate and Branch. */
   onMenu: (target: MessageMenuTarget) => void;
@@ -3004,7 +3108,14 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
           // A tap still puts the keyboard away, as on the rest of the transcript.
           onPress={dismissKeyboard}
           onLongPress={() =>
-            onMenu({ kind: 'assistant', text: visibleText, turnId: id, onRegenerate })
+            onMenu({
+              kind: 'assistant',
+              text: visibleText,
+              turnId: id,
+              onRegenerate: regeneratePrompt
+                ? () => onRegenerate(regeneratePrompt.text, regeneratePrompt.attachments)
+                : undefined,
+            })
           }
           delayLongPress={350}
           testID="chat-reply-body"
@@ -3065,14 +3176,14 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
               )}
             </IconButton>
           ) : null}
-          {onRegenerate ? (
+          {regeneratePrompt ? (
             <IconButton
               label={strings.chat.regenerate}
               testID="reply-regenerate"
               size={36}
               onPress={() => {
                 haptics.impact('light');
-                onRegenerate();
+                onRegenerate(regeneratePrompt.text, regeneratePrompt.attachments);
               }}
             >
               <RefreshCw size={19} color={t.textTertiary} />
@@ -3087,11 +3198,16 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
 const ErrorTurnItem = memo(function ErrorTurnItem({
   text,
   retryLabel,
+  retryText,
+  retryAttachments,
   onRetry,
 }: {
   text: string;
   retryLabel: string;
-  onRetry?: () => void;
+  retryText?: string;
+  retryAttachments?: TurnAttachment[];
+  /** Stable callback, so memo holds across streamed flushes. */
+  onRetry: (text: string, attachments?: TurnAttachment[]) => void;
 }) {
   const { tokens } = useTheme();
   return (
@@ -3102,11 +3218,11 @@ const ErrorTurnItem = memo(function ErrorTurnItem({
       ]}
     >
       <Text style={[styles.errorText, { color: tokens.textSecondary }]}>{text}</Text>
-      {onRetry ? (
+      {retryText !== undefined ? (
         <PressableScale
           accessibilityRole="button"
           testID="chat-retry-send"
-          onPress={onRetry}
+          onPress={() => onRetry(retryText, retryAttachments)}
           style={[styles.errorAction, { backgroundColor: tokens.surface }]}
         >
           <Text style={[styles.errorActionLabel, { color: tokens.textPrimary }]}>{retryLabel}</Text>

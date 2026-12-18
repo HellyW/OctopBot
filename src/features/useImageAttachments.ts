@@ -14,6 +14,7 @@ import type { TurnAttachment } from '@/core/api/types';
 import { SettingsApi } from '@/core/api/settings';
 import { useAuth } from '@/features/auth';
 import { useI18n } from '@/i18n/I18nProvider';
+import { materializePastedImage, readClipboardAttachment } from '@/platform/clipboard-attachment';
 import { pickDocuments } from '@/platform/document-picker';
 import { openAppSettings } from '@/platform/linking';
 import { MediaPickerError, pickImages, type PickedImage } from '@/platform/media-picker';
@@ -144,24 +145,17 @@ export function useImageAttachments(agentId: string) {
     [httpClient, patch],
   );
 
-  const pickAsync = useCallback(
-    async (source: AttachSource) => {
+  /**
+   * The shared tail of every attach source — picker, files, paste: size
+   * cap, chips, upload. A pasted screenshot is indistinguishable from a
+   * picked photo from here on.
+   */
+  const enqueue = useCallback(
+    async (picked: PickedImage[], fallbackKind: 'image' | 'file') => {
       const startScope = { ...scopeRef.current };
       const stale = () =>
         scopeRef.current.agentId !== startScope.agentId ||
         scopeRef.current.sessionGeneration !== startScope.sessionGeneration;
-
-      let picked;
-      try {
-        picked = source === 'files' ? await pickDocuments() : await pickImages(source);
-      } catch (cause) {
-        if (cause instanceof MediaPickerError && cause.code === 'denied') {
-          alertPermissionDenied();
-        } else {
-          alertProblem(strings.attachments.unavailable);
-        }
-        return;
-      }
       if (picked.length === 0 || stale()) {
         return;
       }
@@ -181,7 +175,7 @@ export function useImageAttachments(agentId: string) {
         return;
       }
 
-      const kind = source === 'files' ? 'file' : 'image';
+      const kind = fallbackKind;
       const items: PendingAttachment[] = accepted.map(file => {
         nextId += 1;
         return {
@@ -225,7 +219,34 @@ export function useImageAttachments(agentId: string) {
         alertProblem(strings.attachments.uploadFailed(details.join(', ')));
       }
     },
-    [alertPermissionDenied, alertProblem, httpClient, strings.attachments, uploadOne],
+    [alertProblem, httpClient, strings.attachments, uploadOne],
+  );
+
+  const pickAsync = useCallback(
+    async (source: AttachSource) => {
+      let picked: PickedImage[];
+      try {
+        if (source === 'paste') {
+          const pasted = await readClipboardAttachment();
+          if (!pasted) {
+            alertProblem(strings.attachments.pasteEmpty);
+            return;
+          }
+          picked = [pasted];
+        } else {
+          picked = source === 'files' ? await pickDocuments() : await pickImages(source);
+        }
+      } catch (cause) {
+        if (cause instanceof MediaPickerError && cause.code === 'denied') {
+          alertPermissionDenied();
+        } else {
+          alertProblem(strings.attachments.unavailable);
+        }
+        return;
+      }
+      await enqueue(picked, source === 'files' ? 'file' : 'image');
+    },
+    [alertPermissionDenied, alertProblem, enqueue, strings.attachments],
   );
 
   /** Fire-and-forget for UI callbacks; problems surface as alerts. */
@@ -234,6 +255,22 @@ export function useImageAttachments(agentId: string) {
       void pickAsync(source);
     },
     [pickAsync],
+  );
+
+  /**
+   * The system paste control (iOS) hands image data over directly; it
+   * joins the same upload flow as a picked photo.
+   */
+  const pasteImage = useCallback(
+    (dataUri: string) => {
+      const file = materializePastedImage(dataUri);
+      if (!file) {
+        alertProblem(strings.attachments.pasteEmpty);
+        return;
+      }
+      void enqueue([file], 'image');
+    },
+    [alertProblem, enqueue, strings.attachments.pasteEmpty],
   );
 
   /** Uploads a failed chip's file again; a no-op when the file is no longer held. */
@@ -287,5 +324,5 @@ export function useImageAttachments(agentId: string) {
     [agentId, sessionGeneration],
   );
 
-  return { pending, pick, retry, remove, clear, seed };
+  return { pending, pick, pasteImage, retry, remove, clear, seed };
 }

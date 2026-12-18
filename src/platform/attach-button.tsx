@@ -48,6 +48,7 @@ export function AttachButton({ onPick, settings, disabled }: AttachButtonProps) 
                 { label: strings.attachments.library, onPress: () => onPick('library') },
                 { label: strings.attachments.camera, onPress: () => onPick('camera') },
                 { label: strings.attachments.files, onPress: () => onPick('files') },
+                { label: strings.attachments.paste, onPress: () => onPick('paste') },
               ]
             : []),
           ...(settings ?? []).map(item => ({

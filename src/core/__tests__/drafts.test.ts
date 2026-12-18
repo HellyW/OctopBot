@@ -7,6 +7,7 @@ import {
   draftKey,
   homeDraftKey,
   parseDrafts,
+  resolveDraftSwitch,
   serializeDrafts,
 } from '../drafts';
 
@@ -43,6 +44,35 @@ describe('draft keys', () => {
       draftKey({ server: SERVER, userId: 'u1', agentId: 'main', threadId: 'thr_1' }),
     );
     expect(homeDraftKey(SERVER, 'u1')).not.toBe(homeDraftKey(SERVER, 'u2'));
+  });
+});
+
+describe('resolveDraftSwitch', () => {
+  it('swaps to the new conversation draft on a thread switch', () => {
+    expect(resolveDraftSwitch('a', 'b', 'draft for a', 'draft for b')).toEqual({
+      kind: 'swap',
+      text: 'draft for b',
+    });
+    expect(resolveDraftSwitch('a', 'b', 'draft for a', '')).toEqual({ kind: 'swap', text: '' });
+  });
+
+  it('keeps and files a seed that arrived before the thread had an id', () => {
+    expect(resolveDraftSwitch(undefined, 'b', 'seeded text', 'older draft')).toEqual({
+      kind: 'keep-and-file',
+      text: 'seeded text',
+    });
+  });
+
+  it('swaps in the stored draft when the field was empty', () => {
+    expect(resolveDraftSwitch(undefined, 'b', '  ', 'stored')).toEqual({
+      kind: 'swap',
+      text: 'stored',
+    });
+  });
+
+  it('leaves the field alone without a new key', () => {
+    expect(resolveDraftSwitch('a', 'a', 'text', 'stored')).toEqual({ kind: 'keep' });
+    expect(resolveDraftSwitch('a', undefined, 'text', '')).toEqual({ kind: 'keep' });
   });
 });
 
