@@ -1,4 +1,5 @@
 import type { ConversationMode, TurnAttachment } from '@/core/api/types';
+import type { SharedFile } from '@/core/share-intent';
 import type { ModelChoice } from '@/core/composer/model-choice';
 
 /** Composer settings picked on the chat home for the new conversation. */
@@ -20,6 +21,8 @@ export interface ChatHandoff {
    */
   mode: 'send' | 'draft';
   composer?: ComposerHandoff;
+  /** Local files shared in from another app; uploaded on arrival. */
+  localFiles?: SharedFile[];
 }
 
 // Single in-memory slot. Attachments never travel through route params, so a
@@ -33,10 +36,18 @@ export function putChatHandoff(
   attachments: TurnAttachment[],
   mode: 'send' | 'draft' = 'send',
   composer?: ComposerHandoff,
+  localFiles?: SharedFile[],
 ): string {
   counter += 1;
   const id = `h${counter}`;
-  slot = { id, text, attachments, mode, ...(composer ? { composer } : {}) };
+  slot = {
+    id,
+    text,
+    attachments,
+    mode,
+    ...(composer ? { composer } : {}),
+    ...(localFiles && localFiles.length > 0 ? { localFiles } : {}),
+  };
   return id;
 }
 

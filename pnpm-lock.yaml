@@ -226,6 +226,9 @@ importers:
       expo-secure-store:
         specifier: 57.0.4
         version: 57.0.4(expo@57.0.34)
+      expo-share-intent:
+        specifier: ^8.0.1
+        version: 8.0.1(expo-constants@57.0.25)(expo-linking@57.0.14)(expo@57.0.34)(react-native@0.86.3(@babel/core@7.29.7)(@react-native-community/cli@15.1.3(typescript@6.0.3))(@react-native/jest-preset@0.86.3(@babel/core@7.29.7)(react@19.2.3))(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@6.0.3)
       expo-speech-recognition:
         specifier: ^57.1.1
         version: 57.1.1(expo@57.0.34)(react-native@0.86.3(@babel/core@7.29.7)(@react-native-community/cli@15.1.3(typescript@6.0.3))(@react-native/jest-preset@0.86.3(@babel/core@7.29.7)(react@19.2.3))(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
@@ -7011,6 +7014,18 @@ packages:
         integrity: sha512-aK+LdKzauHSGmsOStZtyxdzv0zWssCkxTw3m4QuOhfDSJsZaMRTd9O41d8ixU/QfELTbaJ0oRNcF7JFV/7O9YQ==,
       }
     engines: { node: '>=20.16.0' }
+
+  expo-share-intent@8.0.1:
+    resolution:
+      {
+        integrity: sha512-VOHzutKhiEuVW9ygWCfBlseVqR5Zs8+8GAOGdg42bm7yzHALmYBclrTL+6oCIv34q+CHxf/lCt/67qeZrORfVQ==,
+      }
+    peerDependencies:
+      expo: ^57
+      expo-constants: '>=57.0.3'
+      expo-linking: '>=57.0.1'
+      react: '*'
+      react-native: '*'
 
   expo-speech-recognition@57.1.1:
     resolution:
@@ -17893,6 +17908,18 @@ snapshots:
       expo: 57.0.34(37f98754401c4ad3272874b6560e848b)
 
   expo-server@57.0.3: {}
+
+  expo-share-intent@8.0.1(expo-constants@57.0.25)(expo-linking@57.0.14)(expo@57.0.34)(react-native@0.86.3(@babel/core@7.29.7)(@react-native-community/cli@15.1.3(typescript@6.0.3))(@react-native/jest-preset@0.86.3(@babel/core@7.29.7)(react@19.2.3))(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@6.0.3):
+    dependencies:
+      '@expo/config-plugins': 57.0.13(typescript@6.0.3)
+      expo: 57.0.34(37f98754401c4ad3272874b6560e848b)
+      expo-constants: 57.0.25(expo@57.0.34)(react-native@0.86.3(@babel/core@7.29.7)(@react-native-community/cli@15.1.3(typescript@6.0.3))(@react-native/jest-preset@0.86.3(@babel/core@7.29.7)(react@19.2.3))(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))
+      expo-linking: 57.0.14(expo@57.0.34)(react-native@0.86.3(@babel/core@7.29.7)(@react-native-community/cli@15.1.3(typescript@6.0.3))(@react-native/jest-preset@0.86.3(@babel/core@7.29.7)(react@19.2.3))(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
+      react: 19.2.3
+      react-native: 0.86.3(@babel/core@7.29.7)(@react-native-community/cli@15.1.3(typescript@6.0.3))(@react-native/jest-preset@0.86.3(@babel/core@7.29.7)(react@19.2.3))(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3)
+    transitivePeerDependencies:
+      - supports-color
+      - typescript
 
   expo-speech-recognition@57.1.1(expo@57.0.34)(react-native@0.86.3(@babel/core@7.29.7)(@react-native-community/cli@15.1.3(typescript@6.0.3))(@react-native/jest-preset@0.86.3(@babel/core@7.29.7)(react@19.2.3))(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3):
     dependencies:

@@ -56,6 +56,21 @@
     },
     "plugins": [
       "expo-router",
+      [
+        "expo-share-intent",
+        {
+          "iosActivationRules": {
+            "NSExtensionActivationSupportsText": true,
+            "NSExtensionActivationSupportsWebURLWithMaxCount": 1,
+            "NSExtensionActivationSupportsWebPageWithMaxCount": 1,
+            "NSExtensionActivationSupportsImageWithMaxCount": 10,
+            "NSExtensionActivationSupportsFileWithMaxCount": 10
+          },
+          "iosAppGroupIdentifier": "group.com.tencent.octopbot",
+          "androidIntentFilters": ["text/*", "image/*"],
+          "androidMultiIntentFilters": ["image/*"]
+        }
+      ],
       "./plugins/with-android-splash-placeholder.js",
       [
         "expo-splash-screen",
@@ -105,10 +120,22 @@
               {
                 "fontFamily": "Google Sans",
                 "fontDefinitions": [
-                  { "path": "./assets/fonts/GoogleSans-Regular.ttf", "weight": 400 },
-                  { "path": "./assets/fonts/GoogleSans-Medium.ttf", "weight": 500 },
-                  { "path": "./assets/fonts/GoogleSans-SemiBold.ttf", "weight": 600 },
-                  { "path": "./assets/fonts/GoogleSans-Bold.ttf", "weight": 700 }
+                  {
+                    "path": "./assets/fonts/GoogleSans-Regular.ttf",
+                    "weight": 400
+                  },
+                  {
+                    "path": "./assets/fonts/GoogleSans-Medium.ttf",
+                    "weight": 500
+                  },
+                  {
+                    "path": "./assets/fonts/GoogleSans-SemiBold.ttf",
+                    "weight": 600
+                  },
+                  {
+                    "path": "./assets/fonts/GoogleSans-Bold.ttf",
+                    "weight": 700
+                  }
                 ]
               }
             ]
@@ -133,6 +160,7 @@
       "expo-status-bar",
       "expo-web-browser",
       "./plugins/with-cleartext-http.js",
+      "./plugins/with-widgets.js",
       "@expo-harmony/expo-constants",
       "@expo-harmony/expo-notifications",
       "@expo-harmony/expo-font",

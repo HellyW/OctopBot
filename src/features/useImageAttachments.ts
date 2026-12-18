@@ -324,5 +324,21 @@ export function useImageAttachments(agentId: string) {
     [agentId, sessionGeneration],
   );
 
-  return { pending, pick, pasteImage, retry, remove, clear, seed };
+  /** Files shared in from another app join the same upload flow as picks. */
+  const enqueueLocal = useCallback(
+    (files: { uri: string; filename: string; mimeType: string; byteSize: number | null }[]) => {
+      void enqueue(
+        files.map(file => ({
+          uri: file.uri,
+          filename: file.filename,
+          mimeType: file.mimeType,
+          ...(file.byteSize !== null ? { byteSize: file.byteSize } : {}),
+        })),
+        'file',
+      );
+    },
+    [enqueue],
+  );
+
+  return { pending, pick, pasteImage, retry, remove, clear, seed, enqueueLocal };
 }

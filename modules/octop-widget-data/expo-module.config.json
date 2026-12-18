@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["OctopWidgetDataModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.octopwidgetdata.OctopWidgetDataModule"]
+  }
+}

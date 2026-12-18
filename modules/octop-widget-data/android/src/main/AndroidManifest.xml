@@ -1,0 +1,4 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- The AppWidget receiver itself is declared by plugins/with-widgets.js
+       in the app manifest, next to the generated layout resources. -->
+</manifest>

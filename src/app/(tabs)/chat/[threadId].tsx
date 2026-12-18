@@ -55,6 +55,8 @@ import { PlanReadyCard } from '@/components/PlanReadyCard';
 import { PressableScale } from '@/components/PressableScale';
 import { TypingDots } from '@/components/TypingDots';
 import { QueuedDrafts } from '@/components/QueuedDrafts';
+import { ThreadSearchBar } from '@/components/ThreadSearchBar';
+import { matchSnippet, searchTurns, stepMatch } from '@/core/chat/thread-search';
 import { AssistantFiles, type FileAccess, type ViewerImage } from '@/components/ChatFiles';
 import { ImageViewer } from '@/components/ImageViewer';
 import { chatFilesFromMentionedPaths, mergeChatFiles, type ChatFile } from '@/core/chat/chat-files';
@@ -371,11 +373,18 @@ export default function ThreadScreen() {
     if (handoff?.mode === 'draft' && handoff.attachments.length > 0) {
       attachmentFlow.seed(handoff.attachments);
     }
+    if (handoff?.mode === 'draft' && handoff.localFiles && handoff.localFiles.length > 0) {
+      attachmentFlow.enqueueLocal(handoff.localFiles);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handoff]);
 
   const [chat, dispatch] = useReducer(reduceChatTurn, undefined, initialChatTurnState);
-  const [queue, dispatchQueue] = useReducer(reduceMessageQueue, undefined, initialMessageQueueState);
+  const [queue, dispatchQueue] = useReducer(
+    reduceMessageQueue,
+    undefined,
+    initialMessageQueueState,
+  );
   const [hitlSubmitting, setHitlSubmitting] = useState(false);
   const [connection, setConnection] = useState<ChatConnectionStatus>('idle');
   // Unsent composer text is kept per conversation once the thread has an id.
@@ -392,15 +401,20 @@ export default function ThreadScreen() {
   useEffect(() => {
     if (!queueStorageKey || queueRestoredRef.current === queueStorageKey) return;
     queueRestoredRef.current = queueStorageKey;
-    void expoSecureStorage.get(queueStorageKey).then(raw => {
-      for (const item of parseMessageQueue(raw)) {
-        dispatchQueue({ type: 'enqueue', text: item.text, attachments: item.attachments });
-      }
-    }).catch(() => undefined);
+    void expoSecureStorage
+      .get(queueStorageKey)
+      .then(raw => {
+        for (const item of parseMessageQueue(raw)) {
+          dispatchQueue({ type: 'enqueue', text: item.text, attachments: item.attachments });
+        }
+      })
+      .catch(() => undefined);
   }, [queueStorageKey]);
   useEffect(() => {
     if (!queueStorageKey || queueRestoredRef.current !== queueStorageKey) return;
-    void expoSecureStorage.set(queueStorageKey, serializeMessageQueue(queue.items)).catch(() => undefined);
+    void expoSecureStorage
+      .set(queueStorageKey, serializeMessageQueue(queue.items))
+      .catch(() => undefined);
   }, [queueStorageKey, queue.items]);
   const instantScrollRef = useRef(false);
   // Screen-reader announcements only speak for the thread on screen.
@@ -579,6 +593,10 @@ export default function ThreadScreen() {
   const [forkSupported, setForkSupported] = useState(true);
   const forkingRef = useRef(false);
   const [shareMenuOpen, setShareMenuOpen] = useState(false);
+  // Find-in-conversation: query, current match (occurrence index).
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchCurrent, setSearchCurrent] = useState(-1);
   // A short confirmation shown as the header subtitle ("Link copied").
   const [notice, setNotice] = useState<string | null>(null);
   const ensureThreadRef = useRef<(() => Promise<string | null>) | null>(null);
@@ -2240,7 +2258,9 @@ export default function ThreadScreen() {
     });
   };
 
-  const shareMenuItems: ActionSheetItem[] = conversationShareActions(shareActive).map(action => {
+  const shareActionItems: ActionSheetItem[] = (
+    shareAvailable ? conversationShareActions(shareActive) : []
+  ).map(action => {
     switch (action) {
       case 'share':
         return {
@@ -2263,6 +2283,10 @@ export default function ThreadScreen() {
         };
     }
   });
+  const shareMenuItems: ActionSheetItem[] = [
+    { label: strings.threadSearch.title, onPress: () => setSearchOpen(true) },
+    ...shareActionItems,
+  ];
 
   const openCitation = useCallback(
     (citation: KnowledgeCitation) => {
@@ -2465,12 +2489,62 @@ export default function ThreadScreen() {
     [chat.turns, now, strings.time],
   );
 
+  const searchMatches = useMemo(
+    () =>
+      searchOpen
+        ? searchTurns(
+            chat.turns.map(turn => ({ id: turn.id, text: 'text' in turn ? turn.text : '' })),
+            searchQuery,
+          )
+        : [],
+    [searchOpen, chat.turns, searchQuery],
+  );
+  const currentMatch =
+    searchCurrent >= 0 && searchCurrent < searchMatches.length
+      ? searchMatches[searchCurrent]
+      : null;
+  const scrollToMatch = useCallback((turnIndex: number) => {
+    scrollRef.current?.scrollToIndex({ index: turnIndex, viewPosition: 0.3, animated: true });
+  }, []);
+  const onSearchQueryChange = (query: string) => {
+    setSearchQuery(query);
+    const matches = searchTurns(
+      chat.turns.map(turn => ({ id: turn.id, text: 'text' in turn ? turn.text : '' })),
+      query,
+    );
+    setSearchCurrent(matches.length > 0 ? 0 : -1);
+    if (matches.length > 0) {
+      scrollToMatch(matches[0].turnIndex);
+    }
+  };
+  const onSearchStep = (direction: 1 | -1) => {
+    const next = stepMatch(searchCurrent, searchMatches.length, direction);
+    setSearchCurrent(next);
+    if (next >= 0) {
+      scrollToMatch(searchMatches[next].turnIndex);
+    }
+  };
+
   const renderTurn = ({ item, index }: { item: ChatTurn; index: number }) => {
     const separator = separators[index];
+    const isCurrentMatch = currentMatch?.turnIndex === index;
+    const isMatch = isCurrentMatch || searchMatches.some(match => match.turnIndex === index);
     return (
       <>
         {separator ? <TimeSeparator label={separator} /> : null}
-        {renderTurnBody(item, index)}
+        {isMatch ? (
+          <View
+            testID={isCurrentMatch ? 'thread-search-current' : undefined}
+            style={[
+              styles.searchHighlight,
+              { backgroundColor: isCurrentMatch ? tokens.overlayPressed : tokens.accentSoft },
+            ]}
+          >
+            {renderTurnBody(item, index)}
+          </View>
+        ) : (
+          renderTurnBody(item, index)
+        )}
       </>
     );
   };
@@ -2614,14 +2688,10 @@ export default function ThreadScreen() {
                 : undefined
             }
             callLabel={strings.call.start}
-            onMore={
-              shareAvailable
-                ? () => {
-                    haptics.selection();
-                    setShareMenuOpen(true);
-                  }
-                : undefined
-            }
+            onMore={() => {
+              haptics.selection();
+              setShareMenuOpen(true);
+            }}
             onCompose={() => {
               haptics.selection();
               markFreshChatRise();
@@ -2631,6 +2701,30 @@ export default function ThreadScreen() {
               router.dismissTo('/chat');
             }}
           />
+          {searchOpen ? (
+            <ThreadSearchBar
+              query={searchQuery}
+              onQueryChange={onSearchQueryChange}
+              current={searchCurrent}
+              total={searchMatches.length}
+              snippet={
+                currentMatch
+                  ? matchSnippet(
+                      'text' in chat.turns[currentMatch.turnIndex]
+                        ? (chat.turns[currentMatch.turnIndex] as { text: string }).text
+                        : '',
+                      currentMatch,
+                    )
+                  : null
+              }
+              onStep={onSearchStep}
+              onClose={() => {
+                setSearchOpen(false);
+                setSearchQuery('');
+                setSearchCurrent(-1);
+              }}
+            />
+          ) : null}
           <View style={styles.listWrap}>
             <FlatList
               // No status-bar tap scroll-to-top: the menu button sits in
@@ -2669,6 +2763,14 @@ export default function ThreadScreen() {
                   <ChatSkeleton testID="chat-history-loading" />
                 ) : undefined
               }
+              onScrollToIndexFailed={info => {
+                // Unmeasured rows: jump near, then retry the exact index.
+                scrollRef.current?.scrollToOffset({
+                  offset: info.averageItemLength * info.index,
+                  animated: false,
+                });
+                setTimeout(() => scrollToMatch(info.index), 300);
+              }}
               onStartReached={() => {
                 if (userDraggedRef.current) {
                   void loadOlder();
@@ -2841,7 +2943,7 @@ export default function ThreadScreen() {
       />
       <ActionSheet
         visible={shareMenuOpen}
-        title={strings.chat.shareConversation}
+        title={shareAvailable ? strings.chat.shareConversation : strings.a11y.more}
         message={shareActive ? strings.chat.shareHintActive : strings.chat.shareHintNew}
         items={shareMenuItems}
         cancelLabel={strings.common.cancel}
@@ -3625,6 +3727,13 @@ const styles = StyleSheet.create({
   scroll: { flex: 1 },
   listWrap: {
     flex: 1,
+  },
+  searchHighlight: {
+    borderRadius: 12,
+    ...continuousCorners,
+    marginHorizontal: -8,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
   },
   jumpWrap: {
     position: 'absolute',

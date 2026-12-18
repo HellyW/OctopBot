@@ -37,6 +37,9 @@ import { NotificationsProvider } from '@/features/notifications';
 import { SessionSocketProvider } from '@/features/session-socket';
 import { registerLastAgentStore } from '@/features/last-agent-store';
 import { registerDraftStorage } from '@/features/composer-drafts';
+import { registerTemplateStorage } from '@/features/prompt-templates';
+import { ShareIntentBridge } from '@/features/share-bridge';
+import { syncWidgetSnapshot } from '@/platform/widget-data';
 import { VoiceCallSettingsProvider } from '@/features/voice-call-settings';
 import { I18nProvider, useI18n } from '@/i18n/I18nProvider';
 import { NATIVE_HEADERS } from '@/platform/screen-header';
@@ -202,6 +205,13 @@ function RootNavigator() {
     });
   }, [launchReady]);
 
+  // Keep the home/lock-screen widget snapshot in step with the drawer tree.
+  useEffect(() => {
+    if (user) {
+      syncWidgetSnapshot(drawerGroups);
+    }
+  }, [user, drawerGroups]);
+
   if (!launchReady) {
     return <LaunchSplash />;
   }
@@ -262,6 +272,7 @@ function RootNavigator() {
                 </Stack>
                 {/* Device actions waiting on a thread that is not on screen. */}
                 <DeviceApprovalBanner />
+                <ShareIntentBridge />
               </Animated.View>
             </ChatSwipeSurface>
             {/* Edge swipe opens the drawer on section roots only: pushed
@@ -353,6 +364,10 @@ export default function RootLayout() {
   );
   // Unsent composer drafts outlive a restart; registration is idempotent.
   registerDraftStorage(
+    key => expoSecureStorage.get(key),
+    (key, value) => expoSecureStorage.set(key, value),
+  );
+  registerTemplateStorage(
     key => expoSecureStorage.get(key),
     (key, value) => expoSecureStorage.set(key, value),
   );

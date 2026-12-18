@@ -33,6 +33,8 @@ import type { AttachSource, PendingAttachment } from '@/core/api/attachments';
 import type { TurnAttachment } from '@/core/api/types';
 import { useVoiceInput } from '@/features/useVoiceInput';
 import { resolveDraftSwitch } from '@/core/drafts';
+import { slashQuery } from '@/core/prompt-templates';
+import { PromptTemplatePanel } from '@/components/PromptTemplates';
 import { composerDrafts } from '@/features/composer-drafts';
 import { useI18n } from '@/i18n/I18nProvider';
 import { INPUT_TEXT_METRICS } from '@/platform/font-metrics';
@@ -557,6 +559,12 @@ export function ChatInput({
             <X size={16} color={t.textTertiary} />
           </IconButton>
         </View>
+      ) : null}
+      {slashQuery(text) !== null && !voice.busy ? (
+        <PromptTemplatePanel
+          query={slashQuery(text) ?? ''}
+          onPick={template => applyText(template.body)}
+        />
       ) : null}
       <View style={styles.bar}>
         {onPickImages || (menuItems && menuItems.length > 0) ? (
