@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useRef, useState, useEffect } from 'react';
 import { Alert, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRouter } from 'expo-router';
@@ -12,7 +12,9 @@ import type { KnowledgeBase } from '@/core/api/types';
 import { KnowledgeApi } from '@/core/api/knowledge';
 import { classifyLoadError, type LoadErrorKind } from '@/core/api/load-error';
 import { canCreateKnowledgeBase, canWriteKnowledgeBase } from '@/core/knowledge/access';
+import { cacheScope } from '@/core/data-cache';
 import { useAuth } from '@/features/auth';
+import { readDataCache, writeDataCache } from '@/platform/data-cache';
 import { KnowledgeFormSheet } from '@/features/KnowledgeFormSheet';
 import { knowledgeErrorMessage } from '@/features/knowledge-errors';
 import {
@@ -42,7 +44,7 @@ type BaseForm = { kind: 'create' } | { kind: 'rename'; base: KnowledgeBase };
 export function KnowledgeListScreen() {
   const tokens = useTokens();
   const { t: strings } = useI18n();
-  const { httpClient, user, ready } = useAuth();
+  const { httpClient, user, ready, baseUrl } = useAuth();
   const router = useRouter();
   const navigation = useNavigation<TransitionAwareNavigation>();
   const insets = useSafeAreaInsets();
@@ -65,23 +67,49 @@ export function KnowledgeListScreen() {
 
   const canCreate = canCreateKnowledgeBase(user);
 
+  const basesRef = useRef<KnowledgeBase[] | null>(null);
+  const lastAlertRef = useRef(0);
+  const loadRef = useRef<() => Promise<void>>(() => Promise.resolve());
   const load = useCallback((): Promise<void> => {
     requestSeq.current += 1;
     const seq = requestSeq.current;
+    const scope = cacheScope(baseUrl, user?.id ?? null);
+    // Cached bases first; the network answer replaces them when it lands.
+    if (scope && basesRef.current === null) {
+      void readDataCache<KnowledgeBase[]>(scope, 'knowledge-bases').then(cached => {
+        if (cached && basesRef.current === null) {
+          basesRef.current = cached;
+          setBases(cached);
+          setPending(false);
+        }
+      });
+    }
     return (async () => {
       try {
         const next = await new KnowledgeApi(httpClient).bases();
         if (seq !== requestSeq.current) {
           return;
         }
+        basesRef.current = next;
         setBases(next);
         setLoadError(null);
+        if (scope) {
+          void writeDataCache(scope, 'knowledge-bases', next);
+        }
       } catch (error) {
         if (seq !== requestSeq.current) {
           return;
         }
         // Bases already on screen stay; a first load shows the error state.
         setLoadError(classifyLoadError(error));
+        const now = Date.now();
+        if (basesRef.current !== null && now - lastAlertRef.current > 60_000) {
+          lastAlertRef.current = now;
+          Alert.alert(strings.loadError.title, strings.loadError.refreshFailed, [
+            { text: strings.common.cancel, style: 'cancel' },
+            { text: strings.loadError.retry, onPress: () => void loadRef.current() },
+          ]);
+        }
       } finally {
         if (seq === requestSeq.current) {
           setPending(false);
@@ -89,7 +117,10 @@ export function KnowledgeListScreen() {
         }
       }
     })();
-  }, [httpClient]);
+  }, [httpClient, baseUrl, user, strings]);
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
 
   useGatedLoad(waitSettled, ready && !!user, load);
 

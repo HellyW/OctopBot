@@ -13,7 +13,9 @@ import {
   type ThreadActivity,
 } from '@/core/chat/thread-activity';
 import { createRequestSequence, type RequestTicket } from '@/core/request-sequence';
+import { cacheScope } from '@/core/data-cache';
 import { fetchAgents, useAuth } from '@/features/auth';
+import { readDataCache, writeDataCache } from '@/platform/data-cache';
 import {
   AppShellContext,
   type ActiveChat,
@@ -74,7 +76,7 @@ function sortThreads(items: DrawerThread[]): DrawerThread[] {
 export function AppShellProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
   const navigationRef = useNavigationContainerRef();
-  const { user, ready, httpClient } = useAuth();
+  const { user, ready, httpClient, baseUrl } = useAuth();
   const { t: strings } = useI18n();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerPresented, setDrawerPresented] = useState(false);
@@ -116,11 +118,27 @@ export function AppShellProvider({ children }: { children: ReactNode }) {
   // Live agent tree for the drawer: experts with at least one thread,
   // fetched in parallel — experts without conversations stay out of the
   // task tree entirely (design shows only populated groups).
+  const lastLoadAlertRef = useRef(0);
+  const reloadRef = useRef<() => void>(() => undefined);
   const reload = useCallback(() => {
     if (!ready || !user) {
       return;
     }
     const forUserId = user.id;
+    const scope = cacheScope(baseUrl, user.id);
+    // Stale-while-revalidate: paint the cached tree first so the drawer is
+    // never blank on open, then let the network answer replace it below.
+    if (scope && groupsRef.current.length === 0) {
+      void readDataCache<{ agents: AgentSummary[]; groups: DrawerTaskGroup[] }>(
+        scope,
+        'drawer-tree',
+      ).then(cached => {
+        if (cached && activeUserIdRef.current === forUserId && groupsRef.current.length === 0) {
+          setAgents(cached.agents);
+          setGroups(cached.groups);
+        }
+      });
+    }
     const ticket = requests.begin(TREE_REQUEST);
     void (async () => {
       try {
@@ -140,34 +158,48 @@ export function AppShellProvider({ children }: { children: ReactNode }) {
         }
         ticket.markApplied();
         setAgents(agents);
-        setGroups(prev =>
-          populated
-            .map(({ agent, threads }): DrawerTaskGroup => {
-              const existing = prev.find(g => g.agentId === agent.agent_id);
-              // Keep what is on screen when this expert's list failed, or
-              // when a newer per-expert refresh already wrote the answer.
-              const keep =
-                existing !== undefined &&
-                (threads === null || requests.appliedSince(threadsRequest(agent.agent_id), ticket));
-              return {
-                name: agent.name,
-                agentId: agent.agent_id,
-                items: keep ? existing.items : sortThreads((threads ?? []).map(mapThread)),
-                threadsLoaded: true,
-                iconName: agent.icon_name,
-                iconUrl: agent.icon_url,
-                color: agent.color,
-                bridge: agent.bridge,
-                bridgeConnectionName: agent.bridge_connection_name ?? undefined,
-              };
-            })
-            .filter(group => group.items.length > 0),
-        );
+        const nextGroups = populated
+          .map(({ agent, threads }): DrawerTaskGroup => {
+            const existing = groupsRef.current.find(g => g.agentId === agent.agent_id);
+            // Keep what is on screen when this expert's list failed, or
+            // when a newer per-expert refresh already wrote the answer.
+            const keep =
+              existing !== undefined &&
+              (threads === null || requests.appliedSince(threadsRequest(agent.agent_id), ticket));
+            return {
+              name: agent.name,
+              agentId: agent.agent_id,
+              items: keep ? existing.items : sortThreads((threads ?? []).map(mapThread)),
+              threadsLoaded: true,
+              iconName: agent.icon_name,
+              iconUrl: agent.icon_url,
+              color: agent.color,
+              bridge: agent.bridge,
+              bridgeConnectionName: agent.bridge_connection_name ?? undefined,
+            };
+          })
+          .filter(group => group.items.length > 0);
+        setGroups(nextGroups);
+        if (scope) {
+          void writeDataCache(scope, 'drawer-tree', { agents, groups: nextGroups });
+        }
       } catch {
-        // Drawer keeps the previous tree on refresh failures.
+        // Drawer keeps the cached/previous tree; tell the reader once in a
+        // while instead of failing silently behind stale rows.
+        const now = Date.now();
+        if (groupsRef.current.length > 0 && now - lastLoadAlertRef.current > 60_000) {
+          lastLoadAlertRef.current = now;
+          Alert.alert(strings.loadError.title, strings.loadError.refreshFailed, [
+            { text: strings.common.cancel, style: 'cancel' },
+            { text: strings.loadError.retry, onPress: () => reloadRef.current() },
+          ]);
+        }
       }
     })();
-  }, [ready, user, httpClient, requests]);
+  }, [ready, user, httpClient, requests, baseUrl, strings]);
+  useEffect(() => {
+    reloadRef.current = reload;
+  }, [reload]);
 
   useEffect(() => {
     if (user) {

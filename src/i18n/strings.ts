@@ -1124,6 +1124,7 @@ const zh = {
       `${year}年${month}${day}日 ${time}`,
   },
   loadError: {
+    title: '加载失败',
     retry: '重试',
     refreshFailed: '刷新失败，显示的是上次加载的内容',
     reasons: {
@@ -2318,6 +2319,7 @@ const en: Dict = {
       `${month} ${day}, ${year} ${time}`,
   },
   loadError: {
+    title: 'Could not load',
     retry: 'Try again',
     refreshFailed: 'Could not refresh. Showing what loaded before.',
     reasons: {

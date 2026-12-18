@@ -1,5 +1,5 @@
 import { Alert, RefreshControl, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState, useEffect } from 'react';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { CalendarClock } from 'lucide-react-native';
@@ -17,7 +17,9 @@ import { classifyLoadError, type LoadErrorKind } from '@/core/api/load-error';
 import { lastRunOutcome, routineScheduleText } from '@/core/schedule/trigger-text';
 import type { AgentSummary, CronJob } from '@/core/api/types';
 import { createRequestSequence } from '@/core/request-sequence';
+import { cacheScope } from '@/core/data-cache';
 import { useAuth } from '@/features/auth';
+import { readDataCache, writeDataCache } from '@/platform/data-cache';
 import { useAppShell } from '@/features/app-shell';
 import { putChatHandoff } from '@/features/chat-handoff';
 import { seedCronDetail } from '@/features/cron-handoff';
@@ -56,7 +58,7 @@ export default function AutomationScreen() {
   const tokens = useTokens();
   const { t: strings, locale } = useI18n();
   const { openDrawer } = useAppShell();
-  const { httpClient, user, ready } = useAuth();
+  const { httpClient, user, ready, baseUrl } = useAuth();
   const router = useRouter();
   const tabBarFootprint = useTabBarFootprint();
   const gutters = useReadableGutters();
@@ -88,9 +90,22 @@ export default function AutomationScreen() {
   const suggestions = roster.filter(s => s.jobs.length === 0 && s.examples.length > 0);
   const suggestedRows = pickSuggestedRoutines(suggestions, MAX_SUGGESTED_ROUTINES);
 
+  const rosterRef = useRef<AgentCrons[]>([]);
+  const lastAlertRef = useRef(0);
+  const loadRef = useRef<() => Promise<void>>(() => Promise.resolve());
   const load = useCallback(() => {
     if (!ready || !user) {
       return Promise.resolve();
+    }
+    const scope = cacheScope(baseUrl, user.id);
+    if (scope && rosterRef.current.length === 0) {
+      void readDataCache<AgentCrons[]>(scope, 'automation').then(cached => {
+        if (cached && cached.length > 0 && rosterRef.current.length === 0) {
+          rosterRef.current = cached;
+          setRoster(cached);
+          setLoaded(true);
+        }
+      });
     }
     const ticket = requests.begin();
     return (async () => {
@@ -123,17 +138,32 @@ export default function AutomationScreen() {
         // Fresh server data supersedes any sticky row status.
         setRowStatus(null);
         setTimezone(settings?.timezone ?? null);
+        rosterRef.current = withJobs;
         setRoster(withJobs);
+        if (scope) {
+          void writeDataCache(scope, 'automation', withJobs);
+        }
         setLoaded(true);
         setLoadError(null);
       } catch (error) {
         // Keep the previous list on refresh failures; the notice says so.
         if (ticket.isLatest()) {
           setLoadError(classifyLoadError(error));
+          const now = Date.now();
+          if (rosterRef.current.length > 0 && now - lastAlertRef.current > 60_000) {
+            lastAlertRef.current = now;
+            Alert.alert(strings.loadError.title, strings.loadError.refreshFailed, [
+              { text: strings.common.cancel, style: 'cancel' },
+              { text: strings.loadError.retry, onPress: () => void loadRef.current() },
+            ]);
+          }
         }
       }
     })();
-  }, [ready, user, httpClient, locale, requests]);
+  }, [ready, user, httpClient, locale, requests, baseUrl, strings]);
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
 
   const retry = () => {
     setLoadError(null);

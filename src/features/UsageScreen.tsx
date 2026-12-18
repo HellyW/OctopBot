@@ -1,5 +1,5 @@
-import { useCallback, useRef, useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useRef, useState, useEffect } from 'react';
+import { Alert, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRouter } from 'expo-router';
 import { ChartNoAxesColumn, CloudOff } from 'lucide-react-native';
@@ -15,7 +15,9 @@ import { SettingsSection } from '@/components/Settings';
 import { classifyLoadError, type LoadErrorKind } from '@/core/api/load-error';
 import type { AgentSummary, UsageBucket, UsageSummary } from '@/core/api/types';
 import { UsageApi } from '@/core/api/usage';
+import { cacheScope } from '@/core/data-cache';
 import { fetchAgents, useAuth } from '@/features/auth';
+import { readDataCache, writeDataCache } from '@/platform/data-cache';
 import {
   useGatedLoad,
   useTransitionGate,
@@ -69,7 +71,7 @@ interface UsageData {
 export function UsageScreen() {
   const tokens = useTokens();
   const { t: strings } = useI18n();
-  const { httpClient, user, ready } = useAuth();
+  const { httpClient, user, ready, baseUrl } = useAuth();
   const router = useRouter();
   const navigation = useNavigation<TransitionAwareNavigation>();
   const insets = useSafeAreaInsets();
@@ -87,6 +89,9 @@ export function UsageScreen() {
   // Only the newest request may write state: a slow reply for a window the
   // user has already left must not overwrite the one on screen.
   const requestSeq = useRef(0);
+  const dataRef = useRef<UsageData | null>(null);
+  const lastAlertRef = useRef(0);
+  const loadRef = useRef<(target: WindowId) => Promise<void>>(() => Promise.resolve());
 
   // Every setState below runs after the awaits, never synchronously from
   // the effect that calls this (same shape as the automation screen's loader).
@@ -94,6 +99,16 @@ export function UsageScreen() {
     (target: WindowId): Promise<void> => {
       requestSeq.current += 1;
       const seq = requestSeq.current;
+      const scope = cacheScope(baseUrl, user?.id ?? null);
+      if (scope && dataRef.current === null) {
+        void readDataCache<UsageData>(scope, `usage:${target}`).then(cached => {
+          if (cached && dataRef.current === null) {
+            dataRef.current = cached;
+            setData(cached);
+            setPending(false);
+          }
+        });
+      }
       return (async () => {
         try {
           const api = new UsageApi(httpClient);
@@ -107,19 +122,32 @@ export function UsageScreen() {
           if (seq !== requestSeq.current) {
             return;
           }
-          setData({
+          const nextData: UsageData = {
             window: target,
             summary,
             byAgent: byAgent.buckets,
             byModel: byModel.buckets,
             agents,
-          });
+          };
+          dataRef.current = nextData;
+          setData(nextData);
+          if (scope) {
+            void writeDataCache(scope, `usage:${target}`, nextData);
+          }
           setError(null);
         } catch (cause) {
           if (seq !== requestSeq.current) {
             return;
           }
           setError(classifyLoadError(cause));
+          const now = Date.now();
+          if (dataRef.current !== null && now - lastAlertRef.current > 60_000) {
+            lastAlertRef.current = now;
+            Alert.alert(strings.loadError.title, strings.loadError.refreshFailed, [
+              { text: strings.common.cancel, style: 'cancel' },
+              { text: strings.loadError.retry, onPress: () => void loadRef.current(target) },
+            ]);
+          }
         } finally {
           if (seq === requestSeq.current) {
             setPending(false);
@@ -128,8 +156,11 @@ export function UsageScreen() {
         }
       })();
     },
-    [httpClient, user],
+    [httpClient, user, baseUrl, strings],
   );
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
 
   // load's own deps only carry httpClient; bind the current window so the
   // gated effect re-runs when the reader switches windows.

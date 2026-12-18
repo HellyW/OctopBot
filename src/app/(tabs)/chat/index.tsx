@@ -22,7 +22,9 @@ import { homeDraftKey } from '@/core/drafts';
 import { ThreadsApi } from '@/core/api/threads';
 import { groupExpertsByConnection } from '@/core/bridge/roster';
 import { pickPreferredThread } from '@/core/chat/preferred-thread';
+import { cacheScope } from '@/core/data-cache';
 import { fetchAgents, useAuth } from '@/features/auth';
+import { readDataCache, writeDataCache } from '@/platform/data-cache';
 import { useAppShell } from '@/features/app-shell';
 import {
   CHAT_ENTER_INSTANT,
@@ -225,9 +227,23 @@ export default function ChatHomeScreen() {
       return;
     }
     let cancelled = false;
+    const scope = cacheScope(baseUrl, user.id);
+    // Cached roster first so the picker/welcome never opens blank.
+    if (scope) {
+      void readDataCache<AgentSummary[]>(scope, 'experts').then(cached => {
+        if (!cancelled && cached && cached.length > 0) {
+          setAgents(prev => (prev.length > 0 ? prev : cached));
+          setRosterLoaded(true);
+          setSelected(prev => prev ?? cached.find(a => a.agent_id === 'main') ?? cached[0] ?? null);
+        }
+      });
+    }
     void (async () => {
       try {
         const agents = await fetchAgents(httpClient, user);
+        if (scope) {
+          void writeDataCache(scope, 'experts', agents);
+        }
         if (cancelled) {
           return;
         }
@@ -254,7 +270,7 @@ export default function ChatHomeScreen() {
     return () => {
       cancelled = true;
     };
-  }, [ready, user, httpClient, rosterAttempt]);
+  }, [ready, user, httpClient, rosterAttempt, baseUrl]);
 
   const grouped = useMemo(
     () => groupExpertsByConnection(agents, strings.experts.localGroup),

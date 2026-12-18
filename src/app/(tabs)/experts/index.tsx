@@ -1,7 +1,7 @@
-import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { Alert, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { Info, Search, UserPlus, Users } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState, useEffect } from 'react';
 import { useFocusEffect, useRouter } from 'expo-router';
 
 import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
@@ -15,7 +15,9 @@ import { agentRuntimePhase, describeStartError } from '@/core/agent-runtime';
 import type { AgentSummary } from '@/core/api/types';
 import { classifyLoadError, type LoadErrorKind } from '@/core/api/load-error';
 import { createRequestSequence } from '@/core/request-sequence';
+import { cacheScope } from '@/core/data-cache';
 import { fetchAgents, useAuth } from '@/features/auth';
+import { readDataCache, writeDataCache } from '@/platform/data-cache';
 import { useAppShell } from '@/features/app-shell';
 import { requestChatHomeAgent } from '@/features/chat-entry';
 import { ExpertCreateSheet } from '@/features/ExpertCreateSheet';
@@ -36,7 +38,7 @@ export default function ExpertsScreen() {
   const tokens = useTokens();
   const { t: strings } = useI18n();
   const { openDrawer } = useAppShell();
-  const { httpClient, user, ready } = useAuth();
+  const { httpClient, user, ready, baseUrl } = useAuth();
   const router = useRouter();
   const tabBarFootprint = useTabBarFootprint();
   const gutters = useReadableGutters();
@@ -48,21 +50,48 @@ export default function ExpertsScreen() {
   const [requests] = useState(createRequestSequence);
   const [createOpen, setCreateOpen] = useState(false);
 
+  const agentsRef = useRef<AgentSummary[]>([]);
+  const lastAlertRef = useRef(0);
+  const loadRef = useRef<() => void>(() => undefined);
   const load = useCallback(() => {
     if (!ready || !user) {
       return;
+    }
+    const scope = cacheScope(baseUrl, user.id);
+    // Cached roster first (no blank/skeleton on reopen), network replaces it.
+    if (scope && agentsRef.current.length === 0) {
+      void readDataCache<AgentSummary[]>(scope, 'experts').then(cached => {
+        if (cached && cached.length > 0 && agentsRef.current.length === 0) {
+          agentsRef.current = cached;
+          setAgents(cached);
+          setLoaded(true);
+        }
+      });
     }
     const ticket = requests.begin();
     void fetchAgents(httpClient, user)
       .then(next => {
         if (ticket.isLatest()) {
+          agentsRef.current = next;
           setAgents(next);
           setLoadError(null);
+          if (scope) {
+            void writeDataCache(scope, 'experts', next);
+          }
         }
       })
       .catch((error: unknown) => {
         if (ticket.isLatest()) {
           setLoadError(classifyLoadError(error));
+          // Cached rows stay on screen; say so in a dialog (throttled).
+          const now = Date.now();
+          if (agentsRef.current.length > 0 && now - lastAlertRef.current > 60_000) {
+            lastAlertRef.current = now;
+            Alert.alert(strings.loadError.title, strings.loadError.refreshFailed, [
+              { text: strings.common.cancel, style: 'cancel' },
+              { text: strings.loadError.retry, onPress: () => loadRef.current() },
+            ]);
+          }
         }
       })
       .finally(() => {
@@ -71,7 +100,10 @@ export default function ExpertsScreen() {
           setRefreshing(false);
         }
       });
-  }, [ready, user, httpClient, requests]);
+  }, [ready, user, httpClient, requests, baseUrl, strings]);
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
 
   // Re-read on focus: an expert started from its chat shows as running here.
   useFocusEffect(load);
