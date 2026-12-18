@@ -47,7 +47,7 @@ const LOCALES = Object.keys(localeNames) as Locale[];
 const BROWSER_STT = 'browser';
 const SWATCH = 28;
 const SWATCH_RING = 40;
-const PROJECT_URL = 'https://github.com/jubaoliang/OctopBot';
+const PROJECT_URL = 'https://github.com/HellyW/OctopBot';
 const ACKNOWLEDGED_UPDATE_KEY = 'update.acknowledgedTag';
 const REPORT_URL = `${PROJECT_URL}/issues/new`;
 

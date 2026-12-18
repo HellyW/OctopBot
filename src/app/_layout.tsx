@@ -23,12 +23,8 @@ import { AppDrawer } from '@/components/AppDrawer';
 import { ChatSwipeSurface } from '@/components/ChatSwipeSurface';
 import { DrawerEdgeGesture } from '@/components/DrawerEdgeGesture';
 import { ExpertPanel } from '@/components/ExpertPanel';
-import { drawerSection } from '@/utils/drawer-section';
-import {
-  DRAWER_SPRING,
-  sidePanelMainTransform,
-  type ChatSwipeSide,
-} from '@/utils/drawer-gesture';
+import { chatSwipeKind, drawerSection } from '@/utils/drawer-section';
+import { DRAWER_SPRING, sidePanelMainTransform, type ChatSwipeSide } from '@/utils/drawer-gesture';
 import { LaunchSplash } from '@/components/LaunchSplash';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { AuthProvider, useAuth } from '@/features/auth';
@@ -92,7 +88,6 @@ function RootNavigator() {
   const stackAnimation = useStackAnimation();
   const {
     drawerOpen,
-    drawerPresented,
     openDrawer,
     beginDrawerDrag,
     closeDrawer,
@@ -100,7 +95,6 @@ function RootNavigator() {
     drawerGroups,
     drawerActiveChat,
     expertOpen,
-    expertPresented,
     openExpert,
     beginExpertDrag,
     closeExpert,
@@ -171,10 +165,12 @@ function RootNavigator() {
   // screens keep the system back gesture; section roots keep the edge
   // strip below.
   const routeSegments: readonly string[] = segments;
-  const onChatThread =
-    routeSegments[0] === '(tabs)' && routeSegments[1] === 'chat' && routeSegments.length >= 3;
-  const onChatHome =
-    routeSegments[0] === '(tabs)' && routeSegments[1] === 'chat' && routeSegments.length <= 2;
+  // Landing segments count as the chat home (see chatSwipeKind): the
+  // swipe gesture mounts enabled on cold start, so the first rightward
+  // swipe works before any menu tap.
+  const swipeKind = chatSwipeKind(routeSegments);
+  const onChatThread = swipeKind === 'thread';
+  const onChatHome = swipeKind === 'home';
   const swipeCallbacks = useMemo(
     () => ({
       onDragStart: (side: ChatSwipeSide) =>
@@ -318,25 +314,25 @@ function RootNavigator() {
                 }}
               />
             ) : null}
-            {drawerPresented ? (
-              <AppDrawer
-                visible={drawerOpen}
-                progress={drawerProgress}
-                onClose={closeDrawer}
-                onDismissed={finishDrawerClose}
-                activeChat={drawerActiveChat}
-                onNavigate={navigate}
-                section={drawerSection(segments)}
-                accountName={user?.username ?? strings.me.notLoggedIn}
-                groups={drawerGroups}
-                onGroupPress={loadGroupThreads}
-                onThreadPress={openThread}
-                onThreadPin={pinThread}
-                onThreadRename={renameThread}
-                onThreadDelete={deleteThread}
-              />
-            ) : null}
-            {expertPresented && activeAgent ? (
+            {/* Pre-mounted closed: the first drag must not lazy-mount the
+                panel mid-gesture. Inert while closed (see AppDrawer). */}
+            <AppDrawer
+              visible={drawerOpen}
+              progress={drawerProgress}
+              onClose={closeDrawer}
+              onDismissed={finishDrawerClose}
+              activeChat={drawerActiveChat}
+              onNavigate={navigate}
+              section={drawerSection(segments)}
+              accountName={user?.username ?? strings.me.notLoggedIn}
+              groups={drawerGroups}
+              onGroupPress={loadGroupThreads}
+              onThreadPress={openThread}
+              onThreadPin={pinThread}
+              onThreadRename={renameThread}
+              onThreadDelete={deleteThread}
+            />
+            {activeAgent ? (
               <ExpertPanel
                 visible={expertOpen}
                 progress={expertProgress}

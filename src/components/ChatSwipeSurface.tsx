@@ -1,4 +1,7 @@
-import { useMemo, type ReactNode } from 'react';
+/* eslint-disable react-hooks/refs -- callbacksRef is only read inside the
+   stable wrappers scheduleOnRN invokes from gesture worklets, never during
+   render; the compiler lint cannot prove that deferral */
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { useWindowDimensions } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import {
@@ -68,6 +71,45 @@ export function ChatSwipeSurface({
   // 0 = undecided, 1 = drawer, -1 = expert; locked for the drag's life.
   const lockedSide = useSharedValue(0);
 
+  // The gesture object stays stable across the cold-start settle (insets,
+  // panel widths, the expert list arriving, callback identities): mutable
+  // inputs ride in refs / shared values instead of recreating the native
+  // handler, so the very first swipe — before any menu tap — is already
+  // attached. Only `enabled` and the header hit-slop rebuild it, on route
+  // and panel changes.
+  const callbacksRef = useRef({ onDragStart, onOpen, onCancel });
+  useEffect(() => {
+    callbacksRef.current = { onDragStart, onOpen, onCancel };
+  }, [onDragStart, onOpen, onCancel]);
+  const stableDragStart = useCallback(
+    (side: ChatSwipeSide) => callbacksRef.current.onDragStart(side),
+    [],
+  );
+  const stableOpen = useCallback((side: ChatSwipeSide) => callbacksRef.current.onOpen(side), []);
+  const stableCancel = useCallback(
+    (side: ChatSwipeSide) => callbacksRef.current.onCancel(side),
+    [],
+  );
+  const expertEnabledValue = useSharedValue(expertEnabled);
+  const drawerWidthValue = useSharedValue(drawerPanelWidth);
+  const expertWidthValue = useSharedValue(expertPanelWidth);
+  const reduceMotionValue = useSharedValue(reduceMotion);
+  useEffect(() => {
+    expertEnabledValue.set(expertEnabled);
+    drawerWidthValue.set(drawerPanelWidth);
+    expertWidthValue.set(expertPanelWidth);
+    reduceMotionValue.set(reduceMotion);
+  }, [
+    expertEnabled,
+    drawerPanelWidth,
+    expertPanelWidth,
+    reduceMotion,
+    expertEnabledValue,
+    drawerWidthValue,
+    expertWidthValue,
+    reduceMotionValue,
+  ]);
+
   const pan = useMemo(
     () =>
       Gesture.Pan()
@@ -87,16 +129,16 @@ export function ChatSwipeSurface({
           'worklet';
           if (lockedSide.get() === 0) {
             const side = chatSwipeSide(event.translationX, event.translationY);
-            if (side === null || (side === 'expert' && !expertEnabled)) {
+            if (side === null || (side === 'expert' && !expertEnabledValue.get())) {
               return;
             }
             lockedSide.set(side === 'drawer' ? 1 : -1);
-            scheduleOnRN(onDragStart, side);
+            scheduleOnRN(stableDragStart, side);
           }
           if (lockedSide.get() === 1) {
-            drawerProgress.set(drawerDragProgress(0, event.translationX, drawerPanelWidth));
+            drawerProgress.set(drawerDragProgress(0, event.translationX, drawerWidthValue.get()));
           } else {
-            expertProgress.set(drawerDragProgress(0, -event.translationX, expertPanelWidth));
+            expertProgress.set(drawerDragProgress(0, -event.translationX, expertWidthValue.get()));
           }
         })
         .onEnd(event => {
@@ -107,7 +149,7 @@ export function ChatSwipeSurface({
           }
           const side: ChatSwipeSide = locked === 1 ? 'drawer' : 'expert';
           const progress = locked === 1 ? drawerProgress : expertProgress;
-          const panelWidth = locked === 1 ? drawerPanelWidth : expertPanelWidth;
+          const panelWidth = locked === 1 ? drawerWidthValue.get() : expertWidthValue.get();
           const target = sidePanelSnapTarget(
             progress.get(),
             event.velocityX,
@@ -115,18 +157,18 @@ export function ChatSwipeSurface({
             locked === 1 ? 1 : -1,
           );
           if (target === 1) {
-            scheduleOnRN(onOpen, side);
+            scheduleOnRN(stableOpen, side);
             return;
           }
           const settle = (finished?: boolean) => {
             'worklet';
             if (finished) {
-              scheduleOnRN(onCancel, side);
+              scheduleOnRN(stableCancel, side);
             }
           };
           const openVelocity = event.velocityX * locked;
           progress.set(
-            reduceMotion
+            reduceMotionValue.get()
               ? withTiming(0, { duration: motion.state }, settle)
               : withSpring(0, { ...DRAWER_SPRING, velocity: openVelocity / panelWidth }, settle),
           );
@@ -146,27 +188,27 @@ export function ChatSwipeSurface({
               withSpring(0, DRAWER_SPRING, finished => {
                 'worklet';
                 if (finished) {
-                  scheduleOnRN(onCancel, side);
+                  scheduleOnRN(stableCancel, side);
                 }
               }),
             );
           } else {
-            scheduleOnRN(onCancel, side);
+            scheduleOnRN(stableCancel, side);
           }
         }),
     [
-      drawerPanelWidth,
       drawerProgress,
+      drawerWidthValue,
       enabled,
-      insets.top,
-      expertEnabled,
-      expertPanelWidth,
+      expertEnabledValue,
       expertProgress,
+      expertWidthValue,
+      insets.top,
       lockedSide,
-      onCancel,
-      onDragStart,
-      onOpen,
-      reduceMotion,
+      reduceMotionValue,
+      stableCancel,
+      stableDragStart,
+      stableOpen,
     ],
   );
 

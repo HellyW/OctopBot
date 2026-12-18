@@ -65,8 +65,9 @@ export function ExpertPanel({
   const reduceMotion = useReducedMotion();
   const dragStart = useSharedValue(1);
 
-  // Mounted closed for a swipe drag: do not run the close settle (which
-  // would unmount mid-drag) until the panel has actually been open.
+  // Pre-mounted closed so the first drag follows the finger without a
+  // lazy mount mid-gesture: do not run the close settle until the panel
+  // has actually been open.
   const wasVisible = useRef(false);
   useEffect(() => {
     if (visible) {
@@ -164,6 +165,11 @@ export function ExpertPanel({
   return (
     <View
       style={StyleSheet.absoluteFill}
+      // Pre-mounted closed: fully inert until requested open (see
+      // AppDrawer); the opening drag is owned by the surface gesture.
+      pointerEvents={visible ? 'auto' : 'none'}
+      accessibilityElementsHidden={!visible}
+      importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
       accessibilityViewIsModal={visible}
       onAccessibilityEscape={onClose}
     >

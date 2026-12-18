@@ -1,8 +1,12 @@
-import { useMemo } from 'react';
+/* eslint-disable react-hooks/refs -- callbacksRef is only read inside the
+   stable wrappers scheduleOnRN invokes from gesture worklets, never during
+   render; the compiler lint cannot prove that deferral */
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { StyleSheet, View, useWindowDimensions } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import {
   useReducedMotion,
+  useSharedValue,
   withSpring,
   withTiming,
   type SharedValue,
@@ -45,6 +49,23 @@ export function DrawerEdgeGesture({
   const reduceMotion = useReducedMotion();
   const panelWidth = drawerWidth(windowWidth, insets.left);
 
+  // Stable gesture object (see ChatSwipeSurface): callbacks and mutable
+  // inputs ride in refs / shared values so cold-start re-renders never
+  // recreate the native handler under the first edge swipe.
+  const callbacksRef = useRef({ onDragStart, onOpen, onCancel });
+  useEffect(() => {
+    callbacksRef.current = { onDragStart, onOpen, onCancel };
+  }, [onDragStart, onOpen, onCancel]);
+  const stableDragStart = useCallback(() => callbacksRef.current.onDragStart(), []);
+  const stableOpen = useCallback(() => callbacksRef.current.onOpen(), []);
+  const stableCancel = useCallback(() => callbacksRef.current.onCancel(), []);
+  const panelWidthValue = useSharedValue(panelWidth);
+  const reduceMotionValue = useSharedValue(reduceMotion);
+  useEffect(() => {
+    panelWidthValue.set(panelWidth);
+    reduceMotionValue.set(reduceMotion);
+  }, [panelWidth, reduceMotion, panelWidthValue, reduceMotionValue]);
+
   const pan = useMemo(
     () =>
       Gesture.Pan()
@@ -53,29 +74,33 @@ export function DrawerEdgeGesture({
         .failOffsetY([-16, 16])
         .onStart(() => {
           'worklet';
-          scheduleOnRN(onDragStart);
+          scheduleOnRN(stableDragStart);
         })
         .onUpdate(event => {
           'worklet';
-          progress.set(drawerDragProgress(0, event.translationX, panelWidth));
+          progress.set(drawerDragProgress(0, event.translationX, panelWidthValue.get()));
         })
         .onEnd(event => {
           'worklet';
-          const target = drawerSnapTarget(progress.get(), event.velocityX, panelWidth);
+          const target = drawerSnapTarget(progress.get(), event.velocityX, panelWidthValue.get());
           if (target === 1) {
-            scheduleOnRN(onOpen);
+            scheduleOnRN(stableOpen);
             return;
           }
           const settle = (finished?: boolean) => {
             'worklet';
             if (finished) {
-              scheduleOnRN(onCancel);
+              scheduleOnRN(stableCancel);
             }
           };
           progress.set(
-            reduceMotion
+            reduceMotionValue.get()
               ? withTiming(0, { duration: motion.state }, settle)
-              : withSpring(0, { ...DRAWER_SPRING, velocity: event.velocityX / panelWidth }, settle),
+              : withSpring(
+                  0,
+                  { ...DRAWER_SPRING, velocity: event.velocityX / panelWidthValue.get() },
+                  settle,
+                ),
           );
         })
         .onFinalize((_event, success) => {
@@ -86,13 +111,13 @@ export function DrawerEdgeGesture({
               withSpring(0, DRAWER_SPRING, finished => {
                 'worklet';
                 if (finished) {
-                  scheduleOnRN(onCancel);
+                  scheduleOnRN(stableCancel);
                 }
               }),
             );
           }
         }),
-    [onCancel, onDragStart, onOpen, panelWidth, progress, reduceMotion],
+    [panelWidthValue, progress, reduceMotionValue, stableCancel, stableDragStart, stableOpen],
   );
 
   return (

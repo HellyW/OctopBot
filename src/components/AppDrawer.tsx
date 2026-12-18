@@ -237,9 +237,17 @@ export function AppDrawer({
   // Groups whose full thread list the reader asked for.
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState('');
-  // Date sections are counted from when the drawer opened; it remounts on
-  // every open, so the boundaries are never more than one session old.
-  const [now] = useState(() => Date.now());
+  // Date sections are counted from when the drawer opened. The panel
+  // stays mounted between opens, so refresh the clock while it is open
+  // (a midnight crossed with the drawer up still relabels sections).
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!visible) {
+      return;
+    }
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, [visible]);
   const searching = query.trim().length > 0;
   const unreadTotal = countUnreadThreads(groups);
   const searchRef = useRef<ComponentRef<typeof SearchField>>(null);
@@ -262,8 +270,9 @@ export function AppDrawer({
     [groups, query, strings.chat.newThread],
   );
 
-  // Mounted closed for an edge drag: do not run the close settle (which
-  // would unmount mid-drag) until the drawer has actually been open.
+  // Pre-mounted closed so the first drag follows the finger without a
+  // lazy mount mid-gesture: do not run the close settle until the drawer
+  // has actually been open.
   const wasVisible = useRef(false);
   useEffect(() => {
     if (visible) {
@@ -280,8 +289,12 @@ export function AppDrawer({
     if (!wasVisible.current) {
       return;
     }
-    // The search keyboard must not outlive the panel.
+    // The search keyboard must not outlive the panel, and the next open
+    // starts unfiltered with groups folded, as a fresh mount did.
     Keyboard.dismiss();
+    setQuery('');
+    setExpandedByAgent({});
+    setRevealed({});
     const settle = (finished?: boolean) => {
       'worklet';
       if (finished) {
@@ -370,6 +383,13 @@ export function AppDrawer({
     // gesture (two-finger Z) closes it.
     <View
       style={StyleSheet.absoluteFill}
+      // Pre-mounted closed: fully inert until requested open, so the
+      // scrim never eats touches (or VoiceOver focus) meant for the
+      // conversation. During an opening drag the surface gesture owns
+      // the touch; this overlay only takes input once open.
+      pointerEvents={visible ? 'auto' : 'none'}
+      accessibilityElementsHidden={!visible}
+      importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
       accessibilityViewIsModal={visible}
       onAccessibilityEscape={onClose}
     >
