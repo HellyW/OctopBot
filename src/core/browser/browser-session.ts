@@ -178,3 +178,79 @@ export type BrowserInputEvent =
   | { type: 'tab_close'; tab_id: string }
   | { type: 'tab_new' }
   | { type: 'resize'; width: number; height: number };
+
+/**
+ * Remote viewport fitted to the on-screen box: same aspect (no letterbox
+ * bars wasting half a portrait phone), long edge capped so frames stay
+ * light, short edge floored so pages keep a usable layout width.
+ */
+export function viewportForBox(box: { width: number; height: number }): {
+  width: number;
+  height: number;
+} {
+  if (box.width <= 0 || box.height <= 0) {
+    return { width: 1280, height: 800 };
+  }
+  const aspect = box.width / box.height;
+  const longEdge = 1280;
+  let width = aspect >= 1 ? longEdge : Math.round(longEdge * aspect);
+  let height = aspect >= 1 ? Math.round(longEdge / aspect) : longEdge;
+  width = Math.max(360, width);
+  height = Math.max(360, height);
+  const even = (value: number) => value - (value % 2);
+  return { width: even(width), height: even(height) };
+}
+
+/** Pinch-zoom transform applied to the frame inside its box. */
+export interface FrameZoom {
+  scale: number;
+  /** Translation of the frame centre, in box points. */
+  tx: number;
+  ty: number;
+}
+
+export const IDENTITY_ZOOM: FrameZoom = { scale: 1, tx: 0, ty: 0 };
+
+export function clampZoom(zoom: FrameZoom, box: { width: number; height: number }): FrameZoom {
+  const scale = Math.min(4, Math.max(1, zoom.scale));
+  const maxTx = (box.width * (scale - 1)) / 2;
+  const maxTy = (box.height * (scale - 1)) / 2;
+  const clamp = (value: number, max: number) => Math.min(max, Math.max(-max, value));
+  return { scale, tx: clamp(zoom.tx, maxTx), ty: clamp(zoom.ty, maxTy) };
+}
+
+/** Touch → viewport under a pinch-zoom transform (inverse of the render). */
+export function zoomedTouchToViewport(
+  touch: { x: number; y: number },
+  box: { width: number; height: number },
+  viewport: { width: number; height: number },
+  zoom: FrameZoom,
+): { x: number; y: number } | null {
+  if (zoom.scale <= 1) {
+    return frameTouchToViewport(touch, box, viewport);
+  }
+  const unzoomed = {
+    x: (touch.x - box.width / 2 - zoom.tx) / zoom.scale + box.width / 2,
+    y: (touch.y - box.height / 2 - zoom.ty) / zoom.scale + box.height / 2,
+  };
+  return frameTouchToViewport(unzoomed, box, viewport);
+}
+
+/**
+ * Live-typing diff: what to delete and insert so the remote field follows
+ * the local one keystroke by keystroke (IME composition included, since
+ * only the committed string is compared).
+ */
+export function typingDiff(previous: string, next: string): { backspaces: number; text: string } {
+  let prefix = 0;
+  const limit = Math.min(previous.length, next.length);
+  while (prefix < limit && previous[prefix] === next[prefix]) {
+    prefix += 1;
+  }
+  return { backspaces: previous.length - prefix, text: next.slice(prefix) };
+}
+
+/** Reconnect backoff: quick first retry, then easing off, capped. */
+export function reconnectDelayMs(attempt: number): number {
+  return Math.min(15000, 800 * 2 ** Math.max(0, attempt));
+}

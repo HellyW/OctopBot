@@ -1,5 +1,10 @@
 import {
+  clampZoom,
   frameTouchToViewport,
+  reconnectDelayMs,
+  typingDiff,
+  viewportForBox,
+  zoomedTouchToViewport,
   isBrowserToolName,
   normalizeBrowserUrl,
   parseBrowserStreamMessage,
@@ -104,5 +109,52 @@ describe('frameTouchToViewport', () => {
 
   it('refuses degenerate geometry', () => {
     expect(frameTouchToViewport({ x: 0, y: 0 }, { width: 0, height: 10 }, viewport)).toBeNull();
+  });
+});
+
+describe('viewportForBox', () => {
+  it('fits a portrait phone without letterbox waste', () => {
+    const viewport = viewportForBox({ width: 390, height: 700 });
+    expect(viewport.height).toBe(1280);
+    expect(viewport.width / viewport.height).toBeCloseTo(390 / 700, 1);
+  });
+  it('caps landscape at the long edge and floors tiny boxes', () => {
+    expect(viewportForBox({ width: 1200, height: 600 })).toEqual({ width: 1280, height: 640 });
+    expect(viewportForBox({ width: 0, height: 0 })).toEqual({ width: 1280, height: 800 });
+  });
+});
+
+describe('zoom mapping', () => {
+  const box = { width: 400, height: 800 };
+  const viewport = { width: 720, height: 1280 };
+  it('centre stays centre at any zoom', () => {
+    expect(
+      zoomedTouchToViewport({ x: 200, y: 400 }, box, viewport, { scale: 2, tx: 0, ty: 0 }),
+    ).toEqual({ x: 360, y: 640 });
+  });
+  it('clamps scale and pan to the frame edges', () => {
+    expect(clampZoom({ scale: 9, tx: 9999, ty: -9999 }, box)).toEqual({
+      scale: 4,
+      tx: 600,
+      ty: -1200,
+    });
+    expect(clampZoom({ scale: 0.5, tx: 10, ty: 10 }, box).scale).toBe(1);
+  });
+});
+
+describe('typingDiff', () => {
+  it('appends, deletes and rewrites by common prefix', () => {
+    expect(typingDiff('hel', 'hello')).toEqual({ backspaces: 0, text: 'lo' });
+    expect(typingDiff('hello', 'hel')).toEqual({ backspaces: 2, text: '' });
+    expect(typingDiff('abc', 'axc')).toEqual({ backspaces: 2, text: 'xc' });
+    expect(typingDiff('', '')).toEqual({ backspaces: 0, text: '' });
+  });
+});
+
+describe('reconnectDelayMs', () => {
+  it('backs off exponentially with a cap', () => {
+    expect(reconnectDelayMs(0)).toBe(800);
+    expect(reconnectDelayMs(3)).toBe(6400);
+    expect(reconnectDelayMs(20)).toBe(15000);
   });
 });
