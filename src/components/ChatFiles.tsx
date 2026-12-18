@@ -1,8 +1,17 @@
 import { useState } from 'react';
 import { ActivityIndicator, Alert, StyleSheet, Text, View } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import Animated, {
+  runOnJS,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
 import Svg, { Path } from 'react-native-svg';
 
-import { ArtifactImage, type BubbleImage } from '@/components/ChatPieces';
+import type { BubbleImage } from '@/components/ChatPieces';
+import { RemoteImage } from '@/platform/remote-image';
 import { PressableScale } from '@/components/PressableScale';
 import {
   cacheFileName,
@@ -21,9 +30,11 @@ import {
   cachedFileSize,
   fetchToCache,
   openFile,
+  shareFile,
   type FileSource,
 } from '@/platform/file-opener';
 import { haptics } from '@/platform/haptics';
+import { stackDragPosition, stackSnapIndex, stackTransform } from '@/utils/file-stack';
 import { continuousCorners, layout, radius, typeScale, useTokens, type ThemeTokens } from '@/theme';
 
 /** How this session reaches its server's files. */
@@ -74,7 +85,7 @@ export function fileErrorMessage(cause: unknown, strings: Dict): string {
   return reason === 'no-app' ? strings.chat.fileNoApp : strings.chat.fileDownloadFailed;
 }
 
-/** Files under an assistant reply: pictures as themselves, then file cards. */
+/** Files under an assistant reply: one small card, or a fan-fold stack. */
 export function AssistantFiles({
   files,
   access,
@@ -84,34 +95,301 @@ export function AssistantFiles({
   access: FileAccess;
   onOpenImage: (image: ViewerImage) => void;
 }) {
-  const { t: strings } = useI18n();
-  const images = files.filter(file => file.kind === 'image');
-  const others = files.filter(file => file.kind !== 'image');
+  if (files.length === 0) {
+    return null;
+  }
   return (
     <View style={styles.files} testID="chat-assistant-files">
-      {images.length > 0 ? (
-        <View style={styles.imageRow}>
-          {images.map(file => {
-            const image = viewerImageFor(file, access, file.name || strings.chat.image);
-            return (
-              <PressableScale
-                key={file.key}
-                accessibilityRole="imagebutton"
-                accessibilityLabel={image.label}
-                accessibilityHint={strings.chat.imageOpenHint}
-                testID="chat-file-image"
-                onPress={() => onOpenImage(image)}
-              >
-                <ArtifactImage uri={image.uri} headers={image.headers} />
-              </PressableScale>
-            );
-          })}
-        </View>
-      ) : null}
-      {others.map(file => (
-        <FileCard key={file.key} file={file} access={access} />
-      ))}
+      {files.length === 1 ? (
+        <SingleFileCard file={files[0]} access={access} onOpenImage={onOpenImage} />
+      ) : (
+        <FileFanStack files={files} access={access} onOpenImage={onOpenImage} />
+      )}
     </View>
+  );
+}
+
+/** Open (or preview) one file: pictures full-screen, the rest via the system. */
+function useOpenFile(access: FileAccess, onOpenImage: (image: ViewerImage) => void) {
+  const { t: strings } = useI18n();
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const open = (file: ChatFile) => {
+    if (busyKey) {
+      return;
+    }
+    haptics.selection();
+    if (file.kind === 'image') {
+      onOpenImage(viewerImageFor(file, access, file.name || strings.chat.image));
+      return;
+    }
+    const source = fileSourceFor(file, access);
+    setBusyKey(file.key);
+    void fetchToCache(source)
+      .then(() => openFile(source))
+      .catch((cause: unknown) => {
+        haptics.notify('error');
+        Alert.alert(strings.chat.fileOpenFailed, fileErrorMessage(cause, strings));
+      })
+      .finally(() => setBusyKey(null));
+  };
+  const share = (file: ChatFile) => {
+    haptics.selection();
+    void shareFile(fileSourceFor(file, access)).catch((cause: unknown) => {
+      Alert.alert(strings.chat.fileOpenFailed, fileErrorMessage(cause, strings));
+    });
+  };
+  return { open, share, busyKey };
+}
+
+/** The face of one file card: picture itself, or glyph + name + detail. */
+function FileCardFace({
+  file,
+  access,
+  busy,
+}: {
+  file: ChatFile;
+  access: FileAccess;
+  busy?: boolean;
+}) {
+  const t = useTokens();
+  const { t: strings } = useI18n();
+  const name = file.name || strings.chat.fileGeneric;
+  const typeLabel = fileTypeLabel(file.name);
+  const detail = busy ? strings.chat.fileOpening : (typeLabel ?? strings.chat.fileGeneric);
+  if (file.kind === 'image') {
+    const image = viewerImageFor(file, access, name);
+    return (
+      <View style={styles.face}>
+        <RemoteImage
+          uri={image.uri}
+          headers={image.headers}
+          style={styles.thumb}
+          contentFit="cover"
+        />
+        <View style={[styles.faceBar, { backgroundColor: t.surface }]}>
+          <Text numberOfLines={1} style={[styles.cardName, { color: t.textPrimary }]}>
+            {middleTruncate(name)}
+          </Text>
+          <Text numberOfLines={1} style={[styles.cardDetail, { color: t.textSecondary }]}>
+            {detail}
+          </Text>
+        </View>
+      </View>
+    );
+  }
+  return (
+    <View style={[styles.face, styles.faceDoc, { backgroundColor: t.surface }]}>
+      <FileGlyph kind={file.kind} label={typeLabel ?? ''} />
+      <View style={styles.cardText}>
+        <Text numberOfLines={2} style={[styles.cardName, { color: t.textPrimary }]}>
+          {middleTruncate(name)}
+        </Text>
+        <Text numberOfLines={1} style={[styles.cardDetail, { color: t.textSecondary }]}>
+          {detail}
+        </Text>
+      </View>
+      {file.kind === 'video' ? (
+        <Text style={[styles.playMark, { color: t.textSecondary }]}>▶</Text>
+      ) : null}
+      {busy ? <ActivityIndicator size="small" color={t.textSecondary} /> : null}
+    </View>
+  );
+}
+
+/** One file as a small window card; tap previews, long-press shares. */
+function SingleFileCard({
+  file,
+  access,
+  onOpenImage,
+}: {
+  file: ChatFile;
+  access: FileAccess;
+  onOpenImage: (image: ViewerImage) => void;
+}) {
+  const t = useTokens();
+  const { t: strings } = useI18n();
+  const { open, share, busyKey } = useOpenFile(access, onOpenImage);
+  const name = file.name || strings.chat.fileGeneric;
+  return (
+    <PressableScale
+      accessibilityRole="button"
+      accessibilityLabel={name}
+      accessibilityHint={strings.chat.fileStackHint}
+      testID="chat-file-card"
+      onPress={() => open(file)}
+      onLongPress={() => share(file)}
+      style={[styles.single, continuousCorners, { borderColor: t.borderSubtle }]}
+    >
+      <FileCardFace file={file} access={access} busy={busyKey === file.key} />
+    </PressableScale>
+  );
+}
+
+/**
+ * Several files as a fan-fold stack: neighbours peek out rotated behind
+ * the front card, a horizontal swipe switches (follow-finger, spring
+ * snap), tap views the front file, and the count chip expands to a list.
+ * The pan only activates on clear horizontal intent, so the thread's
+ * drawer/expert swipes and vertical scrolling keep their territory —
+ * starting on the stack, the stack wins the horizontal axis.
+ */
+function FileFanStack({
+  files,
+  access,
+  onOpenImage,
+}: {
+  files: ChatFile[];
+  access: FileAccess;
+  onOpenImage: (image: ViewerImage) => void;
+}) {
+  const t = useTokens();
+  const { t: strings } = useI18n();
+  const reduceMotion = useReducedMotion();
+  const { open, share, busyKey } = useOpenFile(access, onOpenImage);
+  const [index, setIndex] = useState(0);
+  const [expanded, setExpanded] = useState(false);
+  const position = useSharedValue(0);
+  const front = files[Math.min(index, files.length - 1)];
+
+  const settle = (next: number) => {
+    setIndex(next);
+    haptics.selection();
+  };
+
+  const pan = Gesture.Pan()
+    .activeOffsetX([-14, 14])
+    .failOffsetY([-16, 16])
+    .onUpdate(event => {
+      position.value = stackDragPosition(index, files.length, event.translationX);
+    })
+    .onEnd(event => {
+      const next = stackSnapIndex(index, files.length, event.translationX, event.velocityX);
+      position.value = reduceMotion
+        ? next
+        : withSpring(next, { damping: 30, stiffness: 320, velocity: -event.velocityX / 160 });
+      if (next !== index) {
+        runOnJS(settle)(next);
+      }
+    })
+    .onFinalize((_event, success) => {
+      if (!success) {
+        position.value = reduceMotion ? index : withSpring(index, { damping: 30, stiffness: 320 });
+      }
+    });
+
+  if (expanded) {
+    return (
+      <View style={styles.expanded} testID="chat-file-stack-expanded">
+        {files.map(file => (
+          <SingleFileCard key={file.key} file={file} access={access} onOpenImage={onOpenImage} />
+        ))}
+        <PressableScale
+          accessibilityRole="button"
+          accessibilityLabel={strings.chat.fileShowLess}
+          onPress={() => setExpanded(false)}
+          style={styles.expandChip}
+        >
+          <Text style={[styles.expandText, { color: t.accent }]}>{strings.chat.fileShowLess}</Text>
+        </PressableScale>
+      </View>
+    );
+  }
+
+  return (
+    <View testID="chat-file-stack">
+      <GestureDetector gesture={pan}>
+        <Animated.View style={styles.stack}>
+          {files.map((file, i) => (
+            <FanCard
+              key={file.key}
+              file={file}
+              access={access}
+              offsetIndex={i}
+              position={position}
+              busy={busyKey === file.key}
+              isFront={i === index}
+              onPress={() => open(front)}
+              onLongPress={() => share(front)}
+              label={`${front.name || strings.chat.fileGeneric}, ${strings.chat.filePosition(index + 1, files.length)}`}
+              hint={strings.chat.fileStackHint}
+            />
+          ))}
+          <View style={[styles.countBadge, { backgroundColor: t.accent }]}>
+            <Text style={[styles.countText, { color: t.fileBandInk }]}>
+              {index + 1}/{files.length}
+            </Text>
+          </View>
+        </Animated.View>
+      </GestureDetector>
+      <View style={styles.stackMeta}>
+        <Text numberOfLines={1} style={[styles.cardDetail, { color: t.textSecondary }]}>
+          {strings.chat.fileCount(files.length)}
+        </Text>
+        <PressableScale
+          accessibilityRole="button"
+          accessibilityLabel={strings.chat.fileShowAll}
+          onPress={() => setExpanded(true)}
+          hitSlop={12}
+        >
+          <Text style={[styles.expandText, { color: t.accent }]}>{strings.chat.fileShowAll}</Text>
+        </PressableScale>
+      </View>
+    </View>
+  );
+}
+
+function FanCard({
+  file,
+  access,
+  offsetIndex,
+  position,
+  busy,
+  isFront,
+  onPress,
+  onLongPress,
+  label,
+  hint,
+}: {
+  file: ChatFile;
+  access: FileAccess;
+  offsetIndex: number;
+  position: { value: number };
+  busy: boolean;
+  isFront: boolean;
+  onPress: () => void;
+  onLongPress: () => void;
+  label: string;
+  hint: string;
+}) {
+  const t = useTokens();
+  const animated = useAnimatedStyle(() => {
+    const transform = stackTransform(offsetIndex - position.value);
+    return {
+      opacity: transform.opacity,
+      zIndex: transform.zIndex,
+      transform: [
+        { translateX: transform.translateX },
+        { rotate: `${transform.rotate}deg` },
+        { scale: transform.scale },
+      ],
+    };
+  });
+  return (
+    <Animated.View style={[styles.fanCard, animated]} pointerEvents={isFront ? 'auto' : 'none'}>
+      <PressableScale
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityHint={hint}
+        accessibilityElementsHidden={!isFront}
+        importantForAccessibility={isFront ? 'auto' : 'no-hide-descendants'}
+        testID={isFront ? 'chat-file-stack-front' : undefined}
+        onPress={onPress}
+        onLongPress={onLongPress}
+        style={[styles.single, styles.fanFace, continuousCorners, { borderColor: t.borderSubtle }]}
+      >
+        <FileCardFace file={file} access={access} busy={busy} />
+      </PressableScale>
+    </Animated.View>
   );
 }
 
@@ -268,10 +546,84 @@ const styles = StyleSheet.create({
     gap: 8,
     marginTop: 4,
   },
-  imageRow: {
+  single: {
+    alignSelf: 'flex-start',
+    width: 248,
+    borderRadius: radius.actionCard,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  face: {
+    width: '100%',
+  },
+  thumb: {
+    width: '100%',
+    height: 138,
+  },
+  faceBar: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    gap: 2,
+  },
+  faceDoc: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 84,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  playMark: {
+    ...typeScale.headline,
+  },
+  stack: {
+    width: 248,
+    height: 196,
+    alignSelf: 'flex-start',
+  },
+  fanCard: {
+    position: 'absolute',
+    top: 8,
+    left: 0,
+  },
+  fanFace: {
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.14,
+    shadowRadius: 10,
+    elevation: 3,
+  },
+  countBadge: {
+    position: 'absolute',
+    top: 0,
+    right: -6,
+    zIndex: 200,
+    borderRadius: radius.pill,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  countText: {
+    ...typeScale.caption1,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  stackMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
+    marginTop: 6,
+    minHeight: layout.hitTarget,
+  },
+  expanded: {
     gap: 8,
+  },
+  expandChip: {
+    alignSelf: 'flex-start',
+    minHeight: layout.hitTarget,
+    justifyContent: 'center',
+  },
+  expandText: {
+    ...typeScale.subheadline,
+    fontWeight: '600',
   },
   card: {
     flexDirection: 'row',

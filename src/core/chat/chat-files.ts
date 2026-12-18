@@ -13,7 +13,15 @@ import type { HistoryMessage, TurnAttachment } from '../api/types';
 
 /** What a file card's glyph says about the file. */
 export type FileKind =
-  'pdf' | 'word' | 'spreadsheet' | 'presentation' | 'archive' | 'image' | 'other';
+  | 'pdf'
+  | 'word'
+  | 'spreadsheet'
+  | 'presentation'
+  | 'archive'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'other';
 
 /** One file under an assistant reply. */
 export interface ChatFile {
@@ -81,6 +89,18 @@ const EXTENSION_KINDS: Record<string, FileKind> = {
   heic: 'image',
   heif: 'image',
   bmp: 'image',
+  mp4: 'video',
+  mov: 'video',
+  webm: 'video',
+  mkv: 'video',
+  avi: 'video',
+  m4v: 'video',
+  mp3: 'audio',
+  m4a: 'audio',
+  wav: 'audio',
+  ogg: 'audio',
+  flac: 'audio',
+  aac: 'audio',
 };
 
 /** File kind from the name first (what the user sees), then the MIME type. */
@@ -96,6 +116,12 @@ export function fileKindOf(name: string, mime?: string): FileKind {
   // SVG can carry script; it is never drawn inline, only offered as a file.
   if (type.startsWith('image/') && type !== 'image/svg+xml') {
     return 'image';
+  }
+  if (type.startsWith('video/')) {
+    return 'video';
+  }
+  if (type.startsWith('audio/')) {
+    return 'audio';
   }
   if (type.includes('wordprocessing') || type === 'application/msword') {
     return 'word';
@@ -225,7 +251,14 @@ export function hashKey(text: string): string {
 function kindFromServer(serverKind: string | undefined, name: string, mime?: string): FileKind {
   const kind = fileKindOf(name, mime);
   // An unnamed picture with no MIME still is a picture.
-  return serverKind === 'image' && kind === 'other' && !mime ? 'image' : kind;
+  if (
+    kind === 'other' &&
+    !mime &&
+    (serverKind === 'image' || serverKind === 'video' || serverKind === 'audio')
+  ) {
+    return serverKind;
+  }
+  return kind;
 }
 
 /**

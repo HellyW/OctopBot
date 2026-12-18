@@ -277,7 +277,8 @@ describe('chatFilesFromHistory', () => {
       },
       'main',
     );
-    expect(video.kind).toBe('other');
+    expect(video.kind).toBe('video');
+    expect(audio.kind).toBe('audio');
     expect(video.url).toContain('/media/preview?');
     expect(audio.url).toContain('/media/preview?');
     expect(svg.kind).not.toBe('image');
