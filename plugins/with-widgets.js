@@ -191,16 +191,23 @@ function withIosWidgetTarget(config) {
 }
 
 function withWidgets(config) {
-  config = withEntitlementsPlist(config, modConfig => {
-    const key = 'com.apple.security.application-groups';
-    const existing = modConfig.modResults[key];
-    const groups = Array.isArray(existing) ? existing : [];
-    if (!groups.includes(APP_GROUP)) {
-      modConfig.modResults[key] = [...groups, APP_GROUP];
-    }
-    return modConfig;
-  });
-  config = withIosWidgetTarget(config);
+  // iOS widget target is opt-in: free Apple ID re-signing counts each
+  // appex against the 3-app limit and cannot provision the App Group
+  // entitlement, which made the unsigned IPA uninstallable. Set
+  // OCTOPBOT_IOS_EXTENSIONS=1 at prebuild to bring the widget back.
+  // eslint-disable-next-line no-undef -- config plugins run in Node
+  if (process.env.OCTOPBOT_IOS_EXTENSIONS === '1') {
+    config = withEntitlementsPlist(config, modConfig => {
+      const key = 'com.apple.security.application-groups';
+      const existing = modConfig.modResults[key];
+      const groups = Array.isArray(existing) ? existing : [];
+      if (!groups.includes(APP_GROUP)) {
+        modConfig.modResults[key] = [...groups, APP_GROUP];
+      }
+      return modConfig;
+    });
+    config = withIosWidgetTarget(config);
+  }
   config = withAndroidManifest(config, modConfig => {
     modConfig.modResults = addWidgetReceiver(modConfig.modResults);
     return modConfig;

@@ -158,4 +158,18 @@ else
   rm -f "$OUT_IPA"
   (cd "$PAYLOAD_STAGING" && zip -qry "$OUT_IPA" Payload)
   echo "==> Built unsigned IPA: $OUT_IPA"
+
+  # Lite variant without app extensions: free Apple ID re-signing counts
+  # each appex against the 3-app limit and cannot provision the App Group
+  # entitlement the widget/share extension need, so installs fail with a
+  # generic "unable to install" prompt. The lite package keeps every
+  # in-app feature; only the widget and share extension are absent.
+  APP_BUNDLE="$(find "$PAYLOAD_STAGING/Payload" -maxdepth 1 -name '*.app' | head -n 1)"
+  if [[ -d "$APP_BUNDLE/PlugIns" ]]; then
+    rm -rf "$APP_BUNDLE/PlugIns"
+    LITE_IPA="$OUTPUT_DIR/octopbot-${VERSION}-ios-unsigned-lite.ipa"
+    rm -f "$LITE_IPA"
+    (cd "$PAYLOAD_STAGING" && zip -qry "$LITE_IPA" Payload)
+    echo "==> Built unsigned lite IPA (no extensions): $LITE_IPA"
+  fi
 fi
