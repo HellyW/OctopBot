@@ -25,14 +25,15 @@ import {
 } from '@/core/chat/chat-files';
 import { useI18n } from '@/i18n/I18nProvider';
 import type { Dict } from '@/i18n/strings';
+import { isPreviewableFile } from '@/core/chat/file-preview';
 import {
   FileOpenError,
   cachedFileSize,
   fetchToCache,
-  openFile,
   shareFile,
   type FileSource,
 } from '@/platform/file-opener';
+import { FilePreview, type FilePreviewTarget } from '@/platform/file-preview';
 import { haptics } from '@/platform/haptics';
 import { stackDragPosition, stackSnapIndex, stackTransform } from '@/utils/file-stack';
 import { continuousCorners, layout, radius, typeScale, useTokens, type ThemeTokens } from '@/theme';
@@ -95,22 +96,79 @@ export function AssistantFiles({
   access: FileAccess;
   onOpenImage: (image: ViewerImage) => void;
 }) {
+  const { preview, closePreview, sharePreview } = useFilePreview();
   if (files.length === 0) {
     return null;
   }
   return (
     <View style={styles.files} testID="chat-assistant-files">
       {files.length === 1 ? (
-        <SingleFileCard file={files[0]} access={access} onOpenImage={onOpenImage} />
+        <SingleFileCard
+          file={files[0]}
+          access={access}
+          onOpenImage={onOpenImage}
+          onPreview={preview.show}
+        />
       ) : (
-        <FileFanStack files={files} access={access} onOpenImage={onOpenImage} />
+        <FileFanStack
+          files={files}
+          access={access}
+          onOpenImage={onOpenImage}
+          onPreview={preview.show}
+        />
       )}
+      {preview.target ? (
+        <FilePreview
+          target={preview.target}
+          closeLabel={preview.closeLabel}
+          shareLabel={preview.shareLabel}
+          unsupportedLabel={preview.unsupportedLabel}
+          onShare={sharePreview}
+          onClose={closePreview}
+        />
+      ) : null}
     </View>
   );
 }
 
-/** Open (or preview) one file: pictures full-screen, the rest via the system. */
-function useOpenFile(access: FileAccess, onOpenImage: (image: ViewerImage) => void) {
+interface PreviewState {
+  target: FilePreviewTarget;
+  source: FileSource;
+}
+
+/** Tap-to-preview state: the preview sheet first, sharing inside it. */
+function useFilePreview() {
+  const { t: strings } = useI18n();
+  const [state, setState] = useState<PreviewState | null>(null);
+  const show = (target: FilePreviewTarget, source: FileSource) => setState({ target, source });
+  const sharePreview = () => {
+    if (!state) {
+      return;
+    }
+    haptics.selection();
+    void shareFile(state.source).catch((cause: unknown) => {
+      Alert.alert(strings.chat.fileOpenFailed, fileErrorMessage(cause, strings));
+    });
+  };
+  return {
+    preview: {
+      target: state?.target ?? null,
+      show,
+      closeLabel: strings.common.close,
+      shareLabel: strings.chat.fileShare,
+      unsupportedLabel: strings.chat.filePreviewUnsupported,
+    },
+    closePreview: () => setState(null),
+    sharePreview,
+  };
+}
+
+/** Preview one file: pictures full-screen, the rest in the preview sheet. */
+function useOpenFile(
+  access: FileAccess,
+  onOpenImage: (image: ViewerImage) => void,
+  onPreview: (target: FilePreviewTarget, source: FileSource) => void,
+) {
   const { t: strings } = useI18n();
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const open = (file: ChatFile) => {
@@ -125,7 +183,16 @@ function useOpenFile(access: FileAccess, onOpenImage: (image: ViewerImage) => vo
     const source = fileSourceFor(file, access);
     setBusyKey(file.key);
     void fetchToCache(source)
-      .then(() => openFile(source))
+      .then(cached => {
+        onPreview(
+          {
+            uri: cached.uri,
+            name: file.name || strings.chat.fileGeneric,
+            previewable: isPreviewableFile(source.fileName, source.mimeType),
+          },
+          source,
+        );
+      })
       .catch((cause: unknown) => {
         haptics.notify('error');
         Alert.alert(strings.chat.fileOpenFailed, fileErrorMessage(cause, strings));
@@ -205,14 +272,16 @@ function SingleFileCard({
   file,
   access,
   onOpenImage,
+  onPreview,
 }: {
   file: ChatFile;
   access: FileAccess;
   onOpenImage: (image: ViewerImage) => void;
+  onPreview: (target: FilePreviewTarget, source: FileSource) => void;
 }) {
   const t = useTokens();
   const { t: strings } = useI18n();
-  const { open, share, busyKey } = useOpenFile(access, onOpenImage);
+  const { open, share, busyKey } = useOpenFile(access, onOpenImage, onPreview);
   const name = file.name || strings.chat.fileGeneric;
   return (
     <PressableScale
@@ -241,15 +310,17 @@ function FileFanStack({
   files,
   access,
   onOpenImage,
+  onPreview,
 }: {
   files: ChatFile[];
   access: FileAccess;
   onOpenImage: (image: ViewerImage) => void;
+  onPreview: (target: FilePreviewTarget, source: FileSource) => void;
 }) {
   const t = useTokens();
   const { t: strings } = useI18n();
   const reduceMotion = useReducedMotion();
-  const { open, share, busyKey } = useOpenFile(access, onOpenImage);
+  const { open, share, busyKey } = useOpenFile(access, onOpenImage, onPreview);
   const [index, setIndex] = useState(0);
   const [expanded, setExpanded] = useState(false);
   const position = useSharedValue(0);
@@ -285,7 +356,7 @@ function FileFanStack({
     return (
       <View style={styles.expanded} testID="chat-file-stack-expanded">
         {files.map(file => (
-          <SingleFileCard key={file.key} file={file} access={access} onOpenImage={onOpenImage} />
+          <SingleFileCard key={file.key} file={file} access={access} onOpenImage={onOpenImage} onPreview={onPreview} />
         ))}
         <PressableScale
           accessibilityRole="button"
@@ -414,6 +485,7 @@ export function FileCard({
   // A copy opened before is already on disk; its size costs no request.
   const [size, setSize] = useState(() => cachedFileSize(source));
   const [busy, setBusy] = useState(false);
+  const { preview, closePreview, sharePreview } = useFilePreview();
   const name = file.name || strings.chat.fileGeneric;
   const typeLabel = fileTypeLabel(file.name);
   const detail = [typeLabel ?? strings.chat.fileGeneric, size ? formatFileSize(size) : null]
@@ -429,7 +501,14 @@ export function FileCard({
     void fetchToCache(source)
       .then(cached => {
         setSize(cached.size);
-        return openFile(source);
+        preview.show(
+          {
+            uri: cached.uri,
+            name,
+            previewable: isPreviewableFile(source.fileName, source.mimeType),
+          },
+          source,
+        );
       })
       .catch((cause: unknown) => {
         haptics.notify('error');
@@ -439,6 +518,7 @@ export function FileCard({
   };
 
   return (
+    <>
     <PressableScale
       accessibilityRole="button"
       accessibilityLabel={`${name}, ${busy ? strings.chat.fileOpening : detail}`}
@@ -464,6 +544,17 @@ export function FileCard({
       </View>
       {busy ? <ActivityIndicator size="small" color={t.textSecondary} /> : null}
     </PressableScale>
+    {preview.target ? (
+      <FilePreview
+        target={preview.target}
+        closeLabel={preview.closeLabel}
+        shareLabel={preview.shareLabel}
+        unsupportedLabel={preview.unsupportedLabel}
+        onShare={sharePreview}
+        onClose={closePreview}
+      />
+    ) : null}
+    </>
   );
 }
 

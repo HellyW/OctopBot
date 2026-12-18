@@ -99,18 +99,17 @@ export async function fetchToCache(source: FileSource): Promise<{ uri: string; s
 }
 
 /**
- * Downloads (once) and opens the file in the system viewer. Quick Look
- * carries its own share and save actions on iOS; Android hands the file to
- * whichever installed app opens the type.
+ * Downloads (once) and hands the file to an external app. This is NOT the
+ * tap-to-preview path — taps open the in-app preview (`file-preview.tsx`),
+ * whose share button reaches the share sheet. `Share.share` is not a
+ * viewer: presenting it on tap showed the share sheet before any preview.
  */
 export async function openFile(source: FileSource): Promise<void> {
   await fetchToCache(source);
   const fs = loadFileSystem();
   const file = cacheTarget(fs, source);
-  // Quick Look / system share sheet handles previewing and "Save to Files" on iOS.
   if (Platform.OS === 'ios') {
-    await Share.share({ url: file.uri });
-    return;
+    throw new FileOpenError('no-app');
   }
   const { Linking } =
     // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy: only needed for non-iOS file opening

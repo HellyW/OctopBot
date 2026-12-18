@@ -193,6 +193,7 @@ const zh = {
     fileShowAll: '查看全部',
     fileShowLess: '收起',
     fileShare: '分享文件',
+    filePreviewUnsupported: '这类文件不能在应用内预览，可以分享到其他应用打开。',
     fileMentioned: '回复中提到的文件',
     copyReply: '复制全文',
     copied: '已复制',
@@ -1457,6 +1458,8 @@ const en: Dict = {
     fileShowAll: 'Show all',
     fileShowLess: 'Show less',
     fileShare: 'Share file',
+    filePreviewUnsupported:
+      'This type of file cannot be previewed in the app. Share it to open it elsewhere.',
     fileMentioned: 'Mentioned in the reply',
     copyReply: 'Copy as Markdown',
     copied: 'Copied',
