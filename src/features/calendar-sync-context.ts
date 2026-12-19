@@ -97,6 +97,14 @@ export function syncConsentToStore(): void {
   useCalendarSyncStore.setState({ consent: { ...consent, ...extra } });
 }
 
+/** Fork extension: latest composed consent, readable outside React. */
+export function currentDeviceConsent(): DeviceConsent {
+  return {
+    ...useCalendarSyncStore.getState().consent,
+    ...useCalendarSyncExtensionStore.getState().extraConsent,
+  };
+}
+
 export async function hydrateExtraConsent(): Promise<void> {
   if (!storage) {
     return;

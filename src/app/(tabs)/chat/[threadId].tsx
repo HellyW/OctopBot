@@ -135,6 +135,23 @@ import { latestReply } from '@/core/chat/voice-turn';
 import { chatTextScale } from '@/core/chat-preferences';
 import { cacheFileName, cacheScope } from '@/core/data-cache';
 import { approvalForThread } from '@/core/device-approval-queue';
+// Fork extension: client-side device protocol (server has no presence yet).
+import {
+  buildDeviceManifest,
+  deviceRelevance,
+  fastPathCall,
+  formatDeviceResult,
+  localDeviceProtocolEnabled,
+  parseDeviceCall,
+  stripDeviceCall,
+  type DeviceCall,
+  type DeviceOutcome,
+} from '@/core/device-protocol';
+import { consentedDeviceTools, dispatchDeviceTool } from '@/core/device-tools';
+import { formatDeviceToolCall } from '@/core/device-tool-summary';
+import { currentDeviceConsent } from '@/features/calendar-sync-context';
+import { buildDeviceTools } from '@/platform/device-tools';
+import { useDeviceToolsStore } from '@/store/device-tools-store';
 import { draftKey } from '@/core/drafts';
 import {
   HISTORY_PAGE_SIZE,
@@ -2552,41 +2569,168 @@ function ThreadScreenInner({
       const mainThreadId = threadRef.current ?? existingThreadId ?? undefined;
       let sawError = false;
       let partialText = '';
-      const result = await runExpertTurn({
-        awaitTurnEnd: true,
-        baseUrl,
-        token: () => tokenRef.current,
-        agentId: target.expert.agent_id,
-        threadId: target.threadId,
-        text: mergedText,
-        attachments,
-        turnFields: { ...turnOptionsRef.current },
-        registerCancel: cancel => {
-          routedCancelRef.current = cancel;
-        },
-        onFrame: frame => {
-          // The user bubble is already on screen and the main thread keeps
-          // its own title; everything else streams in as this chat's reply.
-          if (frame.type === 'user' || frame.type === 'thread_title') {
-            return;
+      // Fork extension: client-side device protocol. The server ignores
+      // device_tools.register (no upstream presence yet), so relevant
+      // main-chat turns carry a tool manifest, high-frequency reads run
+      // locally up front, and ```octop-device replies execute here with
+      // the outcome sent back on the same expert thread. Stands down
+      // wholesale once server presence is proven (device-protocol.ts).
+      const deviceToolList =
+        localDeviceProtocolEnabled() && deviceRelevance(mergedText)
+          ? consentedDeviceTools(buildDeviceTools(), currentDeviceConsent())
+          : [];
+      const deviceToolNames = new Set(deviceToolList.map(tool => tool.name));
+      let deviceSeq = 0;
+      const executeDeviceCall = async (call: DeviceCall): Promise<DeviceOutcome> => {
+        const tool = deviceToolList.find(candidate => candidate.name === call.tool);
+        if (!tool) return { ok: false, error: `unknown device tool: ${call.tool}` };
+        if (tool.requiresConfirmation) {
+          const card = formatDeviceToolCall(
+            tool.name,
+            call.input,
+            stringsRef.current.deviceTools.card,
+          );
+          deviceSeq += 1;
+          const approved = await useDeviceToolsStore.getState().enqueueLocal({
+            callId: `local-${entryId}-${deviceSeq}`,
+            name: call.tool,
+            input: call.input,
+            summary: card.summary,
+            detail: card.detail,
+            threadId: mainThreadId ?? target.threadId,
+            agentId: target.expert.agent_id,
+          });
+          if (!approved) {
+            return { ok: false, error: stringsRef.current.deviceTools.cancelled };
           }
-          if (frame.type === 'error') {
-            sawError = true;
-          }
-          if (frame.type === 'token' && typeof frame.content === 'string') {
-            partialText += frame.content;
-            const nowMs = Date.now();
-            if (nowMs - partialPersistAtRef.current > 2000) {
-              partialPersistAtRef.current = nowMs;
-              const running = mainTranscriptRef.current.find(row => row.id === entryId);
-              if (running?.status === 'running') {
-                updateMainEntry({ ...running, assistantText: partialText }, false);
+        }
+        if (active.cancelled) {
+          return { ok: false, error: stringsRef.current.deviceTools.cancelled };
+        }
+        return dispatchDeviceTool(deviceToolList, call.tool, call.input);
+      };
+      let forwardedText = mergedText;
+      if (deviceToolList.length > 0) {
+        const fast = fastPathCall(mergedText, deviceToolList);
+        if (fast && !active.cancelled) {
+          const outcome = await executeDeviceCall(fast);
+          forwardedText = `${mergedText}\n\n${formatDeviceResult(fast.tool, outcome)}`;
+        }
+        forwardedText = `${forwardedText}\n${buildDeviceManifest(deviceToolList)}`;
+      }
+      const runDeviceRound = async (roundText: string, withAttachments: boolean) => {
+        // Hold token frames while the reply could still be a protocol
+        // block, so machinery JSON never flashes in the transcript.
+        let roundReply = '';
+        let heldFrames: ServerFrame[] | null = deviceToolList.length > 0 ? [] : null;
+        const flushHeld = () => {
+          const frames = heldFrames;
+          heldFrames = null;
+          frames?.forEach(frame =>
+            handleFrame(mainThreadId ? { ...frame, thread_id: mainThreadId } : frame),
+          );
+        };
+        const roundResult = await runExpertTurn({
+          awaitTurnEnd: true,
+          baseUrl,
+          token: () => tokenRef.current,
+          agentId: target.expert.agent_id,
+          threadId: target.threadId,
+          text: roundText,
+          attachments: withAttachments ? attachments : undefined,
+          turnFields: { ...turnOptionsRef.current },
+          registerCancel: cancel => {
+            routedCancelRef.current = cancel;
+          },
+          onFrame: frame => {
+            if (frame.type === 'user' || frame.type === 'thread_title') {
+              return;
+            }
+            if (frame.type === 'error') {
+              sawError = true;
+            }
+            if (frame.type === 'token' && typeof frame.content === 'string') {
+              roundReply += frame.content;
+              partialText += frame.content;
+              const nowMs = Date.now();
+              if (nowMs - partialPersistAtRef.current > 2000) {
+                partialPersistAtRef.current = nowMs;
+                const running = mainTranscriptRef.current.find(row => row.id === entryId);
+                if (
+                  running?.status === 'running' &&
+                  !partialText.trimStart().startsWith('```octop-device')
+                ) {
+                  updateMainEntry({ ...running, assistantText: partialText }, false);
+                }
+              }
+              if (heldFrames) {
+                const head = roundReply.trimStart();
+                if ('```octop-device'.startsWith(head) || head.startsWith('```octop-device')) {
+                  heldFrames.push(frame);
+                  return;
+                }
+                flushHeld();
               }
             }
-          }
-          handleFrame(mainThreadId ? { ...frame, thread_id: mainThreadId } : frame);
-        },
-      });
+            if (
+              heldFrames &&
+              (frame.type === 'done' || frame.type === 'turn.ended' || frame.type === 'error')
+            ) {
+              if (parseDeviceCall(roundReply, deviceToolNames)) {
+                heldFrames = null;
+              } else {
+                flushHeld();
+              }
+            }
+            handleFrame(mainThreadId ? { ...frame, thread_id: mainThreadId } : frame);
+          },
+        });
+        return roundResult;
+      };
+      let result = await runDeviceRound(forwardedText, true);
+      let deviceRounds = 0;
+      while (
+        deviceToolList.length > 0 &&
+        !result.hitlPaused &&
+        !result.cancelled &&
+        !result.failed &&
+        !active.cancelled &&
+        deviceRounds < 3
+      ) {
+        const call = parseDeviceCall(result.text, deviceToolNames);
+        if (!call) break;
+        deviceRounds += 1;
+        const outcome = await executeDeviceCall(call);
+        if (active.cancelled) break;
+        partialText = '';
+        result = await runDeviceRound(formatDeviceResult(call.tool, outcome), false);
+      }
+      const exhaustedCall =
+        deviceRounds >= 3 && !result.hitlPaused
+          ? parseDeviceCall(result.text, deviceToolNames)
+          : null;
+      const finalAssistantText =
+        (exhaustedCall
+          ? [stripDeviceCall(result.text), stringsRef.current.deviceTools.roundsExhausted]
+              .filter(Boolean)
+              .join('\n\n')
+          : stripDeviceCall(result.text)) ||
+        (active.cancelled ? stringsRef.current.chat.stopTimedOut : '');
+      if (deviceRounds > 0 && !result.hitlPaused && !result.cancelled) {
+        // Machinery turns (protocol replies, [device-result] bubbles)
+        // must not linger: rebuild the transcript from settled entries
+        // once the entry below lands. Deferred via queueMicrotask so the
+        // entry append + persist in this block happen first.
+        queueMicrotask(() => {
+          dispatch({
+            type: 'historyLoaded',
+            threadId: existingThreadId ?? threadRef.current ?? 'main-chat-local',
+            turns: mainChatEntriesToTurns(mainTranscriptRef.current),
+            hitl: null,
+            turnActive: false,
+          });
+        });
+      }
       routedCancelRef.current = null;
       // The exchange is settled: release the queue even if `turn.ended`
       // never arrived (done-first ordering / closed socket). A HITL pause
@@ -2605,7 +2749,7 @@ function ThreadScreenInner({
         threadId: target.threadId,
         threadTitle: result.threadTitle?.trim() || target.threadTitle || text.slice(0, 40),
         reused: target.reused,
-        assistantText: result.text,
+        assistantText: finalAssistantText,
         status: result.hitlPaused ? 'waiting' : result.failed && !result.text ? 'failed' : 'done',
         suggestedExpert: target.suggestedExpert,
         routeReason: target.reason,

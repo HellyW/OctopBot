@@ -21,6 +21,20 @@ export interface DeviceConfirmRequest {
 }
 
 const queueRef: { current: DeviceConfirmRequest[] } = { current: [] };
+/**
+ * Fork extension: local (main-chat protocol) approvals: the caller awaits the decision
+ * in-process instead of receiving a `device_tool_result` over the session
+ * socket. A callId with a waiter never touches the socket.
+ */
+const localWaiters = new Map<string, (approved: boolean) => void>();
+
+function settleLocal(callId: string, approved: boolean): boolean {
+  const waiter = localWaiters.get(callId);
+  if (!waiter) return false;
+  localWaiters.delete(callId);
+  waiter(approved);
+  return true;
+}
 const timersRef = new Map<string, ReturnType<typeof setTimeout>>();
 const presentedRef: { current: ReadonlyMap<string, number> } = { current: new Map() };
 
@@ -44,6 +58,8 @@ export interface DeviceToolsStoreState {
   cancel: (callId: string) => void;
   present: (threadId: string) => () => void;
   enqueue: (request: DeviceConfirmRequest) => void;
+  /** Queue an approval card and await the decision locally. */
+  enqueueLocal: (request: DeviceConfirmRequest) => Promise<boolean>;
   take: (callId: string) => DeviceConfirmRequest | null;
   resetQueue: () => void;
   /** Bound by bootstrap to run tool execution after approve. */
@@ -87,7 +103,7 @@ export const useDeviceToolsStore = create<DeviceToolsStoreState>((set, get) => (
       request.callId,
       setTimeout(() => {
         timersRef.delete(request.callId);
-        if (get().take(request.callId)) {
+        if (get().take(request.callId) && !settleLocal(request.callId, false)) {
           useSessionSocketStore.getState().send({
             type: 'device_tool_result',
             call_id: request.callId,
@@ -97,8 +113,16 @@ export const useDeviceToolsStore = create<DeviceToolsStoreState>((set, get) => (
       }, DEVICE_APPROVAL_TIMEOUT_MS),
     );
   },
+  enqueueLocal: request =>
+    new Promise<boolean>(resolve => {
+      localWaiters.set(request.callId, resolve);
+      get().enqueue(request);
+    }),
   resetQueue: () => {
     clearDeviceToolTimers();
+    for (const callId of [...localWaiters.keys()]) {
+      settleLocal(callId, false);
+    }
     syncQueue([]);
   },
   approve: callId => {
@@ -106,10 +130,13 @@ export const useDeviceToolsStore = create<DeviceToolsStoreState>((set, get) => (
     if (!request) {
       return;
     }
+    if (settleLocal(callId, true)) {
+      return;
+    }
     get().executeCall(request.callId, request.name, request.input);
   },
   cancel: callId => {
-    if (get().take(callId)) {
+    if (get().take(callId) && !settleLocal(callId, false)) {
       useSessionSocketStore.getState().send({
         type: 'device_tool_result',
         call_id: callId,

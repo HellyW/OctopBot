@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { AppState } from 'react-native';
 
 import { formatDeviceToolCall } from '@/core/device-tool-summary';
+// Fork extension: server-presence detection for the local device protocol.
+import { noteServerDevicePresence } from '@/core/device-protocol';
 import {
   consentedDeviceTools,
   deviceToolRegisterPayload,
@@ -102,6 +104,9 @@ export function DeviceToolsBootstrap({ children }: { children: ReactNode }) {
       if (frame.type !== 'device_tool_call') {
         return;
       }
+      // Fork extension: a real server call proves upstream device
+      // presence works — the local protocol layer stands down.
+      noteServerDevicePresence();
       const callId = typeof frame.call_id === 'string' ? frame.call_id : '';
       const name = typeof frame.name === 'string' ? frame.name : '';
       if (!callId || !name) {
