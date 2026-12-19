@@ -54,6 +54,7 @@ import { VoiceCallSettingsProvider } from '@/features/voice-call-settings';
 import { I18nProvider, useI18n } from '@/i18n/I18nProvider';
 import { NATIVE_HEADERS } from '@/platform/screen-header';
 import { expoSecureStorage } from '@/platform/secure-store';
+import { HORIZONTAL_GESTURE_OWNED_OPTIONS } from '@/platform/stack-transition';
 import { KeyboardProvider } from '@/platform/keyboard';
 import {
   darkTokens,
@@ -325,6 +326,10 @@ function RootNavigator() {
                   {/* The tab group carries its own stacks; a header here would
                     stack a second bar above theirs. */}
                   <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+                  {/* The remote page owns horizontal drags; browser history
+                    moves only from its toolbar, and leaving the browser is
+                    the explicit header Back control. */}
+                  <Stack.Screen name="browser" options={HORIZONTAL_GESTURE_OWNED_OPTIONS} />
                 </Stack>
                 {/* Device actions waiting on a thread that is not on screen. */}
                 <DeviceApprovalBanner />

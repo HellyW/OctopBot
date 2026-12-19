@@ -2,7 +2,7 @@ import type { ComponentProps } from 'react';
 import type { Stack } from 'expo-router';
 import { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanimated';
 
-import { STACK_PUSH_ANIMATION } from '@/platform/stack-transition';
+import { EDGE_BACK_GESTURE_OPTIONS, STACK_PUSH_ANIMATION } from '@/platform/stack-transition';
 
 import { EASE_OUT } from './motion';
 import { motion } from './tokens';
@@ -16,7 +16,7 @@ type StackScreenOptions = Exclude<
 >;
 type StackAnimationOptions = Pick<
   StackScreenOptions,
-  'animation' | 'animationMatchesGesture' | 'animationDuration'
+  'animation' | 'animationMatchesGesture' | 'animationDuration' | 'fullScreenGestureEnabled'
 >;
 
 export type StackTransitionVariant = 'push' | 'rise';
@@ -32,7 +32,9 @@ const BRANCH_EXIT = FadeOut.duration(motion.state).easing(EASE_OUT);
  * Motion (HIG: fewer and gentler). `animationMatchesGesture` makes the iOS back
  * swipe run whichever animation is set in reverse, so dragging back never looks
  * like a different app than pushing forward — it is also what keeps the swipe
- * alive under the Reduce Motion fade. Backgrounds are owned by each layout's
+ * alive under the Reduce Motion fade. The back recognizer stays on the
+ * leading edge only (see `EDGE_BACK_GESTURE_OPTIONS`): a drag elsewhere is
+ * content, drawer or panel input, never a stack pop. Backgrounds are owned by each layout's
  * `contentStyle` (opaque at the root, transparent inside the tab stacks). One
  * helper so all stack layouts emit the same choice and cannot drift.
  */
@@ -40,6 +42,7 @@ export function useStackAnimation(variant: StackTransitionVariant = 'push'): Sta
   const reduceMotion = useReducedMotion();
   if (reduceMotion) {
     return {
+      ...EDGE_BACK_GESTURE_OPTIONS,
       animation: 'fade',
       animationMatchesGesture: true,
       animationDuration: motion.state,
@@ -47,12 +50,14 @@ export function useStackAnimation(variant: StackTransitionVariant = 'push'): Sta
   }
   if (variant === 'rise') {
     return {
+      ...EDGE_BACK_GESTURE_OPTIONS,
       animation: 'fade_from_bottom',
       animationMatchesGesture: true,
       animationDuration: motion.sheet,
     };
   }
   return {
+    ...EDGE_BACK_GESTURE_OPTIONS,
     animation: STACK_PUSH_ANIMATION,
     animationMatchesGesture: true,
   };

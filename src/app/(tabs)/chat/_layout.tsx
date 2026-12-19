@@ -2,6 +2,7 @@ import { Stack } from 'expo-router';
 
 import { isInstantChatEntry } from '@/features/chat-entry';
 import { NATIVE_HEADERS } from '@/platform/screen-header';
+import { HORIZONTAL_GESTURE_OWNED_OPTIONS } from '@/platform/stack-transition';
 import { useStackAnimation } from '@/theme';
 
 /** Opened from the chat home: the conversation swaps in place, no transition. */
@@ -9,8 +10,9 @@ const INSTANT_ENTRY = { animation: 'none' } as const;
 
 /**
  * A conversation opened by a deep link or a notification still has the chat
- * home under it, so Back, the swipe-back gesture and Android's back button
- * return there instead of leaving the app.
+ * home under it, so the explicit Back control and Android's back button
+ * return there instead of leaving the app. Horizontal swipes on the thread
+ * belong to the drawer/right panel, never to an interactive stack pop.
  */
 export const unstable_settings = { anchor: 'index' };
 
@@ -32,9 +34,10 @@ export default function ChatLayout() {
       <Stack.Screen name="index" />
       <Stack.Screen
         name="[threadId]"
-        options={({ route }) =>
-          isInstantChatEntry(route.params) ? INSTANT_ENTRY : threadAnimation
-        }
+        options={({ route }) => ({
+          ...(isInstantChatEntry(route.params) ? INSTANT_ENTRY : threadAnimation),
+          ...HORIZONTAL_GESTURE_OWNED_OPTIONS,
+        })}
       />
     </Stack>
   );

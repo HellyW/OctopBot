@@ -19,3 +19,30 @@ export const STACK_PUSH_ANIMATION: 'default' | 'slide_from_right' =
  * Lives here so feature code never asks which OS it is on.
  */
 export const HAS_STACK_TRANSITION_EVENTS = Platform.OS === 'ios' || Platform.OS === 'android';
+
+/**
+ * Ordinary pushed screens keep the native edge-back gesture, but never the
+ * full-screen pop recognizer. iOS 26+ enables that recognizer by default;
+ * left implicit, a rightward drag anywhere in the app pops the navigation
+ * stack, competing with drawers, panels and horizontally scrolling content
+ * and making the app feel like a browser history stack. Naming `false`
+ * here keeps one predictable rule on every stack and OS version.
+ */
+export const EDGE_BACK_GESTURE_OPTIONS = {
+  fullScreenGestureEnabled: false,
+} as const;
+
+/**
+ * Screens whose horizontal drag already has an in-app owner must not also
+ * expose the native stack's interactive pop. On a conversation, rightward
+ * means the session drawer and leftward means the right-hand panel; in the
+ * agent browser, horizontal movement belongs to the remote page. Leaving
+ * the stack gesture enabled makes the same drag race those owners and can
+ * read as a web-history back swipe instead of the app's own interaction.
+ * Explicit header/back controls remain available, and ordinary pushed
+ * screens keep the system edge-back gesture.
+ */
+export const HORIZONTAL_GESTURE_OWNED_OPTIONS = {
+  ...EDGE_BACK_GESTURE_OPTIONS,
+  gestureEnabled: false,
+} as const;
