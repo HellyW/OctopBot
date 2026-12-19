@@ -57,7 +57,10 @@ if [[ "${OCTOPBOT_USE_CCACHE:-0}" == "1" ]] && command -v ccache >/dev/null 2>&1
   ccache --show-stats || true
 fi
 
-if [[ ! -d "$ROOT_DIR/ios" || "$PREBUILD_CLEAN" == "1" ]]; then
+# Check for the Podfile, not the ios/ directory: CI may restore
+# ios/build/DerivedData from cache before this script runs, which creates
+# ios/ without a generated project inside it.
+if [[ ! -f "$ROOT_DIR/ios/Podfile" || "$PREBUILD_CLEAN" == "1" ]]; then
   echo "==> Running expo prebuild for iOS..."
   CI=1 EXPO_NO_TELEMETRY=1 EXPO_NO_GIT_STATUS=1 \
     npx expo prebuild --platform ios --no-install $([[ "$PREBUILD_CLEAN" == "1" ]] && echo "--clean" || true)
