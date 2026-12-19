@@ -10,6 +10,7 @@
 
 import type { ServerFrame, TurnAttachment } from '../api/types';
 import type { ChatConnectionStatus } from './chat-socket';
+import type { PinnedRoute } from '../main-chat';
 
 /** Matches the web console's cap (`CHAT_QUEUE_MAX_ITEMS`). */
 export const MESSAGE_QUEUE_LIMIT = 10;
@@ -18,6 +19,21 @@ export interface QueuedMessage {
   id: string;
   text: string;
   attachments?: TurnAttachment[];
+  /** Send time, so the bubble keeps its real timestamp when it drains. */
+  at?: number;
+  /** Main chat: this message corrects / supplements the previous one. */
+  correction?: boolean;
+  /**
+   * Main chat: the expert + conversation this message must go to (the one
+   * it corrects). Skips routing classification entirely.
+   */
+  pinned?: PinnedRoute | null;
+  /**
+   * Main chat: id of the queued message this one corrects, when that
+   * message has not been routed yet. Its pin is filled in once it routes
+   * (`pinCorrections`); if it is cancelled, the correction routes normally.
+   */
+  correctsId?: string | null;
 }
 
 export interface MessageQueueState {
@@ -47,7 +63,17 @@ export interface MessageQueueState {
 
 export type MessageQueueAction =
   /** An explicit send or retry. Also lifts a hold. */
-  | { type: 'enqueue'; text: string; attachments?: TurnAttachment[] }
+  | {
+      type: 'enqueue';
+      text: string;
+      attachments?: TurnAttachment[];
+      at?: number;
+      correction?: boolean;
+      pinned?: PinnedRoute | null;
+      correctsId?: string | null;
+    }
+  /** A queued message routed: pin the corrections waiting on it to its thread. */
+  | { type: 'pinCorrections'; correctsId: string; pinned: PinnedRoute }
   /** Put a draft back at the head (a steer the server rejected, or a failed send). */
   | { type: 'prepend'; text: string; attachments?: TurnAttachment[] }
   | { type: 'cancel'; id: string }
@@ -73,13 +99,36 @@ export function reduceMessageQueue(
 ): MessageQueueState {
   switch (action.type) {
     case 'enqueue':
-      return append(state, action.text, action.attachments, false);
+      return append(state, action, false);
+    case 'pinCorrections': {
+      let changed = false;
+      const items = state.items.map(item => {
+        if (item.correctsId !== action.correctsId || item.pinned) return item;
+        changed = true;
+        return { ...item, pinned: action.pinned };
+      });
+      return changed ? { ...state, items } : state;
+    }
     case 'prepend':
-      return append(state, action.text, action.attachments, true);
+      return append(state, action, true);
     case 'cancel':
     case 'sent': {
-      const items = state.items.filter(item => item.id !== action.id);
-      return items.length === state.items.length ? state : { ...state, items };
+      // Cancelling a message releases corrections aimed at it: they keep
+      // their correction label but route on their own instead of pinning
+      // to a conversation that will never receive the original.
+      const items = state.items
+        .filter(item => item.id !== action.id)
+        .map(item =>
+          action.type === 'cancel' && item.correctsId === action.id
+            ? { ...item, correctsId: null, pinned: null }
+            : item,
+        );
+      const released = items.some(
+        (item, index) => item !== state.items.filter(row => row.id !== action.id)[index],
+      );
+      return items.length === state.items.length && !released
+        ? state
+        : { ...state, items };
     }
     case 'frame':
       return applyFrame(state, action.frame);
@@ -98,12 +147,19 @@ export function reduceMessageQueue(
 
 function append(
   state: MessageQueueState,
-  rawText: string,
-  rawAttachments: TurnAttachment[] | undefined,
+  action: {
+    text: string;
+    attachments?: TurnAttachment[];
+    at?: number;
+    correction?: boolean;
+    pinned?: PinnedRoute | null;
+    correctsId?: string | null;
+  },
   atHead: boolean,
 ): MessageQueueState {
-  const text = rawText.trim();
-  const attachments = rawAttachments && rawAttachments.length > 0 ? rawAttachments : undefined;
+  const text = action.text.trim();
+  const attachments =
+    action.attachments && action.attachments.length > 0 ? action.attachments : undefined;
   if (!text && !attachments) {
     return state;
   }
@@ -111,14 +167,66 @@ function append(
     return state;
   }
   const seq = state.seq + 1;
-  const item: QueuedMessage = { id: `q-${seq}`, text, attachments };
+  const item: QueuedMessage = {
+    id: `q-${seq}`,
+    text,
+    attachments,
+    at: action.at,
+    correction: action.correction === true,
+    pinned: action.pinned ?? null,
+    correctsId: action.correctsId ?? null,
+  };
+  let items: QueuedMessage[];
+  if (atHead) {
+    items = [item, ...state.items];
+  } else if (item.correction && item.correctsId) {
+    // A correction belongs immediately after the message it corrects (and
+    // after any earlier corrections of it), ahead of unrelated topics
+    // queued in between — otherwise the expert works on a stale version
+    // while the fix waits behind other work.
+    const target = state.items.findIndex(row => row.id === item.correctsId);
+    if (target < 0 && item.correctsId === 'active') {
+      // Correcting the in-flight message before its target is known:
+      // next in line, pin filled in when it routes.
+      let insert = 0;
+      while (insert < state.items.length && state.items[insert].correctsId === 'active') {
+        insert += 1;
+      }
+      items = [...state.items.slice(0, insert), item, ...state.items.slice(insert)];
+    } else if (target < 0) {
+      items = [...state.items, item];
+    } else {
+      let insert = target + 1;
+      while (
+        insert < state.items.length &&
+        state.items[insert].correctsId === item.correctsId
+      ) {
+        insert += 1;
+      }
+      items = [...state.items.slice(0, insert), item, ...state.items.slice(insert)];
+    }
+  } else if (item.correction && item.pinned) {
+    // Correcting the turn that is running right now: next in line, behind
+    // only earlier corrections of that same turn.
+    let insert = 0;
+    while (
+      insert < state.items.length &&
+      state.items[insert].correction &&
+      state.items[insert].pinned?.threadId === item.pinned.threadId
+    ) {
+      insert += 1;
+    }
+    items = [...state.items.slice(0, insert), item, ...state.items.slice(insert)];
+  } else {
+    items = [...state.items, item];
+  }
   return {
     ...state,
     seq,
     // A new send means the user is trying again. A restore keeps the hold,
     // so a rejected steer is not fired at a dead socket.
     held: atHead ? state.held : false,
-    items: atHead ? [item, ...state.items] : [...state.items, item],
+    items,
   };
 }
 
@@ -159,8 +267,14 @@ export function shouldQueue(state: MessageQueueState, busy: boolean): boolean {
  * sides and the socket is open. After an error the queue stays put until
  * the socket has reconnected (or the user sends again).
  */
-export function nextQueuedMessage(state: MessageQueueState, busy: boolean): QueuedMessage | null {
-  if (busy || state.turnOpen || state.held || state.link !== 'open') {
+export function nextQueuedMessage(
+  state: MessageQueueState,
+  busy: boolean,
+  options?: { ignoreLink?: boolean },
+): QueuedMessage | null {
+  // Main chat turns run on their own sockets; the main thread's link state
+  // must not strand its queue. Busy/turnOpen still serialize strictly.
+  if (busy || state.turnOpen || state.held || (!options?.ignoreLink && state.link !== 'open')) {
     return null;
   }
   return state.items[0] ?? null;
@@ -173,6 +287,10 @@ export function serializeMessageQueue(items: readonly QueuedMessage[]): string {
       id: item.id,
       text: item.text,
       attachments: item.attachments,
+      at: item.at,
+      correction: item.correction === true,
+      pinned: item.pinned ?? null,
+      correctsId: item.correctsId ?? null,
     })),
   );
 }
@@ -197,10 +315,28 @@ export function parseMessageQueue(raw: string | null): QueuedMessage[] {
           ) as TurnAttachment[])
         : undefined;
       if (!text.trim() && !(attachments && attachments.length > 0)) continue;
+      const rawPinned = rec.pinned as Record<string, unknown> | null | undefined;
+      const pinned: PinnedRoute | null =
+        rawPinned &&
+        typeof rawPinned.agentId === 'string' &&
+        typeof rawPinned.threadId === 'string'
+          ? {
+              agentId: rawPinned.agentId,
+              agentName: typeof rawPinned.agentName === 'string' ? rawPinned.agentName : '',
+              threadId: rawPinned.threadId,
+              threadTitle: typeof rawPinned.threadTitle === 'string' ? rawPinned.threadTitle : '',
+            }
+          : null;
       out.push({
         id: `q-restored-${out.length + 1}`,
         text,
         attachments: attachments && attachments.length > 0 ? attachments : undefined,
+        at: typeof rec.at === 'number' && Number.isFinite(rec.at) ? rec.at : undefined,
+        correction: rec.correction === true,
+        pinned,
+        // Restored ids are re-seeded, so a correctsId can no longer name
+        // its target; the pin (when present) still carries the routing.
+        correctsId: null,
       });
       if (out.length >= MESSAGE_QUEUE_LIMIT) break;
     }

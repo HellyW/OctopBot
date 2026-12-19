@@ -272,3 +272,69 @@ describe('queue persistence', () => {
     expect(parseMessageQueue('[{"text":""},{"x":1},42]')).toEqual([]);
   });
 });
+
+describe('main-chat correction queueing', () => {
+  const pin = { agentId: 'coder', agentName: '代码专家', threadId: 'thr1', threadTitle: '修 bug' };
+  it('a correction of the running turn jumps ahead of unrelated topics', () => {
+    const state = run([
+      { type: 'enqueue', text: '新话题 B' },
+      { type: 'enqueue', text: '不对，改成 X', correction: true, pinned: pin },
+      { type: 'enqueue', text: '再补充 Y', correction: true, pinned: pin },
+      { type: 'enqueue', text: '新话题 C' },
+    ]);
+    expect(state.items.map(i => i.text)).toEqual([
+      '不对，改成 X',
+      '再补充 Y',
+      '新话题 B',
+      '新话题 C',
+    ]);
+  });
+  it('a correction of a queued message sits right behind it and inherits its pin', () => {
+    let state = run([
+      { type: 'enqueue', text: '任务 A' },
+      { type: 'enqueue', text: '新话题 B' },
+    ]);
+    const aId = state.items[0].id;
+    state = reduceMessageQueue(state, {
+      type: 'enqueue',
+      text: '改一下 A',
+      correction: true,
+      correctsId: aId,
+    });
+    expect(state.items.map(i => i.text)).toEqual(['任务 A', '改一下 A', '新话题 B']);
+    state = reduceMessageQueue(state, { type: 'sent', id: aId });
+    state = reduceMessageQueue(state, { type: 'pinCorrections', correctsId: aId, pinned: pin });
+    expect(state.items[0].pinned).toEqual(pin);
+  });
+  it('cancelling the original releases its correction to route normally', () => {
+    let state = run([{ type: 'enqueue', text: '任务 A' }]);
+    const aId = state.items[0].id;
+    state = reduceMessageQueue(state, {
+      type: 'enqueue',
+      text: '改一下 A',
+      correction: true,
+      correctsId: aId,
+      pinned: pin,
+    });
+    state = reduceMessageQueue(state, { type: 'cancel', id: aId });
+    expect(state.items).toHaveLength(1);
+    expect(state.items[0].pinned).toBeNull();
+    expect(state.items[0].correctsId).toBeNull();
+    expect(state.items[0].correction).toBe(true);
+  });
+  it('persists correction pin and timestamp across a restart', () => {
+    const state = run([
+      { type: 'enqueue', text: '不对，改成 X', correction: true, pinned: pin, at: 123 },
+    ]);
+    const restored = parseMessageQueue(serializeMessageQueue(state.items));
+    expect(restored[0].correction).toBe(true);
+    expect(restored[0].pinned).toEqual(pin);
+    expect(restored[0].at).toBe(123);
+  });
+  it('main-chat drain ignores the main link but still serializes on busy/turnOpen', () => {
+    const state = run([{ type: 'enqueue', text: 'a' }]);
+    expect(nextQueuedMessage(state, false)).toBeNull(); // link idle
+    expect(nextQueuedMessage(state, false, { ignoreLink: true })?.text).toBe('a');
+    expect(nextQueuedMessage(state, true, { ignoreLink: true })).toBeNull();
+  });
+});

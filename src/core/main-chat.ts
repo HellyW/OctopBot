@@ -340,6 +340,8 @@ export interface MainChatEntry {
   reused: boolean;
   assistantText: string;
   status: 'done' | 'failed';
+  /** The message corrected / supplemented the previous one (same thread). */
+  correction?: boolean;
   suggestedExpert?: SuggestedExpert | null;
 }
 
@@ -387,6 +389,7 @@ export function parseMainChatTranscript(raw: unknown): MainChatEntry[] {
         entry.suggestedExpert && typeof entry.suggestedExpert.name === 'string'
           ? entry.suggestedExpert
           : null,
+      correction: entry.correction === true,
     });
   }
   return [...byId.values()]
@@ -435,6 +438,7 @@ export function mainChatEntriesToTurns(entries: MainChatEntry[]): ChatTurn[] {
       threadTitle: entry.threadTitle,
       reused: entry.reused,
       suggestedExpert: entry.suggestedExpert ?? null,
+      correction: entry.correction === true,
       at: entry.at,
     });
     if (entry.status === 'failed') {
@@ -471,4 +475,47 @@ export function confidentHeuristicRoute(
     return null;
   }
   return decision;
+}
+
+// ---------------------------------------------------------------------------
+// Corrections / follow-ups while a reply is still running
+// ---------------------------------------------------------------------------
+
+/** Where a correction must go: the expert + conversation of the message it
+ * corrects. Routing it anywhere else would split one task across contexts. */
+export interface PinnedRoute {
+  agentId: string;
+  agentName: string;
+  threadId: string;
+  threadTitle: string;
+}
+
+const CORRECTION_LEAD =
+  /^(不对|不是这样|说错了|我刚才说错|刚才说错|打错了|写错了|更正|纠正|改一下|改成|换成|补充一下|再补充|补充[:：]|等等|等一下|先停|停一下|不要刚才|取消刚才|以这个为准|按这个来|actually\b|correction\b|wait\b|i meant\b|sorry,? i meant\b)/i;
+const CORRECTION_ANYWHERE =
+  /(刚才(说|写|发)错|上一条(说|写|发)错|前面说错|更正一下|纠正一下|改一下刚才|不是[^，。；]{1,24}[，,]?是|不要按刚才|忽略刚才|以(这|上)一条为准)/;
+
+/**
+ * True when a message reads as correcting / supplementing the immediately
+ * previous one rather than starting something new. Deliberately narrow:
+ * a false positive pins a new topic to the wrong conversation, which is
+ * worse than classifying a correction (the router prompt also prefers
+ * topic continuation). Only explicit correction language counts.
+ */
+export function isCorrectionMessage(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return CORRECTION_LEAD.test(trimmed) || CORRECTION_ANYWHERE.test(trimmed.slice(0, 80));
+}
+
+/**
+ * Folds a correction that arrived while the original was still being routed
+ * (not yet forwarded to any expert) into the message that will be sent, so
+ * the expert sees one coherent instruction instead of acting on the wrong
+ * version first and being corrected after.
+ */
+export function mergeCorrectionText(original: string, corrections: readonly string[]): string {
+  if (corrections.length === 0) return original;
+  const folded = corrections.map(text => `【改正/补充】${text.trim()}`).join('\n');
+  return `${original}\n\n${folded}\n（以上改正/补充优先于原文冲突之处。）`;
 }

@@ -18,9 +18,12 @@ export function QueuedDrafts({
   onSteer,
   onEdit,
   onCancel,
+  noteFor,
 }: {
   items: QueuedMessage[];
   title: string;
+  /** Per-item status line (queue position / where it will go). */
+  noteFor?: (item: QueuedMessage, index: number) => string | undefined;
   steerLabel: string;
   editLabel: string;
   cancelLabel: string;
@@ -50,9 +53,16 @@ export function QueuedDrafts({
           const label = [item.text, ...names].filter(part => part.length > 0).join('\n');
           return (
             <View key={item.id} testID={testID} style={[styles.row, { backgroundColor: t.fill }]}>
-              <Text style={[styles.body, { color: t.textSecondary }]} numberOfLines={2}>
-                {label}
-              </Text>
+              <View style={styles.bodyWrap}>
+                <Text style={[styles.body, { color: t.textSecondary }]} numberOfLines={2}>
+                  {label}
+                </Text>
+                {noteFor?.(item, index) ? (
+                  <Text style={[styles.note, { color: t.textTertiary }]} numberOfLines={1}>
+                    {noteFor(item, index)}
+                  </Text>
+                ) : null}
+              </View>
               <IconButton
                 label={steerLabel}
                 testID={`${testID}-steer`}
@@ -107,6 +117,13 @@ const styles = StyleSheet.create({
     ...continuousCorners,
     marginBottom: 6,
     paddingLeft: 12,
+  },
+  bodyWrap: {
+    flex: 1,
+  },
+  note: {
+    ...typeScale.caption1,
+    marginTop: 2,
   },
   body: {
     ...typeScale.footnote,

@@ -108,6 +108,7 @@ export type ChatTurn =
       /** True when an existing conversation was reused, false for a new one. */
       reused: boolean;
       suggestedExpert?: SuggestedExpert | null;
+      correction?: boolean;
       at?: number;
     }
   | {
@@ -240,6 +241,8 @@ export type ChatTurnAction =
       threadTitle: string;
       reused: boolean;
       suggestedExpert?: SuggestedExpert | null;
+      /** This message corrected the previous one and stayed in its thread. */
+      correction?: boolean;
       at?: number;
     }
   | { type: 'stopRequested' }
@@ -838,6 +841,7 @@ export function reduceChatTurn(state: ChatTurnState, action: ChatTurnAction): Ch
             threadTitle: action.threadTitle,
             reused: action.reused,
             suggestedExpert: action.suggestedExpert ?? null,
+            correction: action.correction === true,
             at: action.at,
           },
         ],

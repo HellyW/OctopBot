@@ -26,6 +26,7 @@ import {
   parseRouterDecision,
   recentRouteContext,
   type MainChatEntry,
+  type PinnedRoute,
   type MainChatRouteDecision,
   type RouteCandidateExpert,
 } from '@/core/main-chat';
@@ -419,8 +420,27 @@ export async function routeMainChatMessage(
     mainThreadId: string | null;
     transcript: MainChatEntry[];
     hasAttachments: boolean;
+    /**
+     * A correction of the previous message: it must land in that exact
+     * expert conversation, so classification is skipped. Ignored when the
+     * expert no longer exists (falls through to normal routing).
+     */
+    pinned?: PinnedRoute | null;
   },
 ): Promise<RoutedTarget> {
+  if (input.pinned && (!input.hasAttachments || input.pinned.agentId === input.defaultExpert.agent_id)) {
+    const expert = input.agents.find(agent => agent.agent_id === input.pinned?.agentId);
+    if (expert) {
+      return {
+        expert,
+        threadId: input.pinned.threadId,
+        threadTitle: input.pinned.threadTitle,
+        reused: true,
+        reason: null,
+        suggestedExpert: null,
+      };
+    }
+  }
   const candidates = await collectRouteCandidates(deps.http, input.agents, input.mainThreadId, deps.baseUrl);
   let decision: MainChatRouteDecision | null = null;
   if (input.hasAttachments) {

@@ -168,7 +168,14 @@ import {
   saveMainChatTranscript,
   savePendingRouted,
 } from '@/features/main-chat';
-import { appendMainChatEntry, mainChatEntriesToTurns, type MainChatEntry } from '@/core/main-chat';
+import {
+  appendMainChatEntry,
+  isCorrectionMessage,
+  mainChatEntriesToTurns,
+  mergeCorrectionText,
+  type MainChatEntry,
+  type PinnedRoute,
+} from '@/core/main-chat';
 import { takeChatHandoff } from '@/features/chat-handoff';
 import { useImageAttachments } from '@/features/useImageAttachments';
 import { useThreadShare } from '@/features/useThreadShare';
@@ -551,7 +558,24 @@ export default function ThreadScreen() {
   const mainTranscriptRef = useRef<MainChatEntry[]>([]);
   const routedRef = useRef<{ agentId: string; threadId: string; entryId: string } | null>(null);
   const routedCancelRef = useRef<(() => void) | null>(null);
-  const routeCancelledRef = useRef(false);
+  // The one routed message in flight. Stop cancels only this run — queued
+  // messages behind it are untouched and drain afterwards in order.
+  // Corrections arriving during classification fold into `corrections`
+  // and are forwarded with the original, before any expert acts on it.
+  const activeRouteRef = useRef<{
+    phase: 'routing' | 'running';
+    cancelled: boolean;
+    corrections: string[];
+    pinned: PinnedRoute | null;
+  } | null>(null);
+  // Where the most recent main-chat message went, so a correction can be
+  // pinned to that exact expert conversation without re-classifying.
+  const lastPinnedRef = useRef<PinnedRoute | null>(null);
+  const lastFailedRouteRef = useRef<{
+    text: string;
+    pinned: PinnedRoute | null;
+    correction: boolean;
+  } | null>(null);
   const [mainRouting, setMainRouting] = useState(false);
   const [createdSuggestions, setCreatedSuggestions] = useState<ReadonlySet<string>>(new Set());
   const [mainExecutor, setMainExecutor] = useState<{
@@ -561,7 +585,12 @@ export default function ThreadScreen() {
     color: string | null;
   } | null>(null);
   const routeAndSendRef = useRef<
-    ((text: string, attachments?: TurnAttachment[], at?: number) => void) | null
+    ((
+      text: string,
+      attachments?: TurnAttachment[],
+      at?: number,
+      opts?: { pinned?: PinnedRoute | null; correction?: boolean; queueId?: string },
+    ) => void) | null
   >(null);
   // Model + thinking for this conversation: the chat home's pick for a new
   // one, the thread's sticky choice for an existing one.
@@ -1239,6 +1268,15 @@ export default function ThreadScreen() {
           // The main chat's history is the local routed-exchange record;
           // read it before any history snapshot renders.
           mainTranscriptRef.current = await loadMainChatTranscript(historyScope);
+          const lastEntry = mainTranscriptRef.current[mainTranscriptRef.current.length - 1];
+          if (lastEntry) {
+            lastPinnedRef.current = {
+              agentId: lastEntry.agentId,
+              agentName: lastEntry.agentName,
+              threadId: lastEntry.threadId,
+              threadTitle: lastEntry.threadTitle,
+            };
+          }
           routedRef.current = await loadPendingRouted(historyScope);
           if (disposed) {
             return null;
@@ -1644,10 +1682,14 @@ export default function ThreadScreen() {
     text: string,
     attachments?: TurnAttachment[],
     at?: number,
+    opts?: { pinned?: PinnedRoute | null; correction?: boolean; queueId?: string },
   ): Promise<void> => {
     // Serialize: a retry/handoff path must never run two routed turns at
-    // once (they would overwrite each other's cancel/HITL refs).
-    const run = routeChainRef.current.then(() => routeAndSendInner(text, attachments, at ?? Date.now()));
+    // once (they would overwrite each other's cancel/HITL refs). Queued
+    // follow-ups therefore execute strictly in send order.
+    const run = routeChainRef.current.then(() =>
+      routeAndSendInner(text, attachments, at ?? Date.now(), opts),
+    );
     routeChainRef.current = run.catch(() => undefined);
     return run;
   };
@@ -1655,8 +1697,22 @@ export default function ThreadScreen() {
     text: string,
     attachments?: TurnAttachment[],
     at: number = Date.now(),
+    opts?: { pinned?: PinnedRoute | null; correction?: boolean; queueId?: string },
   ): Promise<void> => {
+    const active = {
+      phase: 'routing' as 'routing' | 'running',
+      cancelled: false,
+      corrections: [] as string[],
+      pinned: opts?.pinned ?? null,
+    };
+    activeRouteRef.current = active;
     if (!baseUrl || !user) {
+      activeRouteRef.current = null;
+      lastFailedRouteRef.current = {
+        text,
+        pinned: opts?.pinned ?? null,
+        correction: opts?.correction === true,
+      };
       dispatch({
         type: 'sendFailed',
         message: stringsRef.current.mainChat.routeFailed,
@@ -1665,7 +1721,6 @@ export default function ThreadScreen() {
       });
       return;
     }
-    routeCancelledRef.current = false;
     setMainRouting(true);
     const scope = cacheScope(baseUrl, user.id);
     try {
@@ -1690,7 +1745,7 @@ export default function ThreadScreen() {
           registerCancel: cancel => {
             routedCancelRef.current = cancel;
           },
-          isCancelled: () => routeCancelledRef.current,
+          isCancelled: () => active.cancelled,
         },
         {
           message: text,
@@ -1699,9 +1754,15 @@ export default function ThreadScreen() {
           mainThreadId: threadRef.current ?? existingThreadId,
           transcript: mainTranscriptRef.current,
           hasAttachments: (attachments?.length ?? 0) > 0,
+          pinned: opts?.pinned ?? null,
         },
       );
-      if (routeCancelledRef.current) {
+      if (active.cancelled) {
+        lastFailedRouteRef.current = {
+          text,
+          pinned: opts?.pinned ?? null,
+          correction: opts?.correction === true,
+        };
         dispatch({
           type: 'sendFailed',
           message: stringsRef.current.chat.stopTimedOut,
@@ -1710,6 +1771,23 @@ export default function ThreadScreen() {
         });
         return;
       }
+      // From here the message is being forwarded; a correction can no
+      // longer fold into it and instead queues pinned to this thread.
+      active.phase = 'running';
+      const pinned: PinnedRoute = {
+        agentId: target.expert.agent_id,
+        agentName: target.expert.name,
+        threadId: target.threadId,
+        threadTitle: target.threadTitle,
+      };
+      active.pinned = pinned;
+      lastPinnedRef.current = pinned;
+      if (opts?.queueId) {
+        dispatchQueue({ type: 'pinCorrections', correctsId: opts.queueId, pinned });
+      }
+      dispatchQueue({ type: 'pinCorrections', correctsId: 'active', pinned });
+      const mergedText = mergeCorrectionText(text, active.corrections);
+      const isCorrection = opts?.correction === true || active.corrections.length > 0;
       const entryId = `mc-${at}-${Math.random().toString(36).slice(2, 8)}`;
       routedRef.current = { agentId: target.expert.agent_id, threadId: target.threadId, entryId };
       setMainExecutor({
@@ -1729,6 +1807,7 @@ export default function ThreadScreen() {
         threadTitle: target.threadTitle,
         reused: target.reused,
         suggestedExpert: target.suggestedExpert,
+        correction: isCorrection,
         at,
       });
       setMainRouting(false);
@@ -1739,7 +1818,7 @@ export default function ThreadScreen() {
         token: () => tokenRef.current,
         agentId: target.expert.agent_id,
         threadId: target.threadId,
-        text,
+        text: mergedText,
         attachments,
         turnFields: { ...turnOptionsRef.current },
         registerCancel: cancel => {
@@ -1761,7 +1840,8 @@ export default function ThreadScreen() {
       const entry: MainChatEntry = {
         id: entryId,
         at,
-        userText: text,
+        userText: [text, ...active.corrections].join('\n'),
+        correction: isCorrection,
         agentId: target.expert.agent_id,
         agentName: target.expert.name,
         iconName: target.expert.icon_name,
@@ -1789,6 +1869,9 @@ export default function ThreadScreen() {
         });
       }
       if (result.failed && !sawError && !result.text) {
+        // Retry returns to this same expert conversation, never re-routes
+        // to a different one; queued messages behind it still drain.
+        lastFailedRouteRef.current = { text, pinned, correction: isCorrection };
         dispatch({
           type: 'sendFailed',
           message: stringsRef.current.mainChat.routeFailed,
@@ -1797,6 +1880,11 @@ export default function ThreadScreen() {
         });
       }
     } catch {
+      lastFailedRouteRef.current = {
+        text,
+        pinned: opts?.pinned ?? null,
+        correction: opts?.correction === true,
+      };
       dispatch({
         type: 'sendFailed',
         message: stringsRef.current.mainChat.routeFailed,
@@ -1804,6 +1892,9 @@ export default function ThreadScreen() {
         retryAttachments: attachments,
       });
     } finally {
+      if (activeRouteRef.current === active) {
+        activeRouteRef.current = null;
+      }
       setMainRouting(false);
     }
   };
@@ -1827,20 +1918,33 @@ export default function ThreadScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mainChat, user]);
   useEffect(() => {
-    routeAndSendRef.current = (text, attachments, at) => {
-      void routeAndSend(text, attachments, at);
+    routeAndSendRef.current = (text, attachments, at, opts) => {
+      void routeAndSend(text, attachments, at, opts);
     };
   });
 
-  const sendNow = (text: string, attachments?: TurnAttachment[]) => {
+  const sendNow = (
+    text: string,
+    attachments?: TurnAttachment[],
+    opts?: {
+      pinned?: PinnedRoute | null;
+      correction?: boolean;
+      queueId?: string;
+      at?: number;
+      skipUserBubble?: boolean;
+    },
+  ) => {
     instantScrollRef.current = false;
     nearBottomRef.current = true;
     setAtBottom(true);
-    const at = stampSend();
-    dispatch({ type: 'userSend', text, attachments, at });
+    const at = opts?.at ?? stampSend();
+    if (opts?.at) setNow(at);
+    if (!opts?.skipUserBubble) {
+      dispatch({ type: 'userSend', text, attachments, at });
+    }
     if (mainChat) {
       askPermissionInContext();
-      void routeAndSend(text, attachments, at);
+      void routeAndSend(text, attachments, at, opts);
       return;
     }
     // The user now has a reason to want notifications (an answer is coming)
@@ -1876,25 +1980,85 @@ export default function ThreadScreen() {
   };
 
   const send = (text: string, attachments?: TurnAttachment[]) => {
-    // Busy reply or dead link: park it in the offline queue (persisted per
-    // thread) and drain in order once idle and reconnected — never lost,
-    // never sent twice (removed from the queue before it goes out).
-    if (shouldQueue(queue, chat.busy) || connection === 'closed') {
-      dispatchQueue({ type: 'enqueue', text, attachments });
+    const correction = mainChat && isCorrectionMessage(text);
+    // Correction while the previous message is still being classified:
+    // fold it into that message before any expert sees the wrong version.
+    const active = activeRouteRef.current;
+    if (correction && !attachments?.length && active?.phase === 'routing') {
+      active.corrections.push(text);
+      dispatch({ type: 'userSend', text, at: stampSend() });
       askPermissionInContext();
       return;
     }
-    sendNow(text, attachments);
+    // Busy reply or dead link: park it in the queue (persisted per
+    // thread) and drain in order once idle — never lost, never sent
+    // twice (removed from the queue before it goes out). Main-chat turns
+    // run on their own sockets, so the main link alone never queues.
+    if (shouldQueue(queue, chat.busy) || (!mainChat && connection === 'closed')) {
+      let pinned: PinnedRoute | null = null;
+      let correctsId: string | null = null;
+      if (correction) {
+        const lastQueued = queue.items[queue.items.length - 1];
+        if (lastQueued) {
+          // Correcting the most recent message, which is still queued:
+          // follow it into whatever conversation it lands in.
+          correctsId = lastQueued.id;
+          pinned = lastQueued.pinned ?? null;
+        } else {
+          pinned = active?.pinned ?? lastPinnedRef.current;
+          if (!pinned && chat.busy) {
+            // The message being corrected is still routing; its target
+            // pins this correction as soon as it is known.
+            correctsId = 'active';
+          }
+        }
+        // Attachments live in the default expert's workspace; a pin to
+        // another expert cannot resolve their paths.
+        if (attachments?.length && pinned && pinned.agentId !== agentId) {
+          pinned = null;
+          correctsId = null;
+        }
+      }
+      dispatchQueue({
+        type: 'enqueue',
+        text,
+        attachments,
+        at: Date.now(),
+        correction,
+        pinned,
+        correctsId,
+      });
+      askPermissionInContext();
+      return;
+    }
+    sendNow(
+      text,
+      attachments,
+      correction && lastPinnedRef.current
+        ? {
+            correction: true,
+            pinned:
+              attachments?.length && lastPinnedRef.current.agentId !== agentId
+                ? null
+                : lastPinnedRef.current,
+          }
+        : undefined,
+    );
   };
 
   // Drain the offline queue one at a time when idle and connected.
   useEffect(() => {
-    const next = nextQueuedMessage(queue, chat.busy);
+    const next = nextQueuedMessage(queue, chat.busy, { ignoreLink: mainChat });
     if (!next) return;
     dispatchQueue({ type: 'sent', id: next.id });
     // Draining is the external-system sync: the queued turn leaves now.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    sendNow(next.text, next.attachments);
+    sendNow(next.text, next.attachments, {
+      pinned: next.pinned ?? null,
+      correction: next.correction === true,
+      queueId: next.id,
+      at: next.at,
+    });
     // sendNow is recreated per render; queue/busy changes drive the drain.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queue, chat.busy]);
@@ -1910,7 +2074,11 @@ export default function ThreadScreen() {
     if (mainChat) {
       // Stop the assigned expert's turn (or the routing itself), not the
       // main thread, which never runs a turn of its own.
-      routeCancelledRef.current = true;
+      // Only the running message stops; anything queued behind it keeps
+      // its place and drains once this turn settles.
+      if (activeRouteRef.current) {
+        activeRouteRef.current.cancelled = true;
+      }
       routedCancelRef.current?.();
       const routed = routedRef.current;
       if (routed) {
@@ -1957,6 +2125,28 @@ export default function ThreadScreen() {
 
   const retrySend = (text: string, attachments?: TurnAttachment[]) => {
     dispatch({ type: 'clearRetry', retryText: text });
+    const failed = mainChat ? lastFailedRouteRef.current : null;
+    if (failed && failed.text === text) {
+      // Back to the same expert conversation, without duplicating the
+      // user bubble that is already on screen.
+      if (shouldQueue(queue, chat.busy)) {
+        dispatchQueue({
+          type: 'enqueue',
+          text,
+          attachments,
+          at: Date.now(),
+          correction: failed.correction,
+          pinned: failed.pinned,
+        });
+      } else {
+        sendNow(text, attachments, {
+          pinned: failed.pinned,
+          correction: failed.correction,
+          skipUserBubble: true,
+        });
+      }
+      return;
+    }
     send(text, attachments);
   };
 
@@ -2733,7 +2923,8 @@ export default function ThreadScreen() {
           <View>
           <PressableScale
             accessibilityRole="button"
-            accessibilityLabel={`${strings.mainChat.routedTo(item.agentName, item.threadTitle, item.reused)}，${strings.mainChat.openThread}`}
+            accessibilityLabel={`${(item.correction ? strings.mainChat.correctionChip : '') +
+                strings.mainChat.routedTo(item.agentName, item.threadTitle, item.reused)}，${strings.mainChat.openThread}`}
             testID={`main-chat-route-${item.agentId}`}
             style={[styles.routeRow, { backgroundColor: tokens.surface }]}
             onPress={() => {
@@ -2758,7 +2949,8 @@ export default function ThreadScreen() {
               fallbackTextSecondary={tokens.textSecondary}
             />
             <Text style={[styles.routeText, { color: tokens.textSecondary }]} numberOfLines={1}>
-              {strings.mainChat.routedTo(item.agentName, item.threadTitle, item.reused)}
+              {(item.correction ? strings.mainChat.correctionChip : '') +
+                strings.mainChat.routedTo(item.agentName, item.threadTitle, item.reused)}
             </Text>
             <ChevronDown
               size={16}
@@ -3138,13 +3330,16 @@ export default function ThreadScreen() {
                   style={[styles.mainStatusSub, { color: tokens.textSecondary }]}
                   numberOfLines={1}
                 >
-                  {mainRouting
+                  {(mainRouting
                     ? strings.mainChat.statusRouting
                     : chat.hitl && mainExecutor
                       ? strings.mainChat.statusWaiting(mainExecutor.name)
                       : chat.busy && mainExecutor
                         ? strings.mainChat.statusExecuting(mainExecutor.name)
-                        : strings.mainChat.statusIdle}
+                        : strings.mainChat.statusIdle) +
+                    (queue.items.length > 0
+                      ? strings.mainChat.statusQueued(queue.items.length)
+                      : '')}
                 </Text>
               </View>
             </View>
@@ -3348,6 +3543,15 @@ export default function ThreadScreen() {
             <QueuedDrafts
               items={queue.items}
               title={strings.chat.queued}
+              noteFor={(item, index) =>
+                mainChat
+                  ? item.correction
+                    ? item.pinned
+                      ? strings.mainChat.queuedCorrection(item.pinned.agentName)
+                      : strings.mainChat.queuedCorrectionPending
+                    : strings.mainChat.queuedPosition(index + 1)
+                  : undefined
+              }
               steerLabel={strings.chat.steer}
               editLabel={strings.chat.steerEdit}
               cancelLabel={strings.chat.queuedCancel}

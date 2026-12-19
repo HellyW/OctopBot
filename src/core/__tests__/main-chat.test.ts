@@ -2,6 +2,8 @@ import {
   appendMainChatEntry,
   buildRouterPrompt,
   heuristicRoute,
+  isCorrectionMessage,
+  mergeCorrectionText,
   mainChatEntriesToTurns,
   parseMainChatTranscript,
   parseRouterDecision,
@@ -124,7 +126,7 @@ describe('main-chat transcript', () => {
   it('parses tolerantly and caps the record', () => {
     expect(parseMainChatTranscript(null)).toEqual([]);
     expect(parseMainChatTranscript([{ nope: true }, entry('a')])).toEqual([
-      { ...entry('a'), iconName: null, iconUrl: null, color: null, suggestedExpert: null },
+      { ...entry('a'), iconName: null, iconUrl: null, color: null, suggestedExpert: null, correction: false },
     ]);
     const many = Array.from({ length: 205 }, (_, i) => entry(`e${i}`));
     expect(appendMainChatEntry(many, entry('last'))).toHaveLength(200);
@@ -184,5 +186,38 @@ describe('no suitable expert', () => {
       experts,
     );
     expect(dup?.suggestedExpert).toBeNull();
+  });
+});
+
+describe('correction detection', () => {
+  it('recognises explicit corrections and supplements', () => {
+    for (const text of [
+      '不对，是周五不是周四',
+      '改一下，预算改成 5000',
+      '刚才说错了，目的地是南京',
+      '补充一下，还要带上孩子',
+      '等等，先别订酒店',
+      '不是红色，是蓝色',
+      'Actually, make it Friday',
+    ]) {
+      expect(isCorrectionMessage(text)).toBe(true);
+    }
+  });
+  it('does not pin ordinary new topics or questions', () => {
+    for (const text of [
+      '帮我写一首诗',
+      '这个方案有什么问题？',
+      '不是所有人都喜欢辣的，写篇文章聊聊',
+      '补充协议的法律效力是什么？',
+      '',
+    ]) {
+      expect(isCorrectionMessage(text)).toBe(false);
+    }
+  });
+  it('folds corrections into the pending message with priority', () => {
+    const merged = mergeCorrectionText('订周四的票', ['不对，是周五']);
+    expect(merged).toContain('订周四的票');
+    expect(merged).toContain('【改正/补充】不对，是周五');
+    expect(mergeCorrectionText('原文', [])).toBe('原文');
   });
 });
