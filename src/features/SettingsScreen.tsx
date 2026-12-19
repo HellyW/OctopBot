@@ -412,7 +412,11 @@ export function SettingsScreen() {
 
           <SettingsSection
             title={strings.settings.mainChatTitle}
-            footer={`${strings.settings.mainChatFooter}\n${strings.settings.mainChatExpert}：${strings.settings.mainChatExpertHint}`}
+            footer={
+              chatPreferences.mainChatEnabled
+                ? `${strings.settings.mainChatFooter}\n${strings.settings.mainChatExpert}：${strings.settings.mainChatExpertHint}`
+                : strings.settings.mainChatFooter
+            }
           >
             <SettingsSwitchRow
               title={strings.settings.mainChatEnabled}
@@ -428,7 +432,10 @@ export function SettingsScreen() {
               <>
                 <SettingsRow
                   title={strings.settings.mainChatExpertAuto}
-                  selected={chatPreferences.mainChatExpertId === null}
+                  selected={
+                    chatPreferences.mainChatExpertId === null ||
+                    !agents.some(a => a.agent_id === chatPreferences.mainChatExpertId)
+                  }
                   testID="settings-main-chat-expert-auto"
                   onPress={() => {
                     haptics.selection();

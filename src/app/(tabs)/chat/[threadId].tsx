@@ -428,7 +428,9 @@ export default function ThreadScreen() {
     baseUrl && user && draftThreadId
       ? draftKey({ server: baseUrl, userId: user.id, agentId, threadId: draftThreadId })
       : undefined;
-  const queueStorageKey = composerDraftKey ? `chat.queue.${composerDraftKey}` : undefined;
+  const queueStorageKey = composerDraftKey
+    ? `chat.queue.${composerDraftKey}${mainChat ? '.main' : ''}`
+    : undefined;
   const queueRestoredRef = useRef<string | null>(null);
   useEffect(() => {
     dispatchQueue({ type: 'connection', status: connection });
@@ -440,7 +442,15 @@ export default function ThreadScreen() {
       .get(queueStorageKey)
       .then(raw => {
         for (const item of parseMessageQueue(raw)) {
-          dispatchQueue({ type: 'enqueue', text: item.text, attachments: item.attachments });
+          dispatchQueue({
+            type: 'enqueue',
+            text: item.text,
+            attachments: item.attachments,
+            at: item.at,
+            correction: item.correction,
+            pinned: item.pinned ?? null,
+            correctsId: item.correctsId ?? null,
+          });
         }
       })
       .catch(() => undefined);
@@ -3145,7 +3155,7 @@ export default function ThreadScreen() {
             speaker={routedFrom?.kind === 'route' ? routedFrom.agentName : speakerName}
             text={item.text}
             files={item.files}
-            agentId={agentId}
+            agentId={routedFrom?.kind === 'route' ? routedFrom.agentId : agentId}
             fileAccess={fileAccess}
             onOpenImage={setFileViewer}
             streaming={chat.streaming && isLast}
@@ -3374,26 +3384,31 @@ export default function ThreadScreen() {
               <ScreenHeader hidden />
               <MainChatHeader
                 title={strings.mainChat.title}
-                status={
-                  headerSubtitle ??
-                  notice ??
-                  (mainRouting
+                status={[
+                  mainRouting
                     ? strings.mainChat.statusRouting
-                    : chat.hitl && mainExecutor
-                      ? strings.mainChat.statusWaiting(mainExecutor.name)
-                      : chat.busy && mainExecutor
-                        ? strings.mainChat.statusExecuting(mainExecutor.name)
-                        : strings.mainChat.statusIdle) +
-                    (queue.items.length > 0
-                      ? strings.mainChat.statusQueued(queue.items.length)
-                      : '')
-                }
+                    : chat.hitl
+                      ? mainExecutor
+                        ? strings.mainChat.statusWaiting(mainExecutor.name)
+                        : strings.mainChat.statusWaitingGeneric
+                      : chat.busy
+                        ? mainExecutor
+                          ? strings.mainChat.statusExecuting(mainExecutor.name)
+                          : strings.mainChat.statusExecutingGeneric
+                        : strings.mainChat.statusIdle,
+                  queue.items.length > 0
+                    ? strings.mainChat.statusQueued(queue.items.length).trim()
+                    : null,
+                  notice ?? headerSubtitle ?? null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
                 state={
                   mainRouting
                     ? 'routing'
-                    : chat.hitl && mainExecutor
+                    : chat.hitl
                       ? 'waiting'
-                      : chat.busy && mainExecutor
+                      : chat.busy
                         ? 'executing'
                         : (mainAvatarFlash ?? 'idle')
                 }
@@ -3678,7 +3693,12 @@ export default function ThreadScreen() {
                 const item = queue.items.find(q => q.id === id);
                 if (!item || chat.busy) return;
                 dispatchQueue({ type: 'sent', id });
-                sendNow(item.text, item.attachments);
+                sendNow(item.text, item.attachments, {
+                  pinned: item.pinned ?? null,
+                  correction: item.correction === true,
+                  queueId: item.id,
+                  at: item.at,
+                });
               }}
               onEdit={id => {
                 const item = queue.items.find(q => q.id === id);
@@ -3702,7 +3722,7 @@ export default function ThreadScreen() {
               streaming={chat.streaming || chat.stopRequested}
               initialText={draftText ?? undefined}
               draftKey={composerDraftKey}
-              canSend={!runtime.blocked}
+              canSend={mainChat ? true : !runtime.blocked}
               // Voice conversation needs the server to speak the replies too.
               onVoiceMode={readAloud.available ? () => setVoiceMode(true) : undefined}
               placeholder={mainChat ? strings.mainChat.inputPlaceholder : undefined}
@@ -3813,8 +3833,17 @@ function promptBefore(
   turns: ChatTurn[],
   index: number,
 ): Extract<ChatTurn, { kind: 'user' }> | null {
-  const previous = turns[index - 1];
-  return previous?.kind === 'user' ? previous : null;
+  // Main chat sequence is user -> route -> assistant: skip the route row.
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const turn = turns[i];
+    if (turn?.kind === 'user') {
+      return turn;
+    }
+    if (turn?.kind !== 'route') {
+      return null;
+    }
+  }
+  return null;
 }
 
 // Completed turns keep their object identity across flushes, so these

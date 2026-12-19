@@ -103,6 +103,8 @@ const zh = {
     statusRouting: '正在分配专家…',
     statusExecuting: (name: string) => `${name} 正在执行`,
     statusWaiting: (name: string) => `等待你确认 · ${name}`,
+    statusExecutingGeneric: '正在执行',
+    statusWaitingGeneric: '等待你确认',
   },
   chat: {
     agentName: '通用助手',
@@ -1406,6 +1408,8 @@ const en: Dict = {
     statusRouting: 'Assigning an expert…',
     statusExecuting: (name: string) => `${name} is working`,
     statusWaiting: (name: string) => `Waiting for you · ${name}`,
+    statusExecutingGeneric: 'Working',
+    statusWaitingGeneric: 'Waiting for you',
   },
   chat: {
     agentName: 'General assistant',

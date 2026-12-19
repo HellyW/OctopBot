@@ -68,7 +68,9 @@ export function SuggestionPill({
       onPress={onPress}
     >
       {hasIcon ? <ServerIcon name={iconName} size={16} color={t.textSecondary} /> : null}
-      <Text style={[styles.label, { color: t.textBody }]}>{label}</Text>
+      <Text style={[styles.label, { color: t.textBody }]} numberOfLines={2}>
+        {label}
+      </Text>
       <ArrowRight size={16} color={t.textBody} />
     </PressableScale>
   );
@@ -223,7 +225,7 @@ export function ProcessCard({
   defaultExpanded = false,
   onToggle,
   onViewBrowser,
-  labelTool: _labelTool,
+  labelTool,
 }: {
   tools: number;
   thinking: number;
@@ -361,6 +363,7 @@ export function ProcessCard({
                   <ToolRow
                     key={`c-${index}`}
                     step={step}
+                    labelTool={labelTool}
                     testID={`process-tool-${index}`}
                     onPress={() => {
                       haptics.selection();
@@ -408,11 +411,14 @@ function ToolRow({
   step,
   testID,
   onPress,
+  labelTool,
 }: {
   step: ToolStep;
   testID: string;
   onPress: () => void;
+  labelTool?: (name: string) => string;
 }) {
+  const displayName = labelTool?.(step.tool ?? step.name) ?? step.name;
   const t = useTokens();
   const { t: strings } = useI18n();
   const statusLine = toolStatusLine(step, strings.chat);
@@ -424,7 +430,7 @@ function ToolRow({
   return (
     <PressableHighlight
       accessibilityRole="button"
-      accessibilityLabel={statusLine ? `${step.name}, ${statusLine}` : step.name}
+      accessibilityLabel={statusLine ? `${displayName}, ${statusLine}` : displayName}
       accessibilityHint={strings.chat.toolDetailsHint}
       testID={testID}
       highlightInset="flush"
@@ -435,7 +441,7 @@ function ToolRow({
     >
       <Terminal size={14} color={t.textTertiary} strokeWidth={2.2} />
       <Text style={[styles.toolName, { color: t.textBody }]} numberOfLines={2}>
-        {step.name}
+        {displayName}
       </Text>
       {trailing ? (
         <Text
@@ -478,7 +484,7 @@ export function CitationChips({
       <View style={styles.citationList}>
         {citations.map((citation, index) => (
           <PressableScale
-            key={citation.docId}
+            key={`${citation.docId}-${index}`}
             accessibilityRole="button"
             accessibilityLabel={
               citation.kbName ? `${citation.filename}, ${citation.kbName}` : citation.filename
@@ -567,6 +573,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'flex-start',
+    maxWidth: '100%',
     gap: 8,
     minHeight: layout.hitTarget,
     borderRadius: radius.pill,

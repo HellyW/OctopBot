@@ -21,7 +21,7 @@ import {
   type GestureResponderEvent,
   type LayoutChangeEvent,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import {
   ChevronLeft,
@@ -147,6 +147,7 @@ export function BrowserScreen() {
   const { t: strings } = useI18n();
   const router = useRouter();
   const tabBarFootprint = useTabBarFootprint();
+  const insets = useSafeAreaInsets();
   const { baseUrl, token, httpClient } = useAuth();
   const api = useMemo(() => new BrowserApi(httpClient), [httpClient]);
 
@@ -1031,6 +1032,7 @@ export function BrowserScreen() {
               style={[
                 styles.frameBox,
                 fullscreen && styles.frameBoxFullscreen,
+                fullscreen ? { marginTop: insets.top } : null,
                 { backgroundColor: tokens.surface },
                 {
                   borderColor: driving && !fullscreen ? tokens.success : 'transparent',
@@ -1071,7 +1073,14 @@ export function BrowserScreen() {
               ) : null}
               {fullscreen ? (
                 <View
-                  style={styles.fullscreenBar}
+                  style={[
+                    styles.fullscreenBar,
+                    {
+                      bottom: Math.max(16, insets.bottom + 8),
+                      left: Math.max(12, insets.left + 8),
+                      right: Math.max(12, insets.right + 8),
+                    },
+                  ]}
                   onTouchStart={event => event.stopPropagation()}
                   onTouchEnd={event => event.stopPropagation()}
                 >
