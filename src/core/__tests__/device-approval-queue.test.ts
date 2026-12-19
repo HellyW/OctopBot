@@ -32,6 +32,12 @@ describe('device approval queue', () => {
     expect(approvalForThread([b], 'thr_a')).toBeNull();
   });
 
+  it('matches any of several threads (main chat + routed expert thread)', () => {
+    expect(approvalForThread([b, a], ['thr_main', 'thr_b'])).toBe(b);
+    expect(approvalForThread([orphan], ['thr_main', null])).toBeNull();
+    expect(approvalForThread([a], [])).toBeNull();
+  });
+
   it('never matches a request without a thread to a screen without one', () => {
     expect(approvalForThread([orphan], null)).toBeNull();
   });

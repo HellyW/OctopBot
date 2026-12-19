@@ -249,14 +249,14 @@ export const DEVICE_TOOL_SPECS: DeviceToolSpec[] = [
   {
     name: 'calendar.list_events',
     description:
-      "Read the user's device calendar events within a window of days from now. Returns title, start/end epoch ms, all-day flag and location. Read-only.",
+      "日历日程：查看日程安排。Read the user's device calendar events within a window of days from now. Returns title, start/end epoch ms, all-day flag and location. Read-only.",
     inputSchema: schema({ days: { ...NUMBER, minimum: 1, maximum: 30 } }),
     requiresConfirmation: false,
   },
   {
     name: 'calendar.create_event',
     description:
-      "Create an event on the user's device calendar. The thread shows an inline approval card before it runs.",
+      "日历日程：创建日程/添加日历事件。Create an event on the user's device calendar. The thread shows an inline approval card before it runs.",
     inputSchema: schema(
       {
         title: STRING,
@@ -273,7 +273,7 @@ export const DEVICE_TOOL_SPECS: DeviceToolSpec[] = [
   {
     name: 'calendar.update_event',
     description:
-      "Update an existing event on the user's device calendar by the id returned from calendar.list_events. Only the provided fields change. The thread shows an inline approval card before it runs.",
+      "日历日程：修改日程。Update an existing event on the user's device calendar by the id returned from calendar.list_events. Only the provided fields change. The thread shows an inline approval card before it runs.",
     inputSchema: schema(
       {
         id: STRING,
@@ -291,14 +291,14 @@ export const DEVICE_TOOL_SPECS: DeviceToolSpec[] = [
   {
     name: 'calendar.delete_event',
     description:
-      "Delete an event from the user's device calendar by the id returned from calendar.list_events. The thread shows an inline approval card before it runs.",
+      "日历日程：删除日程。Delete an event from the user's device calendar by the id returned from calendar.list_events. The thread shows an inline approval card before it runs.",
     inputSchema: schema({ id: STRING }, ['id']),
     requiresConfirmation: true,
   },
   {
     name: 'contacts.search',
     description:
-      "Search the user's device address book by name substring; returns name, phone numbers and emails. Read-only.",
+      "通讯录联系人：查找联系人电话邮箱。Search the user's device address book by name substring; returns name, phone numbers and emails. Read-only.",
     inputSchema: schema({
       query: STRING,
       limit: { ...NUMBER, minimum: 1, maximum: 50 },
@@ -329,7 +329,7 @@ export const DEVICE_TOOL_SPECS: DeviceToolSpec[] = [
   {
     name: 'sms.read',
     description:
-      "Read recent SMS messages on the user's device (Android only), newest first, across inbox and sent. Optional query filters by sender number or body substring. Returns address, body, epoch-ms date and inbox/sent type. Read-only.",
+      "短信：读取短信。Read recent SMS messages on the user's device (Android only), newest first, across inbox and sent. Optional query filters by sender number or body substring. Returns address, body, epoch-ms date and inbox/sent type. Read-only.",
     inputSchema: schema({
       query: STRING,
       limit: { ...NUMBER, minimum: 1, maximum: 100 },
@@ -339,7 +339,7 @@ export const DEVICE_TOOL_SPECS: DeviceToolSpec[] = [
   {
     name: 'sms.send',
     description:
-      "Send an SMS directly from the user's device (Android only). The thread shows an inline approval card with the number and full body before it is sent.",
+      "发短信：直接发送短信。Send an SMS directly from the user's device (Android only). The thread shows an inline approval card with the number and full body before it is sent.",
     inputSchema: schema({ number: STRING, body: STRING }, ['number', 'body']),
     requiresConfirmation: true,
   },
@@ -352,64 +352,64 @@ export const DEVICE_TOOL_SPECS: DeviceToolSpec[] = [
   },
   {
     name: 'reminders.list',
-    description: "List the user's incomplete device reminders. Read-only.",
+    description: "提醒事项：查看提醒/待办。List the user's incomplete device reminders. Read-only.",
     inputSchema: schema({}),
     requiresConfirmation: false,
   },
   {
     name: 'reminders.create',
-    description: 'Create a device reminder. Inline approval card first.',
+    description: '提醒事项：创建提醒/待办。Create a device reminder. Inline approval card first.',
     inputSchema: schema({ title: STRING, due: STRING, notes: STRING }, ['title']),
     requiresConfirmation: true,
   },
   {
     name: 'reminders.complete',
-    description: 'Mark a device reminder complete by id. Inline approval card first.',
+    description: '提醒事项：完成提醒。Mark a device reminder complete by id. Inline approval card first.',
     inputSchema: schema({ id: STRING }, ['id']),
     requiresConfirmation: true,
   },
   {
     name: 'notify.schedule',
     description:
-      "Schedule a local notification on the user's phone at an ISO time. Inline approval card first.",
+      "定时通知：到点提醒通知。Schedule a local notification on the user's phone at an ISO time. Inline approval card first.",
     inputSchema: schema({ title: STRING, body: STRING, at: STRING }, ['title', 'at']),
     requiresConfirmation: true,
   },
   {
     name: 'clipboard.read',
-    description: 'Read the current clipboard text. Inline approval card first.',
+    description: '剪贴板：读取剪贴板。Read the current clipboard text. Inline approval card first.',
     inputSchema: schema({}),
     requiresConfirmation: true,
   },
   {
     name: 'clipboard.write',
-    description: 'Copy text to the clipboard. Inline approval card first.',
+    description: '剪贴板：复制到剪贴板。Copy text to the clipboard. Inline approval card first.',
     inputSchema: schema({ text: STRING }, ['text']),
     requiresConfirmation: true,
   },
   {
     name: 'app.open_url',
-    description: 'Open an https URL or app deep link on the phone. Inline approval card first.',
+    description: '打开链接/打开应用。Open an https URL or app deep link on the phone. Inline approval card first.',
     inputSchema: schema({ url: STRING }, ['url']),
     requiresConfirmation: true,
   },
   {
     name: 'maps.navigate',
-    description: 'Open maps navigation to a destination. Inline approval card first.',
+    description: '地图导航：导航到目的地。Open maps navigation to a destination. Inline approval card first.',
     inputSchema: schema({ destination: STRING }, ['destination']),
     requiresConfirmation: true,
   },
   {
     name: 'location.current',
     description:
-      "Read the phone's current GPS location (latitude, longitude, accuracy in metres). Sensitive: the thread shows an inline approval card before it runs.",
+      "定位：读取当前位置。Read the phone's current GPS location (latitude, longitude, accuracy in metres). Sensitive: the thread shows an inline approval card before it runs.",
     inputSchema: schema({ accuracy: { type: 'string', enum: ['balanced', 'high'] } }),
     requiresConfirmation: true,
   },
   {
     name: 'photos.list',
     description:
-      'List recent photos/videos from the phone library as metadata only (filename, dimensions, creation time) — no image data leaves the phone. Newest first. Inline approval card first.',
+      '照片：查看最近照片信息。List recent photos/videos from the phone library as metadata only (filename, dimensions, creation time) — no image data leaves the phone. Newest first. Inline approval card first.',
     inputSchema: schema({
       limit: { ...NUMBER, minimum: 1, maximum: 100 },
       mediaType: { type: 'string', enum: ['photo', 'video', 'all'] },
@@ -420,7 +420,7 @@ export const DEVICE_TOOL_SPECS: DeviceToolSpec[] = [
   {
     name: 'health.summary',
     description:
-      'Read-only health summary from the phone: daily step counts for the last N days. Sleep and weight are unavailable in this build (no HealthKit/Health Connect entitlement) and come back null. Inline approval card first.',
+      '健康步数：读取每日步数。Read-only health summary from the phone: daily step counts for the last N days. Sleep and weight are unavailable in this build (no HealthKit/Health Connect entitlement) and come back null. Inline approval card first.',
     inputSchema: schema({ days: { ...NUMBER, minimum: 1, maximum: 30 } }),
     requiresConfirmation: true,
   },

@@ -120,6 +120,8 @@ export function ConnectAppsScreen() {
     locationPermission,
     photosPermission,
     healthPermission,
+    remindersPermission,
+    notifyPermission,
     calendars,
   } = useCalendarSync();
 
@@ -331,6 +333,22 @@ export function ConnectAppsScreen() {
                 testID="connect-reminders-switch"
               />
             </View>
+            {consent.reminders && remindersPermission === 'denied' ? (
+              <PressableHighlight
+                accessibilityRole="button"
+                accessibilityLabel={strings.connectApps.denied}
+                testID="connect-reminders-denied"
+                highlightInset="flush"
+                highlightRadius={radius.field}
+                style={styles.syncRow}
+                onPress={() => openAppSettings()}
+              >
+                <Text style={[styles.syncMeta, { color: tokens.danger }]}>
+                  {strings.connectApps.denied}
+                </Text>
+                <ChevronRight size={16} color={tokens.textPlaceholder} />
+              </PressableHighlight>
+            ) : null}
           </View>
 
           <View
@@ -364,6 +382,22 @@ export function ConnectAppsScreen() {
                 testID="connect-notify-switch"
               />
             </View>
+            {consent.notify && notifyPermission === 'denied' ? (
+              <PressableHighlight
+                accessibilityRole="button"
+                accessibilityLabel={strings.connectApps.denied}
+                testID="connect-notify-denied"
+                highlightInset="flush"
+                highlightRadius={radius.field}
+                style={styles.syncRow}
+                onPress={() => openAppSettings()}
+              >
+                <Text style={[styles.syncMeta, { color: tokens.danger }]}>
+                  {strings.connectApps.denied}
+                </Text>
+                <ChevronRight size={16} color={tokens.textPlaceholder} />
+              </PressableHighlight>
+            ) : null}
           </View>
 
           <View

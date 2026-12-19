@@ -35,12 +35,15 @@ export function removeApproval<T extends QueuedApproval>(queue: readonly T[], ca
 /** The oldest request that belongs to `threadId`; never matches a missing id. */
 export function approvalForThread<T extends QueuedApproval>(
   queue: readonly T[],
-  threadId: string | null,
+  threadId: string | readonly (string | null)[] | null,
 ): T | null {
-  if (!threadId) {
+  const ids = (Array.isArray(threadId) ? threadId : [threadId]).filter(
+    (id): id is string => typeof id === 'string' && id.length > 0,
+  );
+  if (ids.length === 0) {
     return null;
   }
-  return queue.find(item => item.threadId === threadId) ?? null;
+  return queue.find(item => item.threadId !== null && ids.includes(item.threadId)) ?? null;
 }
 
 /**

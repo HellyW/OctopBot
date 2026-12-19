@@ -26,16 +26,28 @@ import { photosReader } from './photos';
  * exist only where the telephony wrapper supports them.
  */
 export function buildDeviceTools(): DeviceTool[] {
+  // Consent toggled before a permission prompt existed (or granted then
+  // reset) leaves status 'undetermined': ask at execution time — the user
+  // already approved this call in conversation — instead of failing.
   const requireCalendar = async () => {
-    const state = await calendarReader.getPermissionStatus();
+    let state = await calendarReader.getPermissionStatus();
+    if (state === 'undetermined') state = await calendarReader.requestPermissions();
     if (state !== 'granted') {
       throw new Error('calendar permission not granted on the device');
     }
   };
   const requireContacts = async () => {
-    const state = await contactsReader.getPermissionStatus();
+    let state = await contactsReader.getPermissionStatus();
+    if (state === 'undetermined') state = await contactsReader.requestPermissions();
     if (state !== 'granted') {
       throw new Error('contacts permission not granted on the device');
+    }
+  };
+  const requireReminders = async () => {
+    let state = await calendarReader.getRemindersPermissionStatus();
+    if (state === 'undetermined') state = await calendarReader.requestRemindersPermissions();
+    if (state !== 'granted') {
+      throw new Error('reminders permission not granted on the device');
     }
   };
   const requireTelephony = async (kind: 'sms' | 'call') => {
@@ -98,23 +110,23 @@ export function buildDeviceTools(): DeviceTool[] {
       action(`sms:${encodeURIComponent(number)}${body ? `?body=${encodeURIComponent(body)}` : ''}`),
     composeMail: input => action(mailtoUrl(input)),
     listReminders: async () => {
-      if ((await calendarReader.getRemindersPermissionStatus()) !== 'granted')
-        throw new Error('reminders permission not granted on the device');
+      await requireReminders();
       return calendarReader.listReminders();
     },
     createReminder: async input => {
-      if ((await calendarReader.getRemindersPermissionStatus()) !== 'granted')
-        throw new Error('reminders permission not granted on the device');
+      await requireReminders();
       return calendarReader.createReminder(input);
     },
     completeReminder: async ({ id }) => {
-      if ((await calendarReader.getRemindersPermissionStatus()) !== 'granted')
-        throw new Error('reminders permission not granted on the device');
+      await requireReminders();
       return calendarReader.completeReminder(id);
     },
     scheduleNotify: async input => {
       const at = new Date(input.at);
       if (at.getTime() <= Date.now()) throw new Error('notification time must be in the future');
+      if ((await localNotifications.getPermissionStatus()) === 'undetermined') {
+        await localNotifications.requestPermission();
+      }
       const id = await localNotifications.scheduleLocal({
         title: input.title,
         body: input.body ?? '',
@@ -135,7 +147,9 @@ export function buildDeviceTools(): DeviceTool[] {
     ...(locationReader.supported
       ? {
           currentLocation: async (input: { accuracy?: 'balanced' | 'high' }) => {
-            if ((await locationReader.getPermissionStatus()) !== 'granted') {
+            let state = await locationReader.getPermissionStatus();
+            if (state === 'undetermined') state = await locationReader.requestPermissions();
+            if (state !== 'granted') {
               throw new Error('location permission not granted on the device');
             }
             return locationReader.currentLocation(input);
@@ -149,7 +163,9 @@ export function buildDeviceTools(): DeviceTool[] {
             mediaType?: 'photo' | 'video' | 'all';
             sinceDays?: number;
           }) => {
-            if ((await photosReader.getPermissionStatus()) !== 'granted') {
+            let state = await photosReader.getPermissionStatus();
+            if (state === 'undetermined') state = await photosReader.requestPermissions();
+            if (state !== 'granted') {
               throw new Error('photos permission not granted on the device');
             }
             return photosReader.listPhotos(input);
@@ -159,7 +175,9 @@ export function buildDeviceTools(): DeviceTool[] {
     ...(healthReader.supported
       ? {
           healthSummary: async (input: { days?: number }) => {
-            if ((await healthReader.getPermissionStatus()) !== 'granted') {
+            let state = await healthReader.getPermissionStatus();
+            if (state === 'undetermined') state = await healthReader.requestPermissions();
+            if (state !== 'granted') {
               throw new Error('health permission not granted on the device');
             }
             return healthReader.healthSummary(input);

@@ -581,42 +581,6 @@ function ThreadScreenInner({
     },
     [navigation],
   );
-  // Inline device-tool approval: the presence node queues the call and this
-  // thread renders its oldest one in the transcript (never a popup). A card
-  // whose call left the queue (answered elsewhere, timed out) is cleared.
-  const deviceQueue = deviceTools.queue;
-  useEffect(() => {
-    const shown = chat.hitl?.deviceCall;
-    if (shown) {
-      if (!deviceQueue.some(request => request.callId === shown.callId)) {
-        dispatch({ type: 'hitlDecide' });
-      }
-      return;
-    }
-    const pending = approvalForThread(deviceQueue, chat.threadId);
-    if (pending && !chat.hitl) {
-      dispatch({
-        type: 'deviceToolCall',
-        callId: pending.callId,
-        name: pending.name,
-        input: pending.input,
-        summary: pending.summary,
-        detail: pending.detail,
-      });
-      playReplyHaptic('attention');
-    }
-  }, [deviceQueue, chat.threadId, chat.hitl, playReplyHaptic, dispatch]);
-  // While focused, this thread's calls wait for its inline card, so the app
-  // banner stays hidden for all of them — the route's id counts before the
-  // history load confirms it, so the banner does not flash on open.
-  const presentedThreadId = chat.threadId ?? existingThreadId;
-  const presentThread = deviceTools.present;
-  useFocusEffect(
-    useCallback(
-      () => (presentedThreadId ? presentThread(presentedThreadId) : undefined),
-      [presentedThreadId, presentThread],
-    ),
-  );
   const toolLabel = useToolLabel();
   // Chat-wide tool-approval policy of the open thread: undefined until known,
   // null when the server keeps no such policy (cards then offer approve /
@@ -684,6 +648,54 @@ function ThreadScreenInner({
     seedSnapshot?.pendingRouted ?? null,
   );
   const routedCancelRef = useRef<(() => void) | null>(null);
+  // Inline device-tool approval: the presence node queues the call and this
+  // thread renders its oldest one in the transcript (never a popup). A card
+  // whose call left the queue (answered elsewhere, timed out) is cleared.
+  const deviceQueue = deviceTools.queue;
+  useEffect(() => {
+    const shown = chat.hitl?.deviceCall;
+    if (shown) {
+      if (!deviceQueue.some(request => request.callId === shown.callId)) {
+        dispatch({ type: 'hitlDecide' });
+      }
+      return;
+    }
+    // Main chat: the routed expert's device calls belong to its thread,
+    // but the approval must surface here, not force opening that thread.
+    const pending = approvalForThread(deviceQueue, [
+      chat.threadId,
+      mainChat ? (routedRef.current?.threadId ?? null) : null,
+    ]);
+    if (pending && !chat.hitl) {
+      dispatch({
+        type: 'deviceToolCall',
+        callId: pending.callId,
+        name: pending.name,
+        input: pending.input,
+        summary: pending.summary,
+        detail: pending.detail,
+      });
+      playReplyHaptic('attention');
+    }
+  }, [deviceQueue, chat.threadId, chat.hitl, mainChat, playReplyHaptic, dispatch]);
+  // While focused, this thread's calls wait for its inline card, so the app
+  // banner stays hidden for all of them — the route's id counts before the
+  // history load confirms it, so the banner does not flash on open.
+  const presentedThreadId = chat.threadId ?? existingThreadId;
+  const presentThread = deviceTools.present;
+  useFocusEffect(
+    useCallback(
+      () => (presentedThreadId ? presentThread(presentedThreadId) : undefined),
+      [presentedThreadId, presentThread],
+    ),
+  );
+  useEffect(() => {
+    if (!mainChat) return undefined;
+    const routedThreadId = deviceQueue.find(
+      request => request.threadId === routedRef.current?.threadId,
+    )?.threadId;
+    return routedThreadId ? presentThread(routedThreadId) : undefined;
+  }, [deviceQueue, mainChat, presentThread]);
   // The one routed message in flight. Stop cancels only this run — queued
   // messages behind it are untouched and drain afterwards in order.
   // Corrections arriving during classification fold into `corrections`

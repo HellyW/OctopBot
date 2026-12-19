@@ -280,6 +280,14 @@ describe('dispatchDeviceTool', () => {
   });
 });
 
+describe('device tool descriptions', () => {
+  it('carry Chinese trigger words so Chinese requests map to tools', () => {
+    for (const spec of DEVICE_TOOL_SPECS) {
+      expect(spec.description).toMatch(/[\u4e00-\u9fff]/);
+    }
+  });
+});
+
 describe('consentedDeviceTools', () => {
   const none = {
     calendar: false,

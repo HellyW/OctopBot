@@ -2,7 +2,7 @@
   "expo": {
     "name": "OctopBot",
     "slug": "OctopBot",
-    "version": "1.0.0-alpha.26",
+    "version": "1.0.0-alpha.27",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "octopbot",
@@ -138,7 +138,8 @@
       [
         "expo-calendar",
         {
-          "calendarPermission": "Allow OctopBot to read your calendar so your assistant knows your schedule."
+          "calendarPermission": "Allow OctopBot to read your calendar so your assistant knows your schedule.",
+          "remindersPermission": "Allow OctopBot to read and create reminders so your assistant can manage your to-dos."
         }
       ],
       [

@@ -2,7 +2,9 @@ import { useMemo } from 'react';
 import { create } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
 
+import { calendarReader, type CalendarPermissionState } from '@/platform/calendar';
 import { healthReader, type HealthPermissionState } from '@/platform/health';
+import { localNotifications, type NotificationPermissionState } from '@/platform/notifications';
 import { locationReader, type LocationPermissionState } from '@/platform/location';
 import { photosReader, type PhotosPermissionState } from '@/platform/photos';
 import type { SecureStorage } from '@/platform/secure-storage';
@@ -52,6 +54,8 @@ interface CalendarSyncExtensionState {
   locationPermission: LocationPermissionState;
   photosPermission: PhotosPermissionState;
   healthPermission: HealthPermissionState;
+  remindersPermission: CalendarPermissionState;
+  notifyPermission: NotificationPermissionState;
 }
 
 export const useCalendarSyncExtensionStore = create<CalendarSyncExtensionState>(() => ({
@@ -66,6 +70,8 @@ export const useCalendarSyncExtensionStore = create<CalendarSyncExtensionState>(
   locationPermission: 'undetermined',
   photosPermission: 'undetermined',
   healthPermission: 'undetermined',
+  remindersPermission: 'undetermined',
+  notifyPermission: 'undetermined',
 }));
 
 let storage: SecureStorage | null = null;
@@ -129,16 +135,35 @@ function requestHealthPermissions(): Promise<HealthPermissionState> {
   });
 }
 
+function requestRemindersPermissions(): Promise<CalendarPermissionState> {
+  return calendarReader.requestRemindersPermissions().then(state => {
+    useCalendarSyncExtensionStore.setState({ remindersPermission: state });
+    return state;
+  });
+}
+
+function requestNotifyPermissions(): Promise<NotificationPermissionState> {
+  return localNotifications.requestPermission().then(state => {
+    useCalendarSyncExtensionStore.setState({ notifyPermission: state });
+    return state;
+  });
+}
+
 async function refreshExtraPermissions(): Promise<void> {
-  const [locationPermission, photosPermission, healthPermission] = await Promise.all([
-    locationReader.getPermissionStatus(),
-    photosReader.getPermissionStatus(),
-    healthReader.getPermissionStatus(),
-  ]);
+  const [locationPermission, photosPermission, healthPermission, remindersPermission, notifyPermission] =
+    await Promise.all([
+      locationReader.getPermissionStatus(),
+      photosReader.getPermissionStatus(),
+      healthReader.getPermissionStatus(),
+      calendarReader.getRemindersPermissionStatus(),
+      localNotifications.getPermissionStatus(),
+    ]);
   useCalendarSyncExtensionStore.setState({
     locationPermission,
     photosPermission,
     healthPermission,
+    remindersPermission,
+    notifyPermission,
   });
 }
 
@@ -186,6 +211,12 @@ function setConsent(patch: Partial<DeviceConsent>): void {
     if (extraPatch.health === true) {
       void requestHealthPermissions();
     }
+    if (extraPatch.reminders === true) {
+      void requestRemindersPermissions();
+    }
+    if (extraPatch.notify === true) {
+      void requestNotifyPermissions();
+    }
   }
   syncConsentToStore();
 }
@@ -199,6 +230,8 @@ export type CalendarSyncValue = Omit<
   locationPermission: LocationPermissionState;
   photosPermission: PhotosPermissionState;
   healthPermission: HealthPermissionState;
+  remindersPermission: CalendarPermissionState;
+  notifyPermission: NotificationPermissionState;
   refreshPermission: () => Promise<void>;
   requestLocationPermissions: () => Promise<LocationPermissionState>;
   requestPhotosPermissions: () => Promise<PhotosPermissionState>;
@@ -217,6 +250,8 @@ export function useCalendarSync(): CalendarSyncValue {
       locationPermission: s.locationPermission,
       photosPermission: s.photosPermission,
       healthPermission: s.healthPermission,
+      remindersPermission: s.remindersPermission,
+      notifyPermission: s.notifyPermission,
     })),
   );
   const consent = useMemo<DeviceConsent>(
@@ -230,6 +265,8 @@ export function useCalendarSync(): CalendarSyncValue {
     locationPermission: extension.locationPermission,
     photosPermission: extension.photosPermission,
     healthPermission: extension.healthPermission,
+    remindersPermission: extension.remindersPermission,
+    notifyPermission: extension.notifyPermission,
     refreshPermission: refreshCalendarPermissions,
     requestLocationPermissions,
     requestPhotosPermissions,
