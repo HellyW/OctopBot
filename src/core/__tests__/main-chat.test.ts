@@ -3,7 +3,10 @@ import {
   MAIN_CHAT_SNAPSHOT_MARKER,
   activeMainChatEntries,
   appendMainChatEntry,
+  applyRouterConfidenceGate,
   buildRouterPrompt,
+  confidentHeuristicRoute,
+  isFollowUpMessage,
   createMainChatSnapshot,
   decodeMainChatSnapshotMessage,
   encodeMainChatSnapshotMessage,
@@ -75,6 +78,10 @@ describe('parseRouterDecision', () => {
       threadId: 'thr_code1',
       reason: '延续崩溃话题',
       suggestedExpert: null,
+      confidence: null,
+      threadConfidence: null,
+      evidence: null,
+      source: 'router',
     });
   });
 
@@ -84,6 +91,10 @@ describe('parseRouterDecision', () => {
       threadId: null,
       reason: null,
       suggestedExpert: null,
+      confidence: null,
+      threadConfidence: null,
+      evidence: null,
+      source: 'router',
     });
   });
 
@@ -116,6 +127,7 @@ describe('heuristicRoute', () => {
       agentId: 'coder',
       threadId: 'thr_code1',
       reason: null,
+      source: 'heuristic',
     });
   });
 
@@ -124,6 +136,7 @@ describe('heuristicRoute', () => {
       agentId: 'main',
       threadId: null,
       reason: null,
+      source: 'default',
     });
   });
 });
@@ -185,7 +198,16 @@ describe('hardening', () => {
         '{"agent_id":" coder ","thread_id":" thr_code1 ","reason":"a\\nb"} {"agent_id":"writer","thread_id":null}',
         experts,
       ),
-    ).toEqual({ agentId: 'coder', threadId: 'thr_code1', reason: 'a b', suggestedExpert: null });
+    ).toEqual({
+      agentId: 'coder',
+      threadId: 'thr_code1',
+      reason: 'a b',
+      suggestedExpert: null,
+      confidence: null,
+      threadConfidence: null,
+      evidence: null,
+      source: 'router',
+    });
   });
 
   it('does not reuse a thread on a single generic shared token', () => {
@@ -788,5 +810,152 @@ describe('alpha.18 main-chat hardening', () => {
     expect(encodeMainChatSnapshotMessage(trimmed).length).toBeLessThanOrEqual(10_000);
     expect(trimmed.entries.some(row => row.id === 'live')).toBe(true);
     expect(trimmed.queue).toEqual(snapshot.queue);
+  });
+});
+
+describe('strict routing (宁可兜底不要错分)', () => {
+  const roster: RouteCandidateExpert[] = [
+    {
+      agentId: 'main',
+      name: '通用助手',
+      description: '日常问答与安排',
+      threads: [{ threadId: 't-main', title: '周末出行计划', summary: '南京高铁酒店行程' }],
+    },
+    {
+      agentId: 'nas',
+      name: 'NAS 管家',
+      description: '家庭服务器维护',
+      capabilities: ['Docker 容器巡检', '存储池与硬盘健康'],
+      topics: ['docker', '容器', '存储池', '硬盘'],
+      threads: [
+        {
+          threadId: 't-nas-1',
+          title: 'openlist-mount 挂载掉线',
+          summary: 'OpenList 挂载掉了，脏缓存让 rclone 卡死',
+          keywords: ['openlist', '挂载', 'rclone', '缓存'],
+        },
+        {
+          threadId: 't-nas-2',
+          title: '群晖存储池告警',
+          summary: '存储池丢失，硬盘在线但卷未挂载',
+          keywords: ['存储池', '硬盘', '群晖'],
+        },
+      ],
+    },
+    {
+      agentId: 'money',
+      name: '理财参谋',
+      description: '基金与黄金',
+      capabilities: ['黄金积存金补仓判断'],
+      topics: ['黄金', '基金', '积存'],
+      threads: [
+        {
+          threadId: 't-money',
+          title: '工银积存金补仓线',
+          summary: '黄金跌到多少补仓，720-730 区间第二笔',
+          keywords: ['黄金', '积存金', '补仓'],
+        },
+      ],
+    },
+    {
+      agentId: 'coder',
+      name: '代码专家',
+      description: '写代码、查 bug、做 code review',
+      threads: [{ threadId: 't-code', title: '修复登录页崩溃 bug', summary: '登录页打开就崩溃' }],
+    },
+  ];
+
+  it('routes clear specialist tasks to the right expert and thread', () => {
+    expect(heuristicRoute('rclone 缓存又卡死了，挂载掉线', roster, 'main').agentId).toBe('nas');
+    expect(heuristicRoute('rclone 缓存又卡死了，挂载掉线', roster, 'main').threadId).toBe(
+      't-nas-1',
+    );
+    expect(heuristicRoute('黄金积存金现在能补仓吗', roster, 'main').agentId).toBe('money');
+    expect(heuristicRoute('登录页崩溃 bug 还在', roster, 'main').agentId).toBe('coder');
+  });
+
+  it('keeps generic, weak and unrelated messages on the default expert, new thread', () => {
+    for (const text of [
+      '帮我看看这个',
+      '今天天气怎么样',
+      '讲个冷笑话',
+      '性能怎么样',
+      '帮我处理一下这个问题',
+      '这个文件帮我检查一下',
+    ]) {
+      const decision = heuristicRoute(text, roster, 'main');
+      expect(decision.agentId).toBe('main');
+      expect(decision.threadId).toBeNull();
+    }
+  });
+
+  it('does not gamble on ambiguous multi-domain messages', () => {
+    const decision = heuristicRoute('黄金和硬盘都看看', roster, 'main');
+    expect(decision.agentId).toBe('main');
+  });
+
+  it('only skips the classifier on overwhelming local evidence', () => {
+    expect(confidentHeuristicRoute('黄金现在能补仓吗', roster, 'main')).toBeNull();
+    expect(confidentHeuristicRoute('帮我看看这个', roster, 'main')).toBeNull();
+  });
+
+  it('gates low-confidence router picks back to the default expert', () => {
+    const low = parseRouterDecision(
+      '{"agent_id":"nas","thread_id":"t-nas-1","confidence":0.5,"thread_confidence":0.5,"evidence":"挂载"}',
+      roster,
+    );
+    expect(low).not.toBeNull();
+    const gated = applyRouterConfidenceGate(low!, roster, '挂载又掉了', 'main');
+    expect(gated.agentId).toBe('main');
+    expect(gated.threadId).toBeNull();
+  });
+
+  it('gates missing confidence and unverifiable evidence to default', () => {
+    const missing = parseRouterDecision('{"agent_id":"money","thread_id":null}', roster);
+    expect(applyRouterConfidenceGate(missing!, roster, '黄金怎么样', 'main').agentId).toBe('main');
+    const fakeEvidence = parseRouterDecision(
+      '{"agent_id":"money","thread_id":null,"confidence":0.95,"evidence":"量子纠缠实验"}',
+      roster,
+    );
+    expect(applyRouterConfidenceGate(fakeEvidence!, roster, '黄金怎么样', 'main').agentId).toBe(
+      'main',
+    );
+  });
+
+  it('keeps a confident expert but opens a new thread when reuse is unsure', () => {
+    const decision = parseRouterDecision(
+      '{"agent_id":"nas","thread_id":"t-nas-1","confidence":0.92,"thread_confidence":0.6,"evidence":"存储池与硬盘健康"}',
+      roster,
+    );
+    const gated = applyRouterConfidenceGate(decision!, roster, '硬盘健康检查', 'main');
+    expect(gated.agentId).toBe('nas');
+    expect(gated.threadId).toBeNull();
+  });
+
+  it('keeps a confident expert and thread with verifiable evidence', () => {
+    const decision = parseRouterDecision(
+      '{"agent_id":"nas","thread_id":"t-nas-1","confidence":0.93,"thread_confidence":0.9,"evidence":"rclone 挂载缓存"}',
+      roster,
+    );
+    const gated = applyRouterConfidenceGate(decision!, roster, 'rclone 挂载又掉了', 'main');
+    expect(gated.agentId).toBe('nas');
+    expect(gated.threadId).toBe('t-nas-1');
+  });
+
+  it('prompt carries no local-score anchoring and demands confidence', () => {
+    const prompt = buildRouterPrompt('挂载掉了', roster, [], 'main');
+    expect(prompt).not.toContain('local_score');
+    expect(prompt).toContain('is_default');
+    expect(prompt).toContain('宁可兜底不要错分');
+    expect(prompt).toContain('"confidence"');
+  });
+
+  it('recognises pure follow-ups and only those', () => {
+    for (const text of ['继续', '然后呢', '接着说', '这个呢？', '详细说说']) {
+      expect(isFollowUpMessage(text)).toBe(true);
+    }
+    for (const text of ['继续修登录页崩溃', '然后帮我订机票', '黄金继续跌怎么办', '']) {
+      expect(isFollowUpMessage(text)).toBe(false);
+    }
   });
 });

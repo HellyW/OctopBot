@@ -296,6 +296,9 @@ const zh = {
   },
   settings: {
     title: '设置',
+    general: '通用',
+    voiceTitle: '语音',
+    securityStorageTitle: '安全与存储',
     appearance: '外观',
     modeLight: '浅色',
     modeDark: '深色',
@@ -1609,6 +1612,9 @@ const en: Dict = {
   },
   settings: {
     title: 'Settings',
+    general: 'General',
+    voiceTitle: 'Voice',
+    securityStorageTitle: 'Security & storage',
     appearance: 'Appearance',
     modeLight: 'Light',
     modeDark: 'Dark',

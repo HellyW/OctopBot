@@ -27,9 +27,11 @@ import {
   MAIN_CHAT_DATA_THREAD_TITLE,
   MAIN_CHAT_ROUTER_THREAD_TITLE,
   MAIN_CHAT_THREAD_TITLE,
+  applyRouterConfidenceGate,
   buildRouterPrompt,
   confidentHeuristicRoute,
   heuristicRoute,
+  isFollowUpMessage,
   parseMainChatTranscript,
   parseRouterDecision,
   recentRouteContext,
@@ -527,7 +529,15 @@ export function recordRoutedExchangeInIndex(
     const existing = expert.threads.find(row => row.threadId === exchange.threadId);
     if (existing) {
       existing.title = exchange.threadTitle || existing.title;
-      existing.summary = summary || existing.summary;
+      // Keep the conversation's origin: overwriting the summary with
+      // only the latest exchange makes long threads drift off-topic in
+      // the index and mis-route later continuations.
+      const origin = existing.summary.startsWith('起：') ? existing.summary.split('；')[0] : '';
+      existing.summary = summary
+        ? origin && !summary.startsWith('起：')
+          ? `${origin}；${summary}`.slice(0, 360)
+          : summary
+        : existing.summary;
       existing.keywords = extractKeywords(`${existing.title} ${existing.summary}`);
       existing.lastActiveAt = Math.max(existing.lastActiveAt, exchange.at);
       existing.hasMessages = true;
@@ -753,7 +763,12 @@ async function classifyWithDefaultExpert(
       token: deps.token,
       agentId: defaultAgentId,
       threadId: routerThreadId,
-      text: buildRouterPrompt(message, candidates, recentRouteContext(transcript), defaultAgentId),
+      text: buildRouterPrompt(
+        message,
+        candidates,
+        recentRouteContext(transcript, 3, Date.now()),
+        defaultAgentId,
+      ),
       turnFields: { conversation_mode: 'ask' },
       timeoutMs: ROUTER_TIMEOUT_MS,
       registerCancel: deps.registerCancel,
@@ -761,7 +776,10 @@ async function classifyWithDefaultExpert(
     if (result.failed || result.hitlPaused) {
       return null;
     }
-    return parseRouterDecision(result.text, candidates);
+    const parsed = parseRouterDecision(result.text, candidates);
+    // Strict gate: low/missing confidence or unverifiable evidence
+    // downgrades to the default expert instead of gambling on a guess.
+    return parsed ? applyRouterConfidenceGate(parsed, candidates, message, defaultAgentId) : null;
   } catch {
     return null;
   } finally {
@@ -830,6 +848,29 @@ export async function routeMainChatMessage(
       };
     }
   }
+  // Pure follow-ups ("继续" / "然后呢") carry no topic to classify;
+  // pinning them to the last routed conversation is the only correct
+  // assignment — a fresh classification would be a coin flip.
+  if (isFollowUpMessage(input.message)) {
+    const last = [...input.transcript]
+      .reverse()
+      .find(entry => entry.agentId && entry.threadId && Date.now() - entry.at < 24 * 3_600_000);
+    const expert = last ? input.agents.find(agent => agent.agent_id === last.agentId) : undefined;
+    if (
+      last &&
+      expert &&
+      (!input.hasAttachments || last.agentId === input.defaultExpert.agent_id)
+    ) {
+      return {
+        expert,
+        threadId: last.threadId,
+        threadTitle: last.threadTitle,
+        reused: true,
+        reason: '延续上一条对话',
+        suggestedExpert: null,
+      };
+    }
+  }
   // Full local index first: every expert + conversation梳理, then local
   // ranking pre-filters what the classifier sees. A build failure degrades
   // to profile-only candidates instead of failing the send.
@@ -855,7 +896,14 @@ export async function routeMainChatMessage(
       threads: [],
     })),
   }));
-  const { candidates, ranked } = routingCandidatesFromIndex(input.message, index);
+  const lastRouted = [...input.transcript].reverse().find(entry => entry.agentId && entry.threadId);
+  const { candidates, ranked } = routingCandidatesFromIndex(
+    input.message,
+    index,
+    Date.now(),
+    8,
+    lastRouted ? [lastRouted.threadId] : [],
+  );
   let decision: MainChatRouteDecision | null = null;
   if (input.hasAttachments) {
     decision = heuristicRoute(
@@ -878,9 +926,18 @@ export async function routeMainChatMessage(
   decision ??= heuristicRoute(input.message, candidates, input.defaultExpert.agent_id);
   // Explainable label even when the classifier/heuristic gave no reason:
   // matched topic words + the conversation being continued.
+  const explained =
+    decision.reason ??
+    explainRoute(ranked, decision.agentId, decision.threadId) ??
+    (decision.agentId === input.defaultExpert.agent_id
+      ? '未找到明确匹配的专家，默认专家兜底'
+      : null);
   decision = {
     ...decision,
-    reason: decision.reason ?? explainRoute(ranked, decision.agentId, decision.threadId),
+    reason:
+      explained && decision.confidence != null
+        ? `${explained}（置信度 ${Math.round(decision.confidence * 100)}%）`
+        : explained,
   };
 
   const expert = decision.suggestedExpert

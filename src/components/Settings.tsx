@@ -63,6 +63,12 @@ export function SettingsSection({
 
 interface SettingsRowProps {
   title: string;
+  /**
+   * Leading glyph column (the iOS Settings icon tile, an avatar, …). When
+   * present the separator insets to the text edge, past the glyph, the way
+   * iOS draws it; without it the row is unchanged.
+   */
+  leading?: ReactNode;
   /** Trailing secondary text (current value). */
   value?: string;
   /** Selection lists: shows a trailing checkmark and reports `selected`. */
@@ -86,6 +92,7 @@ interface SettingsRowProps {
 
 export function SettingsRow({
   title,
+  leading,
   value,
   selected,
   disclosure,
@@ -119,36 +126,43 @@ export function SettingsRow({
   };
 
   const body = (
-    <View
-      style={[styles.rowBody, { borderBottomColor: t.separator }, last ? styles.rowBodyLast : null]}
-    >
-      <View style={stacked ? styles.rowTextStacked : styles.rowText}>
-        <Text
-          style={[
-            styles.rowTitle,
-            { color: titleColor },
-            destructive ? styles.rowTitleCentered : null,
-            action ? styles.rowTitleAction : null,
-          ]}
-        >
-          {title}
-        </Text>
-        {value ? (
+    <View style={styles.rowOuter}>
+      {leading}
+      <View
+        style={[
+          styles.rowContent,
+          { borderBottomColor: t.separator },
+          last ? styles.rowBodyLast : null,
+        ]}
+      >
+        <View style={stacked ? styles.rowTextStacked : styles.rowText}>
           <Text
             style={[
-              styles.rowValue,
-              stacked ? styles.rowValueStacked : null,
-              { color: t.textSecondary },
+              styles.rowTitle,
+              { color: titleColor },
+              destructive ? styles.rowTitleCentered : null,
+              action ? styles.rowTitleAction : null,
             ]}
-            numberOfLines={stacked ? undefined : 1}
-            ellipsizeMode="middle"
           >
-            {value}
+            {title}
           </Text>
-        ) : null}
+          {value ? (
+            <Text
+              style={[
+                styles.rowValue,
+                stacked ? styles.rowValueStacked : null,
+                { color: t.textSecondary },
+              ]}
+              numberOfLines={stacked ? undefined : 1}
+              ellipsizeMode="middle"
+            >
+              {value}
+            </Text>
+          ) : null}
+        </View>
+        {selected ? <Check size={17} strokeWidth={2.5} color={t.controlTint} /> : null}
+        {disclosure ? <ChevronRight size={14} strokeWidth={2.5} color={t.textTertiary} /> : null}
       </View>
-      {selected ? <Check size={17} strokeWidth={2.5} color={t.controlTint} /> : null}
-      {disclosure ? <ChevronRight size={14} strokeWidth={2.5} color={t.textTertiary} /> : null}
     </View>
   );
 
@@ -181,6 +195,7 @@ export function SettingsRow({
  */
 export function SettingsSwitchRow({
   title,
+  leading,
   subtitle,
   value,
   onValueChange,
@@ -188,6 +203,8 @@ export function SettingsSwitchRow({
   testID,
 }: {
   title: string;
+  /** Leading glyph column, as on `SettingsRow`. */
+  leading?: ReactNode;
   /** A short line under the title saying what the switch does. */
   subtitle?: string;
   value: boolean;
@@ -199,32 +216,35 @@ export function SettingsSwitchRow({
   const t = useTokens();
   return (
     <View style={styles.row} testID={testID}>
-      <View
-        style={[
-          styles.rowBody,
-          { borderBottomColor: t.separator },
-          last ? styles.rowBodyLast : null,
-        ]}
-      >
-        {subtitle ? (
-          <View style={styles.switchText}>
+      <View style={styles.rowOuter}>
+        {leading}
+        <View
+          style={[
+            styles.rowContent,
+            { borderBottomColor: t.separator },
+            last ? styles.rowBodyLast : null,
+          ]}
+        >
+          {subtitle ? (
+            <View style={styles.switchText}>
+              <Text style={[styles.rowTitle, { color: t.textBody }]}>{title}</Text>
+              <Text style={[styles.rowSubtitle, { color: t.textSecondary }]}>{subtitle}</Text>
+            </View>
+          ) : (
             <Text style={[styles.rowTitle, { color: t.textBody }]}>{title}</Text>
-            <Text style={[styles.rowSubtitle, { color: t.textSecondary }]}>{subtitle}</Text>
-          </View>
-        ) : (
-          <Text style={[styles.rowTitle, { color: t.textBody }]}>{title}</Text>
-        )}
-        <Switch
-          accessibilityRole="switch"
-          accessibilityLabel={title}
-          accessibilityHint={subtitle}
-          value={value}
-          onValueChange={onValueChange}
-          trackColor={{ true: t.switchOn, false: t.fill }}
-          thumbColor={t.switchThumb}
-          ios_backgroundColor={t.fill}
-          testID={testID ? `${testID}-switch` : undefined}
-        />
+          )}
+          <Switch
+            accessibilityRole="switch"
+            accessibilityLabel={title}
+            accessibilityHint={subtitle}
+            value={value}
+            onValueChange={onValueChange}
+            trackColor={{ true: t.switchOn, false: t.fill }}
+            thumbColor={t.switchThumb}
+            ios_backgroundColor={t.fill}
+            testID={testID ? `${testID}-switch` : undefined}
+          />
+        </View>
       </View>
     </View>
   );
@@ -351,6 +371,23 @@ const styles = StyleSheet.create({
   },
   rowBodyLast: {
     borderBottomWidth: 0,
+  },
+  // Leading glyph + content: the separator lives on the content, so it
+  // insets to the text edge when a glyph column is present.
+  rowOuter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  rowContent: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: layout.rowMinHeight,
+    paddingRight: layout.screenMargin,
+    paddingVertical: 11,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   rowText: {
     flex: 1,

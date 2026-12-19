@@ -19,7 +19,13 @@
  * persistence live in `src/features/main-chat.ts`.
  */
 
-import { similarityTokens, textSimilarity, type RouteCandidateExpert } from './main-chat';
+import {
+  distinctiveTokens,
+  isStrongToken,
+  matchedDistinctiveTokens,
+  textSimilarity,
+  type RouteCandidateExpert,
+} from './main-chat';
 
 export const ROUTING_INDEX_VERSION = 1;
 /** Experts kept in the index (the roster is small; this only bounds abuse). */
@@ -204,11 +210,11 @@ const STOP_TOKENS = new Set([
 /** Topic keywords for a text: frequent similarity tokens, stopwords out. */
 export function extractKeywords(text: string, limit = 12): string[] {
   const counts = new Map<string, number>();
-  for (const token of similarityTokens(text)) {
+  for (const token of distinctiveTokens(text)) {
     if (STOP_TOKENS.has(token)) continue;
     counts.set(token, (counts.get(token) ?? 0) + 1);
   }
-  // similarityTokens is a set; recount occurrences for a frequency signal.
+  // distinctiveTokens is a set; recount occurrences for a frequency signal.
   const lower = text.toLowerCase();
   for (const token of counts.keys()) {
     let occurrences = 0;
@@ -259,7 +265,12 @@ export function deriveExpertTopics(threads: IndexedThread[], limit = 18): string
       counts.set(keyword, (counts.get(keyword) ?? 0) + 1);
     }
   }
+  // With several conversations, a topic must recur — a one-off keyword
+  // from a single thread is that thread's business, not the expert's
+  // remit, and listing it invites mis-routing on a coincidental word.
+  const minCount = threads.length > 2 ? 2 : 1;
   return [...counts.entries()]
+    .filter(([, count]) => count >= minCount)
     .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
     .slice(0, limit)
     .map(([token]) => token);
@@ -284,12 +295,9 @@ export interface ScoredExpert {
 }
 
 function matchedTokens(message: string, text: string): string[] {
-  const wanted = similarityTokens(message);
-  const hits: string[] = [];
-  for (const token of similarityTokens(text)) {
-    if (wanted.has(token) && !STOP_TOKENS.has(token)) hits.push(token);
-  }
-  return hits.sort((a, b) => b.length - a.length).slice(0, 4);
+  return matchedDistinctiveTokens(message, text)
+    .filter(token => !STOP_TOKENS.has(token))
+    .slice(0, 4);
 }
 
 function recencyBoost(lastActiveAt: number, now: number): number {
@@ -316,12 +324,14 @@ export function scoreIndexedThread(
       ...matchedTokens(message, thread.summary),
     ]),
   ].slice(0, 4);
+  const relevance = titleScore * 1.2 + summaryScore * 0.8 + keywordScore * 0.6;
+  // Recency/pinned only break ties among genuinely relevant threads.
+  // As an additive base they made every recently-active conversation
+  // "relevant" to every message — a direct mis-routing driver.
   const score =
-    titleScore * 1.15 +
-    summaryScore * 0.85 +
-    keywordScore * 0.7 +
-    (thread.pinned ? 0.04 : 0) +
-    recencyBoost(thread.lastActiveAt, now);
+    relevance > 0
+      ? relevance * (1 + recencyBoost(thread.lastActiveAt, now) + (thread.pinned ? 0.03 : 0))
+      : 0;
   return { thread, score, matched };
 }
 
@@ -365,7 +375,7 @@ export function rankIndexedExperts(
       ].slice(0, 4);
       return {
         expert,
-        score: profileScore * 1.1 + topicScore * 0.55 + bestThread + secondThread * 0.2,
+        score: profileScore + topicScore * 0.35 + bestThread * 0.9 + secondThread * 0.1,
         matched,
         threads,
       };
@@ -383,19 +393,24 @@ export function routingCandidatesFromIndex(
   index: RoutingIndex,
   now: number = Date.now(),
   threadsPerExpert = 8,
+  includeThreadIds: readonly string[] = [],
 ): { candidates: RouteCandidateExpert[]; ranked: ScoredExpert[] } {
   const ranked = rankIndexedExperts(message, index, now);
+  const include = new Set(includeThreadIds);
   const candidates = ranked.map(({ expert, score, matched, threads }) => {
-    const relevant = threads.filter(row => row.score > 0.08).slice(0, threadsPerExpert);
-    const recent = [...threads]
-      .sort(
-        (a, b) =>
-          Number(b.thread.pinned) - Number(a.thread.pinned) ||
-          b.thread.lastActiveAt - a.thread.lastActiveAt,
+    // Only genuinely relevant conversations are offered. Recent-but-
+    // unrelated threads used to be padded in, and the classifier then
+    // reused them because they were there. The one exception is the
+    // last routed conversation, offered so a follow-up can continue it.
+    const offered = threads
+      .filter(
+        row =>
+          include.has(row.thread.threadId) ||
+          (row.score >= 0.45 &&
+            (row.matched.length >= 2 ||
+              (row.matched.length === 1 && isStrongToken(row.matched[0])))),
       )
-      .slice(0, 3);
-    const offered = new Map<string, ScoredThread>();
-    for (const row of [...relevant, ...recent]) offered.set(row.thread.threadId, row);
+      .slice(0, threadsPerExpert);
     return {
       agentId: expert.agentId,
       name: expert.name,
@@ -404,19 +419,16 @@ export function routingCandidatesFromIndex(
       topics: expert.topics,
       localScore: Math.round(score * 100) / 100,
       matched,
-      threads: [...offered.values()]
-        .sort((a, b) => b.score - a.score)
-        .slice(0, threadsPerExpert)
-        .map(row => ({
-          threadId: row.thread.threadId,
-          title: row.thread.title || row.thread.summary.slice(0, 40),
-          summary: row.thread.summary || undefined,
-          keywords: row.thread.keywords,
-          lastActiveAt: row.thread.lastActiveAt || undefined,
-          pinned: row.thread.pinned || undefined,
-          localScore: Math.round(row.score * 100) / 100,
-          matched: row.matched,
-        })),
+      threads: offered.map(row => ({
+        threadId: row.thread.threadId,
+        title: row.thread.title || row.thread.summary.slice(0, 40),
+        summary: row.thread.summary || undefined,
+        keywords: row.thread.keywords,
+        lastActiveAt: row.thread.lastActiveAt || undefined,
+        pinned: row.thread.pinned || undefined,
+        localScore: Math.round(row.score * 100) / 100,
+        matched: row.matched,
+      })),
     };
   });
   return { candidates, ranked };
@@ -438,12 +450,9 @@ export function explainRoute(
     ? row.threads.find(candidate => candidate.thread.threadId === threadId)
     : undefined;
   const matched = [...new Set([...(thread?.matched ?? []), ...row.matched])].slice(0, 3);
-  if (thread && matched.length > 0) {
+  if (matched.length === 0) return null;
+  if (thread) {
     return `与「${thread.thread.title.slice(0, 24)}」同话题（${matched.join('、')}）`;
   }
-  if (matched.length > 0) {
-    return `匹配${row.expert.name}的${matched.join('、')}`;
-  }
-  if (thread) return `延续「${thread.thread.title.slice(0, 24)}」`;
-  return null;
+  return `匹配${row.expert.name}的${matched.join('、')}`;
 }

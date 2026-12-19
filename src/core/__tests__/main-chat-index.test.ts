@@ -190,3 +190,27 @@ describe('explainRoute', () => {
     expect(explainRoute(ranked, 'main', null)).toBeNull();
   });
 });
+
+describe('strict candidate offering', () => {
+  it('does not offer recent-but-unrelated threads to the classifier', () => {
+    const { candidates } = routingCandidatesFromIndex('讲个冷笑话', index, now);
+    for (const candidate of candidates) {
+      expect(candidate.threads).toEqual([]);
+    }
+  });
+
+  it('offers the last routed thread for follow-ups even without keyword overlap', () => {
+    const { candidates } = routingCandidatesFromIndex('继续', index, now, 8, ['t-nas-1']);
+    const nas = candidates.find(row => row.agentId === 'nas');
+    expect(nas?.threads.map(row => row.threadId)).toEqual(['t-nas-1']);
+  });
+
+  it('recency alone gives an unrelated thread no relevance', () => {
+    const ranked = rankIndexedExperts('讲个冷笑话', index, now);
+    for (const row of ranked) {
+      for (const thread of row.threads) {
+        expect(thread.score).toBe(0);
+      }
+    }
+  });
+});

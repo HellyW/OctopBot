@@ -26,7 +26,6 @@ export function MainChatHeader({
   statusChips,
   state,
   choice,
-  executor,
   pinnedExpert,
   onMenu,
   onCall,
@@ -43,7 +42,6 @@ export function MainChatHeader({
   statusChips: string[];
   state: MainChatAvatarState;
   choice: MainChatAvatarChoice;
-  executor: AvatarExpert | null;
   pinnedExpert: AvatarExpert | null;
   onMenu: () => void;
   onCall?: () => void;
@@ -128,7 +126,6 @@ export function MainChatHeader({
             <MainChatAvatar
               choice={choice}
               title={title}
-              executor={executor}
               pinnedExpert={pinnedExpert}
               state={state}
               size={44}

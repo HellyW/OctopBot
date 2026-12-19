@@ -20,7 +20,6 @@ import { PRESSABLE_PLATFORM_PROPS } from '@/platform/pressable-props';
 import { RemoteImage } from '@/platform/remote-image';
 import { CODE_FONT } from '@/theme/code-font';
 import {
-  CSS_EASE_OUT,
   EASE_OUT,
   continuousCorners,
   layout,
@@ -254,7 +253,10 @@ export function ProcessCard({
   // the row stays a plain summary and shows no affordance it cannot honour.
   // A burst that is only whitespace has nothing to draw; the row should not
   // offer an expansion that would show nothing.
-  const expandable = trace.some(stepIsVisible);
+  // Counts without a trace (restored/history turns) still expand: a
+  // summary row that looks tappable but is disabled reads as broken.
+  // The body then shows the counts detail instead of steps.
+  const expandable = trace.some(stepIsVisible) || tools + thinking > 0;
   const expanded = expandable && open;
 
   // The body stays mounted after the first open so collapsing can animate, and
@@ -278,10 +280,20 @@ export function ProcessCard({
     );
   }, [expanded, progress, reduceMotion]);
 
-  const bodyStyle = useAnimatedStyle(() => ({
-    height: contentHeight.get() * progress.get(),
-    // Fades with the growth so lines do not shear against the clipping edge.
-    opacity: progress.get(),
+  const bodyStyle = useAnimatedStyle(() => {
+    const measured = contentHeight.get();
+    const openProgress = progress.get();
+    return {
+      // If measurement never landed (layout inside a 0-height clip can
+      // be skipped on some devices), fall back to natural height when
+      // open instead of expanding to an invisible 0-height box.
+      height: measured > 0 ? measured * openProgress : openProgress > 0.5 ? undefined : 0,
+      // Fades with the growth so lines do not shear against the clipping edge.
+      opacity: openProgress,
+    };
+  });
+  const chevronStyle = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${progress.get() * 90}deg` }],
   }));
 
   const summary = strings.chat.processSummary(tools, thinking);
@@ -301,7 +313,9 @@ export function ProcessCard({
         highlightRadius={radius.field}
         highlightColor={t.overlaySubtle}
         style={styles.processCard}
+        hitSlop={8}
         onPress={() => {
+          haptics.selection();
           const next = !open;
           setOpen(next);
           if (next) {
@@ -314,9 +328,7 @@ export function ProcessCard({
       >
         <Text style={[styles.processText, { color: t.textSecondary }]}>{summary}</Text>
         {expandable ? (
-          <Animated.View
-            style={[chevronFlip, { transform: [{ rotate: expanded ? '90deg' : '0deg' }] }]}
-          >
+          <Animated.View style={chevronStyle}>
             <ChevronRight size={16} color={t.textSecondary} />
           </Animated.View>
         ) : null}
@@ -357,6 +369,9 @@ export function ProcessCard({
               contentHeight.set(event.nativeEvent.layout.height);
             }}
           >
+            {trace.some(stepIsVisible) ? null : (
+              <Text style={[styles.thinkingText, { color: t.textSecondary }]}>{summary}</Text>
+            )}
             {trace.map((step, index) => {
               if (step.kind === 'tool') {
                 return (
@@ -519,13 +534,6 @@ export function CitationChips({
     </View>
   );
 }
-
-/** Chevron that turns with the expand state (UI-thread CSS transition). */
-const chevronFlip = {
-  transitionProperty: 'transform',
-  transitionDuration: motion.state,
-  transitionTimingFunction: CSS_EASE_OUT,
-} as const;
 
 /** Inline code chip per design: readable fill, radius 4, monospace footnote. */
 export function CodeChip({ text }: { text: string }) {

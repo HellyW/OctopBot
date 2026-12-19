@@ -4070,7 +4070,6 @@ function ThreadScreenInner({
                         : (mainAvatarFlash ?? 'idle')
                 }
                 choice={chatPreferences.mainChatAvatar}
-                executor={mainExecutor}
                 pinnedExpert={mainAvatarExpert}
                 onMenu={openDrawer}
                 onCall={
@@ -4182,7 +4181,6 @@ function ThreadScreenInner({
                     <MainChatAvatar
                       choice={chatPreferences.mainChatAvatar}
                       title={strings.mainChat.title}
-                      executor={mainExecutor}
                       pinnedExpert={mainAvatarExpert}
                       state="idle"
                       size={76}
