@@ -14,3 +14,19 @@ describe('countUnreadThreads', () => {
     expect(countUnreadThreads([{ items: [] }, { items: [{ unreadCount: 0 }] }])).toBe(0);
   });
 });
+
+describe('main-chat internal threads', () => {
+  it('never badges the data/router threads, but counts the main chat', () => {
+    const groups = [
+      {
+        items: [
+          { unreadCount: 5, title: '主聊数据' },
+          { unreadCount: 2, title: '主聊路由' },
+          { unreadCount: 1, title: '主聊' },
+          { unreadCount: 1, title: '普通对话' },
+        ],
+      },
+    ];
+    expect(countUnreadThreads(groups)).toBe(2);
+  });
+});

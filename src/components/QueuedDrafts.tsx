@@ -19,6 +19,7 @@ export function QueuedDrafts({
   onEdit,
   onCancel,
   noteFor,
+  showSteer = true,
 }: {
   items: QueuedMessage[];
   title: string;
@@ -28,6 +29,8 @@ export function QueuedDrafts({
   editLabel: string;
   cancelLabel: string;
   onSteer: (id: string) => void;
+  /** Hide the steer/promote button where it cannot do anything. */
+  showSteer?: boolean;
   onEdit: (id: string) => void;
   onCancel: (id: string) => void;
 }) {
@@ -63,14 +66,16 @@ export function QueuedDrafts({
                   </Text>
                 ) : null}
               </View>
-              <IconButton
-                label={steerLabel}
-                testID={`${testID}-steer`}
-                size={layout.hitTarget}
-                onPress={() => onSteer(item.id)}
-              >
-                <CornerDownLeft size={18} color={t.accent} />
-              </IconButton>
+              {showSteer ? (
+                <IconButton
+                  label={steerLabel}
+                  testID={`${testID}-steer`}
+                  size={layout.hitTarget}
+                  onPress={() => onSteer(item.id)}
+                >
+                  <CornerDownLeft size={18} color={t.accent} />
+                </IconButton>
+              ) : null}
               <IconButton
                 label={editLabel}
                 testID={`${testID}-edit`}

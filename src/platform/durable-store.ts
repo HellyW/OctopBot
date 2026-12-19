@@ -38,21 +38,40 @@ export async function readDurable<T>(scope: string, key: string): Promise<T | nu
   }
 }
 
-export async function writeDurable<T>(scope: string, key: string, data: T): Promise<void> {
-  const fs = loadFileSystem();
-  if (!fs) return;
-  try {
-    const raw = JSON.stringify(data);
-    if (raw.length > MAX_BYTES) return;
-    const folder = new fs.Directory(fs.Paths.document, FOLDER);
-    folder.create({ intermediates: true, idempotent: true });
-    const name = cacheFileName(scope, key);
-    const target = new fs.File(folder, name);
-    const partial = new fs.File(folder, `${name}.part`);
-    await partial.write(raw);
-    await partial.move(target, { overwrite: true });
-  } catch {
-    // Durable state is best-effort at the storage layer; the in-memory and
-    // server copies still carry the session.
-  }
+// Writes to one scope+key serialize: concurrent writers sharing one
+// `.part` file could interleave and land an older snapshot last (or a
+// torn file). Each write also gets its own partial name.
+const writeChains = new Map<string, Promise<boolean>>();
+let writeSeq = 0;
+
+/**
+ * Persist a value. Resolves false when it did not land (no file system,
+ * over the size bound, or a write error) so callers can trim and retry
+ * instead of losing the state silently.
+ */
+export function writeDurable<T>(scope: string, key: string, data: T): Promise<boolean> {
+  const chainKey = `${scope}\n${key}`;
+  const run = (writeChains.get(chainKey) ?? Promise.resolve(true)).then(async () => {
+    const fs = loadFileSystem();
+    if (!fs) return false;
+    try {
+      const raw = JSON.stringify(data);
+      if (raw.length > MAX_BYTES) return false;
+      const folder = new fs.Directory(fs.Paths.document, FOLDER);
+      folder.create({ intermediates: true, idempotent: true });
+      const name = cacheFileName(scope, key);
+      const target = new fs.File(folder, name);
+      writeSeq += 1;
+      const partial = new fs.File(folder, `${name}.${writeSeq}.part`);
+      await partial.write(raw);
+      await partial.move(target, { overwrite: true });
+      return true;
+    } catch {
+      // Durable state is best-effort at the storage layer; the in-memory
+      // and server copies still carry the session.
+      return false;
+    }
+  });
+  writeChains.set(chainKey, run);
+  return run;
 }

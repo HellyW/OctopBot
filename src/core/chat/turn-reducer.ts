@@ -70,6 +70,8 @@ export type ChatTurn =
   | {
       kind: 'user';
       id: string;
+      /** Main-chat exchange this turn belongs to (return-trip dedupe). */
+      entryId?: string;
       text: string;
       attachments?: TurnAttachment[];
       /** Committed into the running turn; withdrawable until the server drains it. */
@@ -80,6 +82,7 @@ export type ChatTurn =
   | {
       kind: 'assistant';
       id: string;
+      entryId?: string;
       text: string;
       process?: TurnProcess;
       /** Files the assistant sent with this answer, drawn under the text. */
@@ -97,6 +100,7 @@ export type ChatTurn =
       /** Main-chat routing notice: which expert/conversation took the message. */
       kind: 'route';
       id: string;
+      entryId?: string;
       agentId: string;
       agentName: string;
       iconName?: string | null;
@@ -115,6 +119,7 @@ export type ChatTurn =
   | {
       kind: 'error';
       id: string;
+      entryId?: string;
       text: string;
       retryText?: string;
       retryAttachments?: TurnAttachment[];
@@ -202,6 +207,7 @@ export type ChatTurnAction =
     }
   | {
       type: 'userSend';
+      entryId?: string;
       text: string;
       attachments?: TurnAttachment[];
       /** Epoch ms stamped on the new turn (the reducer stays clock-free). */
@@ -225,6 +231,7 @@ export type ChatTurnAction =
     }
   | {
       type: 'sendFailed';
+      entryId?: string;
       retryText: string;
       message: string;
       retryAttachments?: TurnAttachment[];
@@ -233,6 +240,7 @@ export type ChatTurnAction =
   | {
       /** Main chat assigned the message; the reply streams in after this row. */
       type: 'routeNotice';
+      entryId?: string;
       agentId: string;
       agentName: string;
       iconName?: string | null;
@@ -663,9 +671,32 @@ export function mergeHistoryTurns(existing: ChatTurn[], history: ChatTurn[]): Ch
   }
   const seenIds = new Set(history.map(turnDedupeKey));
   const seenContent = new Set(history.map(turnContentKey));
-  const extras = existing.filter(
-    t => !seenIds.has(turnDedupeKey(t)) && !seenContent.has(turnContentKey(t)),
+  // Main-chat return trip: live turns and snapshot-entry turns describe
+  // the same exchange under different turn ids. The entry id is the
+  // reconciliation key — a live user/route/error turn whose entry the
+  // snapshot already renders must not appear twice, and a live partial
+  // answer that is a prefix of the recorded answer is the same answer.
+  const entryKinds = new Set(
+    history.flatMap(t => ('entryId' in t && t.entryId ? [`${t.entryId}:${t.kind}`] : [])),
   );
+  const recordedAnswers = history.filter(t => t.kind === 'assistant');
+  const extras = existing.filter(t => {
+    if (seenIds.has(turnDedupeKey(t)) || seenContent.has(turnContentKey(t))) return false;
+    if ('entryId' in t && t.entryId && entryKinds.has(`${t.entryId}:${t.kind}`)) return false;
+    if (
+      t.kind === 'assistant' &&
+      t.text &&
+      recordedAnswers.some(
+        row =>
+          row.kind === 'assistant' &&
+          row.text.length >= t.text.length &&
+          row.text.startsWith(t.text),
+      )
+    ) {
+      return false;
+    }
+    return true;
+  });
   if (extras.length === 0) {
     return history;
   }
@@ -834,6 +865,7 @@ export function reduceChatTurn(state: ChatTurnState, action: ChatTurnAction): Ch
           {
             kind: 'route',
             id,
+            entryId: action.entryId,
             agentId: action.agentId,
             agentName: action.agentName,
             iconName: action.iconName ?? null,
@@ -928,6 +960,7 @@ export function reduceChatTurn(state: ChatTurnState, action: ChatTurnAction): Ch
           {
             kind: 'user',
             id,
+            entryId: action.entryId,
             text: action.text,
             attachments: action.attachments,
             at: action.at,
@@ -956,6 +989,7 @@ export function reduceChatTurn(state: ChatTurnState, action: ChatTurnAction): Ch
           {
             kind: 'error',
             id,
+            entryId: action.entryId,
             text: action.message,
             retryText: action.retryText,
             retryAttachments: action.retryAttachments,

@@ -172,8 +172,18 @@ export function MainChatAvatar({
 }) {
   const t = useTokens();
   const reduceMotion = useReducedMotion();
-  const expert = choice.kind === 'expert' && pinnedExpert ? pinnedExpert : null;
-  void executor;
+  // While an expert executes (or waits on the user) its face is the
+  // avatar: with the default octopus choice it takes over the disc; a
+  // pinned/photo identity keeps its face and carries the executor as a
+  // corner badge instead of hiding who is working.
+  const executing = (state === 'executing' || state === 'waiting') && executor !== null;
+  const expert =
+    executing && choice.kind === 'default'
+      ? executor
+      : choice.kind === 'expert' && pinnedExpert
+        ? pinnedExpert
+        : null;
+  const executorBadge = executing && expert !== executor ? executor : null;
   // Identity of the face on show: a change re-mounts with a fade, so expert
   // switches glide instead of snapping.
   const identity =
@@ -287,6 +297,30 @@ export function MainChatAvatar({
           )}
         </View>
       ) : null}
+      {executorBadge ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.executorBadge,
+            {
+              width: Math.max(16, size * 0.48),
+              height: Math.max(16, size * 0.48),
+              borderRadius: Math.max(8, size * 0.24),
+              backgroundColor: t.surface,
+              borderColor: t.surface,
+            },
+          ]}
+        >
+          <AgentAvatar
+            name={executorBadge.name}
+            iconName={executorBadge.iconName}
+            iconUrl={executorBadge.iconUrl}
+            color={executorBadge.color}
+            size={Math.max(14, size * 0.42)}
+            fallbackTextSecondary={fallbackTextSecondary}
+          />
+        </View>
+      ) : null}
     </View>
   );
 
@@ -329,6 +363,15 @@ const styles = StyleSheet.create({
     right: -1,
     top: -1,
     borderWidth: 1.5,
+  },
+  executorBadge: {
+    position: 'absolute',
+    right: -4,
+    bottom: -4,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
   },
   stateBadge: {
     position: 'absolute',

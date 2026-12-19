@@ -53,7 +53,7 @@ interface ChatInputProps {
    * Composing state swaps the stop/send button (per design). Attachments
    * are the already-uploaded chips; omitted for a text-only send.
    */
-  onSend?: (text: string, attachments?: TurnAttachment[]) => void;
+  onSend?: (text: string, attachments?: TurnAttachment[]) => boolean | void;
   /** Leading + opens a source chooser, then calls this. Omit to hide the button. */
   onPickImages?: (source: AttachSource) => void;
   /**
@@ -343,7 +343,10 @@ export function ChatInput({
     }
     haptics.impact('light');
     const ready = pending.flatMap(item => (item.attachment ? [item.attachment] : []));
-    onSend?.(text.trim(), ready.length > 0 ? ready : undefined);
+    // A refused send (queue full) keeps the draft in the composer.
+    if (onSend?.(text.trim(), ready.length > 0 ? ready : undefined) === false) {
+      return;
+    }
     setText('');
     if (draftKey) {
       composerDrafts.clear(draftKey);
@@ -573,11 +576,7 @@ export function ChatInput({
       ) : null}
       <View style={styles.bar}>
         {onPickImages || (menuItems && menuItems.length > 0) ? (
-          <AttachButton
-            onPick={onPickImages}
-            settings={menuItems}
-            disabled={voice.busy}
-          />
+          <AttachButton onPick={onPickImages} settings={menuItems} disabled={voice.busy} />
         ) : null}
         <View style={[styles.inputWrap, SYSTEM_CHROME ? styles.inputWrapSystem : null]}>
           <TextInput

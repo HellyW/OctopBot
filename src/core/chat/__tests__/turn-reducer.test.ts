@@ -202,6 +202,38 @@ describe('mergeHistoryTurns', () => {
       ),
     ).toEqual(['a', 'b']);
   });
+
+  it('reconciles live main-chat turns against snapshot entries by entry id', () => {
+    const history: ChatTurn[] = [
+      { kind: 'user', id: 'mc1-u', entryId: 'mc1', text: '问题' },
+      {
+        kind: 'route',
+        id: 'mc1-r',
+        entryId: 'mc1',
+        agentId: 'coder',
+        agentName: '代码专家',
+        threadId: 'thr1',
+        threadTitle: '修 bug',
+        reused: false,
+      },
+      { kind: 'assistant', id: 'mc1-a', entryId: 'mc1', text: '完整回答' },
+    ];
+    const live: ChatTurn[] = [
+      { kind: 'user', id: 'u9', entryId: 'mc1', text: '问题' },
+      {
+        kind: 'route',
+        id: 'r9',
+        entryId: 'mc1',
+        agentId: 'coder',
+        agentName: '代码专家',
+        threadId: 'thr1',
+        threadTitle: '修 bug',
+        reused: false,
+      },
+      { kind: 'assistant', id: 'a9', text: '完整' },
+    ];
+    expect(mergeHistoryTurns(live, history).map(t => t.id)).toEqual(['mc1-u', 'mc1-r', 'mc1-a']);
+  });
 });
 
 describe('endsStopWait', () => {

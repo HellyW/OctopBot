@@ -1,9 +1,11 @@
 import {
   initialMessageQueueState,
   MESSAGE_QUEUE_LIMIT,
+  mergeQueuedMessages,
   nextQueuedMessage,
   parseMessageQueue,
   serializeMessageQueue,
+  queueIsFull,
   reduceMessageQueue,
   shouldQueue,
   type MessageQueueAction,
@@ -361,5 +363,76 @@ describe('main-chat correction queueing', () => {
     expect(nextQueuedMessage(state, false)).toBeNull(); // link idle
     expect(nextQueuedMessage(state, false, { ignoreLink: true })?.text).toBe('a');
     expect(nextQueuedMessage(state, true, { ignoreLink: true })).toBeNull();
+  });
+});
+
+describe('queue merge / hold hardening', () => {
+  it('restore merges by id instead of overwriting local drafts', () => {
+    let state = run([{ type: 'enqueue', text: '本地未同步' }], connected());
+    state = reduceMessageQueue(state, {
+      type: 'restore',
+      items: [{ id: 'q-remote', text: '另一台的' }],
+    });
+    expect(state.items.map(item => item.text)).toEqual(['本地未同步', '另一台的']);
+  });
+
+  it('restore tombstones remove sent/cancelled rows and block resurrection', () => {
+    let state = run([
+      { type: 'enqueue', text: 'a' },
+      { type: 'enqueue', text: 'b' },
+    ]);
+    const aId = state.items[0].id;
+    state = reduceMessageQueue(state, {
+      type: 'restore',
+      items: [{ id: aId, text: 'a' }],
+      tombstones: [aId],
+    });
+    expect(state.items.map(item => item.text)).toEqual(['b']);
+  });
+
+  it('mergeQueuedMessages keeps every local row at the cap', () => {
+    const local = Array.from({ length: MESSAGE_QUEUE_LIMIT }, (_, i) => ({
+      id: `l${i}`,
+      text: `l${i}`,
+    }));
+    const merged = mergeQueuedMessages(local, [{ id: 'r1', text: 'remote' }]);
+    expect(merged).toHaveLength(MESSAGE_QUEUE_LIMIT);
+    expect(merged.map(item => item.id)).toEqual(local.map(item => item.id));
+  });
+
+  it('a failed delivery holds the rest until resume', () => {
+    let state = run(
+      [
+        { type: 'enqueue', text: 'a' },
+        { type: 'enqueue', text: 'b' },
+      ],
+      connected(),
+    );
+    state = reduceMessageQueue(state, { type: 'sent', id: state.items[0].id });
+    state = reduceMessageQueue(state, { type: 'deliveryFailed' });
+    expect(nextQueuedMessage(state, false, { ignoreLink: true })).toBeNull();
+    state = reduceMessageQueue(state, { type: 'resume' });
+    expect(nextQueuedMessage(state, false, { ignoreLink: true })?.text).toBe('b');
+  });
+
+  it('promote moves a draft to the head and lifts the hold', () => {
+    let state = run(
+      [{ type: 'enqueue', text: 'a' }, { type: 'enqueue', text: 'b' }, { type: 'deliveryFailed' }],
+      connected(),
+    );
+    state = reduceMessageQueue(state, { type: 'promote', id: state.items[1].id });
+    expect(state.items.map(item => item.text)).toEqual(['b', 'a']);
+    expect(state.held).toBe(false);
+  });
+
+  it('prepend (a returning failed message) is never refused at the cap', () => {
+    let state = initialMessageQueueState();
+    for (let i = 0; i < MESSAGE_QUEUE_LIMIT; i += 1) {
+      state = reduceMessageQueue(state, { type: 'enqueue', text: `m${i}` });
+    }
+    expect(queueIsFull(state)).toBe(true);
+    state = reduceMessageQueue(state, { type: 'prepend', text: '回来的' });
+    expect(state.items[0].text).toBe('回来的');
+    expect(state.items).toHaveLength(MESSAGE_QUEUE_LIMIT + 1);
   });
 });

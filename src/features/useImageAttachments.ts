@@ -305,21 +305,28 @@ export function useImageAttachments(agentId: string) {
   /** Rehydrate already-uploaded attachments (draft handoff from the home
    * composer) as ready chips — no re-upload, they live in the workspace. */
   const seed = useCallback(
-    (attachments: TurnAttachment[]) => {
-      // Seeded chips replace every chip, and are already uploaded.
-      sourcesRef.current.clear();
-      setState({
+    (attachments: TurnAttachment[], append = false) => {
+      // Seeded chips are already uploaded. A draft handoff replaces every
+      // chip; editing a queued draft appends, so chips already staged in
+      // the composer are not lost.
+      if (!append) sourcesRef.current.clear();
+      setState(prev => ({
         agentId,
         generation: sessionGeneration,
-        items: attachments.map(attachment => ({
-          id: `seed-${(nextId += 1)}`,
-          uri: attachment.local_uri ?? '',
-          filename: attachment.filename ?? 'attachment',
-          kind: attachment.type === 'image' ? ('image' as const) : ('file' as const),
-          status: 'ready' as const,
-          attachment,
-        })),
-      });
+        items: [
+          ...(append && prev.agentId === agentId && prev.generation === sessionGeneration
+            ? prev.items
+            : []),
+          ...attachments.map(attachment => ({
+            id: `seed-${(nextId += 1)}`,
+            uri: attachment.local_uri ?? '',
+            filename: attachment.filename ?? 'attachment',
+            kind: attachment.type === 'image' ? ('image' as const) : ('file' as const),
+            status: 'ready' as const,
+            attachment,
+          })),
+        ],
+      }));
     },
     [agentId, sessionGeneration],
   );

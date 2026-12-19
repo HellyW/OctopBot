@@ -23,7 +23,7 @@ import { continuousCorners, layout, typeScale, useTokens } from '@/theme';
  */
 export function MainChatHeader({
   title,
-  status,
+  statusChips,
   state,
   choice,
   executor,
@@ -36,8 +36,11 @@ export function MainChatHeader({
   identityLabel,
 }: {
   title: string;
-  /** One line: idle / routing / who is executing / waiting, plus queue. */
-  status: string;
+  /**
+   * Status as separate chips (state, queue, notice): one joined line
+   * truncated the queue/notice away behind a long expert name.
+   */
+  statusChips: string[];
   state: MainChatAvatarState;
   choice: MainChatAvatarChoice;
   executor: AvatarExpert | null;
@@ -50,6 +53,7 @@ export function MainChatHeader({
   identityLabel: string;
 }) {
   const t = useTokens();
+  const status = statusChips.join(' · ');
   const { t: strings } = useI18n();
   const reduceMotion = useReducedMotion();
   const dotColor =
@@ -140,16 +144,25 @@ export function MainChatHeader({
           </Text>
           <View style={styles.statusRow}>
             <View style={[styles.dot, { backgroundColor: dotColor }]} />
-            <Animated.Text
-              key={status}
-              entering={reduceMotion ? undefined : FadeIn.duration(220)}
-              exiting={reduceMotion ? undefined : FadeOut.duration(120)}
-              style={[styles.status, { color: t.textSecondary }]}
-              numberOfLines={1}
-              ellipsizeMode="tail"
-            >
-              {status}
-            </Animated.Text>
+            {statusChips.map((chip, index) => (
+              <Animated.View
+                key={`${index}:${chip}`}
+                entering={reduceMotion ? undefined : FadeIn.duration(220)}
+                exiting={reduceMotion ? undefined : FadeOut.duration(120)}
+                style={[
+                  styles.statusChip,
+                  { backgroundColor: t.fill, borderColor: t.borderSubtle },
+                ]}
+              >
+                <Text
+                  style={[styles.status, { color: t.textSecondary }]}
+                  numberOfLines={1}
+                  ellipsizeMode="tail"
+                >
+                  {chip}
+                </Text>
+              </Animated.View>
+            ))}
           </View>
         </PressableScale>
       </View>
@@ -223,7 +236,7 @@ const styles = StyleSheet.create({
     // Width is capped so a long status truncates instead of stretching
     // toward the side buttons on wide windows.
     width: '100%',
-    maxWidth: 260,
+    maxWidth: 320,
     minWidth: 44,
     minHeight: 44,
     alignItems: 'center',
@@ -261,10 +274,19 @@ const styles = StyleSheet.create({
   },
   statusRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
     maxWidth: '100%',
+  },
+  statusChip: {
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    flexShrink: 1,
+    minWidth: 0,
   },
   dot: {
     width: 7,

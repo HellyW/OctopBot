@@ -79,8 +79,10 @@ import { chatFilesFromMentionedPaths, mergeChatFiles, type ChatFile } from '@/co
 import {
   initialMessageQueueState,
   type MessageQueueState,
+  mergeQueuedMessages,
   nextQueuedMessage,
   parseMessageQueue,
+  queueIsFull,
   reduceMessageQueue,
   serializeMessageQueue,
   shouldQueue,
@@ -184,6 +186,7 @@ import {
   watchExpertTurn,
 } from '@/features/main-chat';
 import {
+  flushAllMainChatServerSync,
   flushMainChatServerSync,
   loadMainChatSnapshot,
   loadServerMainChatSnapshot,
@@ -195,11 +198,13 @@ import {
   type MainChatStateSnapshot,
 } from '@/features/main-chat-state';
 import {
+  activeMainChatEntries,
   appendMainChatEntry,
   isCorrectionMessage,
   mainChatEntriesToTurns,
   mergeCorrectionText,
   mergeMainChatEntries,
+  mergeMainChatTurns,
   type MainChatEntry,
   type PinnedRoute,
 } from '@/core/main-chat';
@@ -253,6 +258,11 @@ import { replyPreview } from '@/utils/reply-preview';
 import { conversationShareActions } from '@/utils/share-actions';
 import { balanceStreamingMarkdown } from '@/utils/streaming-markdown';
 import { timeSeparators } from '@/utils/time-separators';
+
+/** Fresh main-chat exchange id (impure; kept out of the component body). */
+function newMainChatEntryId(at: number): string {
+  return `mc-${at}-${Math.random().toString(36).slice(2, 8)}`;
+}
 
 /** The message a long press opened the menu for. */
 interface MessageMenuTarget {
@@ -312,6 +322,44 @@ const JUMP_EXIT_REDUCED = FadeOut.duration(motion.press).easing(EASE_OUT);
  * follow-ups from the composer.
  */
 export default function ThreadScreen() {
+  const chatPreferences = useChatPreferences();
+  const params = useLocalSearchParams<{ main?: string; prompt?: string; handoff?: string }>();
+  useEffect(() => {
+    clearBlankChat();
+  }, []);
+  // The route only asks for the main chat; the setting decides. Toggling
+  // the setting remounts the screen under a new key: main-chat state
+  // (transcript, queue, executor, routed refs) must never bleed into the
+  // plain conversation that replaces it, or vice versa. The handoff and
+  // internal prompt are consumed here, once, so the remount cannot
+  // re-send them.
+  const mainChatRequested = params.main === '1';
+  const mainChat = mainChatRequested && chatPreferences.mainChatEnabled;
+  const [handoff] = useState(() => takeChatHandoff(params.handoff));
+  const internalPrompt =
+    typeof params.prompt === 'string' && params.prompt.trim().length > 0 ? params.prompt : null;
+  return (
+    <ThreadScreenInner
+      key={mainChat ? 'main-chat' : 'plain-chat'}
+      mainChat={mainChat}
+      mainChatRequested={mainChatRequested}
+      handoff={handoff}
+      internalPrompt={internalPrompt}
+    />
+  );
+}
+
+function ThreadScreenInner({
+  mainChat,
+  mainChatRequested,
+  handoff,
+  internalPrompt,
+}: {
+  mainChat: boolean;
+  mainChatRequested: boolean;
+  handoff: ReturnType<typeof takeChatHandoff>;
+  internalPrompt: string | null;
+}) {
   const { tokens } = useTheme();
   const { t: strings } = useI18n();
   const chatPreferences = useChatPreferences();
@@ -362,19 +410,6 @@ export default function ThreadScreen() {
     /** `1` = the one main chat: messages route to experts per message. */
     main?: string;
   }>();
-  // The route only asks for the main chat; the setting decides. Turning the
-  // main chat off in Settings must take effect even on a main-chat screen
-  // already in the stack (and on a forged/stale `main=1` deep link): the
-  // screen falls back to a plain expert conversation, compose included.
-  useEffect(() => {
-    clearBlankChat();
-  }, []);
-  const mainChatRequested = params.main === '1';
-  const mainChat = mainChatRequested && chatPreferences.mainChatEnabled;
-  const internalPrompt =
-    typeof params.prompt === 'string' && params.prompt.trim().length > 0 ? params.prompt : null;
-  // Consume once so remount / StrictMode cannot re-send the home handoff.
-  const [handoff] = useState(() => takeChatHandoff(params.handoff));
   // Draft handoffs (suggestion-pill templates) seed the composer instead of
   // auto-sending — the user completes the prompt before it goes out.
   const draftText = handoff?.mode === 'draft' ? handoff.text : null;
@@ -429,8 +464,9 @@ export default function ThreadScreen() {
   // durable + server copies refresh behind it.
   const mainScope = cacheScope(baseUrl, user?.id ?? null);
   const [seedSnapshot] = useState(() => (mainChat ? peekMainChatSnapshot(mainScope) : null));
-  const seedActiveEntry = seedSnapshot?.entries[seedSnapshot.entries.length - 1];
-  const seedBusy = seedActiveEntry?.status === 'waiting' || seedActiveEntry?.status === 'running';
+  const seedBusy = (seedSnapshot?.entries ?? []).some(
+    entry => entry.status === 'waiting' || entry.status === 'running',
+  );
   const [chatStore] = useState(() =>
     createChatTurnStore(
       seedSnapshot
@@ -438,7 +474,7 @@ export default function ThreadScreen() {
             threadId: existingThreadId,
             turns: mainChatEntriesToTurns(seedSnapshot.entries),
             busy: seedBusy,
-            streaming: seedActiveEntry?.status === 'running',
+            streaming: (seedSnapshot?.entries ?? []).some(entry => entry.status === 'running'),
           }
         : undefined,
     ),
@@ -474,6 +510,7 @@ export default function ThreadScreen() {
         ).replace(/\.json$/, '')}`
       : undefined;
   const queueRestoredRef = useRef<string | null>(null);
+  const [queueRestoredKey, setQueueRestoredKey] = useState<string | null>(null);
   useEffect(() => {
     dispatchQueue({ type: 'connection', status: connection });
   }, [connection]);
@@ -483,16 +520,24 @@ export default function ThreadScreen() {
     void expoSecureStorage
       .get(queueStorageKey)
       .then(raw => {
+        // Merge, never replace: drafts already queued this session (or
+        // seeded from the main-chat snapshot) survive whichever source
+        // resolves last.
         dispatchQueue({ type: 'restore', items: parseMessageQueue(raw) });
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        // Writes are gated until the read lands: writing the seed queue
+        // first would overwrite the stored copy before it is read.
+        setQueueRestoredKey(queueStorageKey);
+      });
   }, [queueStorageKey]);
   useEffect(() => {
-    if (!queueStorageKey || queueRestoredRef.current !== queueStorageKey) return;
+    if (!queueStorageKey || queueRestoredKey !== queueStorageKey) return;
     void expoSecureStorage
       .set(queueStorageKey, serializeMessageQueue(queue.items))
       .catch(() => undefined);
-  }, [queueStorageKey, queue.items]);
+  }, [queueStorageKey, queueRestoredKey, queue.items]);
   const instantScrollRef = useRef(false);
   // Screen-reader announcements only speak for the thread on screen.
   // Tracked by focus effects: reading `navigation.isFocused()` during render
@@ -577,8 +622,19 @@ export default function ThreadScreen() {
     threadId: string;
     policy: HitlSessionPolicy | null;
   } | null>(null);
+  // In the main chat the pause (and its policy) belongs to the routed
+  // expert's thread, not the main thread: the policy lookup, notice and
+  // reset must all point there. `routedPolicyThread` mirrors the routed
+  // target while a card is up (the ref alone would not re-render).
+  const [routedPolicyTarget, setRoutedPolicyTarget] = useState<{
+    agentId: string;
+    threadId: string;
+  } | null>(null);
+  const policyThreadId = routedPolicyTarget?.threadId ?? chat.threadId;
   const hitlPolicy =
-    policyState !== null && policyState.threadId === chat.threadId ? policyState.policy : undefined;
+    policyState !== null && policyState.threadId === policyThreadId
+      ? policyState.policy
+      : undefined;
   const [policyResetting, setPolicyResetting] = useState(false);
   // Reopening a thread: skeleton while the history loads, inline Retry when
   // it cannot be read (the header only reports the socket).
@@ -642,6 +698,12 @@ export default function ThreadScreen() {
   const mainStateReadyRef = useRef(seedSnapshot !== null);
   const defaultExpertIdRef = useRef(agentId);
   const queueRef = useRef(queue.items);
+  // Queue ids sent/cancelled here: tombstones stop a union merge with a
+  // stale copy (secure store, server snapshot) resurrecting them.
+  const queueTombstonesRef = useRef<string[]>(seedSnapshot?.queueTombstones ?? []);
+  // Revision this screen's state derives from; a lagging base merges on
+  // save instead of overwriting a newer writer.
+  const mainBaseRevisionRef = useRef<number | undefined>(seedSnapshot?.revision);
   const mainExecutorRef = useRef<AvatarExpert | null>(seedSnapshot?.executor ?? null);
   const watcherEntryRef = useRef<string | null>(null);
   const reconcileInFlightRef = useRef<string | null>(null);
@@ -653,9 +715,10 @@ export default function ThreadScreen() {
     text: string;
     pinned: PinnedRoute | null;
     correction: boolean;
+    entryId?: string;
   } | null>(null);
   const [mainRouting, setMainRouting] = useState(
-    seedActiveEntry?.status === 'waiting' && !seedActiveEntry.threadId,
+    (seedSnapshot?.entries ?? []).some(entry => entry.status === 'waiting' && !entry.threadId),
   );
   // Transient avatar performance after a routed turn settles (done hop /
   // error shake), cleared back to idle shortly after.
@@ -683,7 +746,7 @@ export default function ThreadScreen() {
           queueId?: string;
           entryId?: string;
         },
-      ) => void)
+      ) => Promise<void>)
     | null
   >(null);
   // Model + thinking for this conversation: the chat home's pick for a new
@@ -1188,11 +1251,25 @@ export default function ThreadScreen() {
     const snapshot = saveMainChatSnapshot(mainScope, {
       entries: mainTranscriptRef.current,
       queue: queueRef.current,
+      queueTombstones: queueTombstonesRef.current,
+      baseRevision: mainBaseRevisionRef.current,
       executor: mainExecutorRef.current,
       lastPinned: lastPinnedRef.current,
       pendingRouted: routedRef.current,
       mainThread: threadId ? { agentId, threadId } : null,
     });
+    mainBaseRevisionRef.current = snapshot.revision;
+    // Adopt the merged result so this screen converges with any writer
+    // whose state merged in during the save.
+    mainTranscriptRef.current = snapshot.entries;
+    if (snapshot.queue !== queueRef.current) {
+      queueRef.current = snapshot.queue;
+      dispatchQueue({
+        type: 'restore',
+        items: snapshot.queue,
+        tombstones: snapshot.queueTombstones,
+      });
+    }
     saveMainChatTranscript(mainScope, mainTranscriptRef.current);
     savePendingRouted(mainScope, routedRef.current);
     if (sync && baseUrl && user) {
@@ -1216,6 +1293,15 @@ export default function ThreadScreen() {
 
   const applyMainSnapshot = (snapshot: MainChatStateSnapshot, render: boolean) => {
     mainTranscriptRef.current = mergeMainChatEntries(mainTranscriptRef.current, snapshot.entries);
+    mainBaseRevisionRef.current = Math.max(
+      mainBaseRevisionRef.current ?? 0,
+      snapshot.revision ?? 0,
+    );
+    if (snapshot.queueTombstones?.length) {
+      queueTombstonesRef.current = [
+        ...new Set([...queueTombstonesRef.current, ...snapshot.queueTombstones]),
+      ].slice(-100);
+    }
     if (snapshot.lastPinned) lastPinnedRef.current = snapshot.lastPinned;
     if (snapshot.pendingRouted) routedRef.current = snapshot.pendingRouted;
     if (snapshot.executor) {
@@ -1223,8 +1309,20 @@ export default function ThreadScreen() {
       setMainExecutor(snapshot.executor);
     }
     if (snapshot.queue) {
-      queueRef.current = snapshot.queue;
-      dispatchQueue({ type: 'restore', items: snapshot.queue });
+      // Union by id minus tombstones: a snapshot queue never overwrites
+      // drafts queued locally since that snapshot was taken. queueRef
+      // updates synchronously too — a persist before the queue effect
+      // runs must not save the pre-merge queue over the merged one.
+      queueRef.current = mergeQueuedMessages(
+        queueRef.current,
+        snapshot.queue,
+        queueTombstonesRef.current,
+      );
+      dispatchQueue({
+        type: 'restore',
+        items: snapshot.queue,
+        tombstones: queueTombstonesRef.current,
+      });
     }
     const last = mainTranscriptRef.current[mainTranscriptRef.current.length - 1];
     if (last?.agentName) {
@@ -1239,13 +1337,16 @@ export default function ThreadScreen() {
     }
     setMainRouting(last?.status === 'waiting' && !last.threadId);
     mainStateReadyRef.current = true;
-    if (render && existingThreadId && !activeRouteRef.current && !watcherEntryRef.current) {
+    // Render from cache even before a main thread exists on the server:
+    // the snapshot is the transcript, the thread id is only identity.
+    const renderThreadId = existingThreadId ?? snapshot.mainThread?.threadId ?? threadRef.current;
+    if (render && !activeRouteRef.current && !watcherEntryRef.current) {
       dispatch({
         type: 'historyLoaded',
-        threadId: existingThreadId,
+        threadId: renderThreadId ?? 'main-chat-local',
         turns: mainChatEntriesToTurns(mainTranscriptRef.current),
         hitl: chatRef.current.hitl,
-        turnActive: last?.status === 'waiting' || last?.status === 'running',
+        turnActive: activeMainChatEntries(mainTranscriptRef.current).length > 0,
       });
     }
   };
@@ -1265,10 +1366,27 @@ export default function ThreadScreen() {
   // to the expert thread; waiting-on-user restores the HITL card; finished
   // settles the entry with the stored answer. Never duplicates a live run
   // this screen (or a watcher) already owns.
+  const reconcileLoopRef = useRef(false);
   const reconcileMainActive = async (): Promise<void> => {
+    if (!mainChat || !user || reconcileLoopRef.current) return;
+    reconcileLoopRef.current = true;
+    try {
+      // Every in-flight exchange, oldest first — not just the last. A
+      // snapshot can hold several (cross-device, queue drain interrupted);
+      // reconciling only the newest strands the earlier ones in
+      // waiting/running forever. Sequential: one watcher at a time.
+      for (const entry of activeMainChatEntries(mainTranscriptRef.current)) {
+        const current = mainTranscriptRef.current.find(row => row.id === entry.id);
+        if (current && (current.status === 'waiting' || current.status === 'running')) {
+          await reconcileOneActive(current);
+        }
+      }
+    } finally {
+      reconcileLoopRef.current = false;
+    }
+  };
+  const reconcileOneActive = async (entry: MainChatEntry): Promise<void> => {
     if (!mainChat || !user) return;
-    const entry = mainTranscriptRef.current[mainTranscriptRef.current.length - 1];
-    if (!entry || (entry.status !== 'waiting' && entry.status !== 'running')) return;
     if (activeRouteRef.current?.entryId === entry.id) return;
     if (watcherEntryRef.current === entry.id) return;
     if (reconcileInFlightRef.current === entry.id) return;
@@ -1277,7 +1395,7 @@ export default function ThreadScreen() {
       if (!entry.agentId || !entry.threadId) {
         // Still classifying when the screen went away: route it now. The
         // user bubble already renders from the snapshot entry.
-        routeAndSendRef.current?.(entry.userText, entry.attachments, entry.at, {
+        await routeAndSendRef.current?.(entry.userText, entry.attachments, entry.at, {
           correction: entry.correction === true,
           entryId: entry.id,
         });
@@ -1296,10 +1414,10 @@ export default function ThreadScreen() {
       if (!result) return;
       if (result.status === 'waiting') {
         updateMainEntry({ ...entry, status: 'waiting', assistantText: result.assistantText });
-        if (existingThreadId) {
+        {
           dispatch({
             type: 'historyLoaded',
-            threadId: existingThreadId,
+            threadId: existingThreadId ?? threadRef.current ?? 'main-chat-local',
             turns: mainChatEntriesToTurns(mainTranscriptRef.current),
             hitl: hitlFromHistory(result.hitlPending, {
               hitlTitle: stringsRef.current.chat.hitlTitle,
@@ -1319,28 +1437,24 @@ export default function ThreadScreen() {
         });
         routedRef.current = null;
         persistMainStateRef.current();
-        if (existingThreadId) {
-          dispatch({
-            type: 'historyLoaded',
-            threadId: existingThreadId,
-            turns: mainChatEntriesToTurns(mainTranscriptRef.current),
-            hitl: null,
-            turnActive: false,
-          });
-        }
+        dispatch({
+          type: 'historyLoaded',
+          threadId: existingThreadId ?? threadRef.current ?? 'main-chat-local',
+          turns: mainChatEntriesToTurns(mainTranscriptRef.current),
+          hitl: null,
+          turnActive: activeMainChatEntries(mainTranscriptRef.current).length > 0,
+        });
         return;
       }
       // Running: show busy at once, then watch the expert thread to its
       // terminal frame, streaming into the main chat like a live turn.
-      if (existingThreadId) {
-        dispatch({
-          type: 'historyLoaded',
-          threadId: existingThreadId,
-          turns: mainChatEntriesToTurns(mainTranscriptRef.current),
-          hitl: null,
-          turnActive: true,
-        });
-      }
+      dispatch({
+        type: 'historyLoaded',
+        threadId: existingThreadId ?? threadRef.current ?? 'main-chat-local',
+        turns: mainChatEntriesToTurns(mainTranscriptRef.current),
+        hitl: null,
+        turnActive: true,
+      });
       if (!baseUrl) return;
       watcherEntryRef.current = entry.id;
       const mainThreadId = threadRef.current ?? existingThreadId ?? undefined;
@@ -1432,15 +1546,25 @@ export default function ThreadScreen() {
   // A thread started here has no history response to read the policy from:
   // look it up once an approval card needs to know whether to offer the
   // chat-wide choices.
+  useEffect(() => {
+    const routed = mainChat ? (routedRef.current ?? lastPinnedRef.current) : null;
+    setRoutedPolicyTarget(prev =>
+      prev?.threadId === routed?.threadId && prev?.agentId === routed?.agentId
+        ? prev
+        : routed
+          ? { agentId: routed.agentId, threadId: routed.threadId }
+          : null,
+    );
+  }, [mainChat, chat.hitl]);
   const policyProbeThread =
-    chat.hitl !== null && !chat.hitl.deviceCall && hitlPolicy === undefined ? chat.threadId : null;
+    chat.hitl !== null && !chat.hitl.deviceCall && hitlPolicy === undefined ? policyThreadId : null;
   useEffect(() => {
     if (!policyProbeThread) {
       return undefined;
     }
     let alive = true;
     new ThreadsApi(httpClientRef.current)
-      .history(agentId, policyProbeThread, { limit: 1 })
+      .history(routedPolicyTarget?.agentId ?? agentId, policyProbeThread, { limit: 1 })
       .then(page => {
         if (alive) {
           setPolicyState({
@@ -1454,7 +1578,7 @@ export default function ThreadScreen() {
     return () => {
       alive = false;
     };
-  }, [agentId, policyProbeThread]);
+  }, [agentId, policyProbeThread, routedPolicyTarget?.agentId]);
 
   useEffect(() => {
     if (!baseUrl || !user) {
@@ -1518,10 +1642,7 @@ export default function ThreadScreen() {
     const applyHistory = (threadId: string, page: HistorySnapshot, rows: HistoryMessage[]) => {
       historyRowsRef.current = rows;
       const replay = mainChat
-        ? [
-            ...replayTurnsFromHistory(agentId, rows),
-            ...mainChatEntriesToTurns(mainTranscriptRef.current),
-          ]
+        ? mergeMainChatTurns(mainTranscriptRef.current, replayTurnsFromHistory(agentId, rows))
         : replayTurnsFromHistory(agentId, rows);
       // A refresh identical to what is on screen (the cache was current)
       // keeps the current turn objects: nothing re-renders or moves.
@@ -1548,10 +1669,7 @@ export default function ThreadScreen() {
         // routed exchange is the busy state history must not clear.
         turnActive:
           page.turnActive ||
-          (mainChat &&
-            ['waiting', 'running'].includes(
-              mainTranscriptRef.current[mainTranscriptRef.current.length - 1]?.status ?? '',
-            )),
+          (mainChat && activeMainChatEntries(mainTranscriptRef.current).length > 0),
       });
     };
 
@@ -1838,7 +1956,7 @@ export default function ThreadScreen() {
       if (mainChat) {
         // Main chat: never send on this thread — route to an expert instead.
         await ensureThread();
-        routeAndSendRef.current?.(text, attachments);
+        await routeAndSendRef.current?.(text, attachments);
         return;
       }
       const threadId = await ensureThread();
@@ -1931,7 +2049,19 @@ export default function ThreadScreen() {
     clearLiveUnread();
     markThreadRead(agentId, threadId);
     void new ThreadsApi(httpClientRef.current).markRead(agentId, threadId).catch(() => undefined);
-  }, [agentId, clearLiveUnread, markThreadRead]);
+    if (mainChat) {
+      // The answer the user just read in the main chat also sits unread
+      // on the routed expert's thread: clear that counter too, or the
+      // badge double-counts one reply forever.
+      const routed = routedRef.current ?? lastPinnedRef.current;
+      if (routed && routed.threadId !== threadId) {
+        markThreadRead(routed.agentId, routed.threadId);
+        void new ThreadsApi(httpClientRef.current)
+          .markRead(routed.agentId, routed.threadId)
+          .catch(() => undefined);
+      }
+    }
+  }, [agentId, clearLiveUnread, markThreadRead, mainChat]);
 
   // Focus-aware registration so stacked threads do not clobber each other,
   // plus the read path when RETURNING to a thread.
@@ -1978,6 +2108,12 @@ export default function ThreadScreen() {
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => {
       if (state !== 'active') {
+        // Backgrounding is the last reliable moment to land the snapshot
+        // and its server backup before the OS suspends timers.
+        if (mainChat) {
+          persistMainStateRef.current();
+          void flushAllMainChatServerSync();
+        }
         return;
       }
       socketRef.current?.resume();
@@ -2065,11 +2201,39 @@ export default function ThreadScreen() {
       entryId?: string;
     },
   ): Promise<void> => {
+    const sentAt = at ?? stampSend();
+    const entryId = opts?.entryId ?? newMainChatEntryId(sentAt);
+    // Persist BEFORE joining the route chain: a message queued behind a
+    // long-running exchange must already be on disk (waiting entry +
+    // snapshot), or leaving/killing the app while it waits loses it —
+    // the chain is in-memory only. If local state has not loaded yet the
+    // entry still lands in the transcript ref and merges on load.
+    const priorEntry = mainTranscriptRef.current.find(row => row.id === entryId);
+    if (!priorEntry || priorEntry.status === 'failed') {
+      mainTranscriptRef.current = appendMainChatEntry(mainTranscriptRef.current, {
+        id: entryId,
+        at: sentAt,
+        userText: text,
+        correction: opts?.correction === true,
+        agentId: opts?.pinned?.agentId ?? '',
+        agentName: opts?.pinned?.agentName ?? '',
+        iconName: null,
+        iconUrl: null,
+        color: null,
+        threadId: opts?.pinned?.threadId ?? '',
+        threadTitle: opts?.pinned?.threadTitle ?? '',
+        reused: opts?.pinned != null,
+        assistantText: '',
+        status: 'waiting',
+        attachments,
+      });
+      persistMainStateRef.current();
+    }
     // Serialize: a retry/handoff path must never run two routed turns at
     // once (they would overwrite each other's cancel/HITL refs). Queued
     // follow-ups therefore execute strictly in send order.
     const run = routeChainRef.current.then(() =>
-      routeAndSendInner(text, attachments, at ?? Date.now(), opts),
+      routeAndSendInner(text, attachments, sentAt, { ...opts, entryId }),
     );
     routeChainRef.current = run.catch(() => undefined);
     return run;
@@ -2100,13 +2264,16 @@ export default function ThreadScreen() {
         text,
         pinned: opts?.pinned ?? null,
         correction: opts?.correction === true,
+        entryId,
       };
       dispatch({
         type: 'sendFailed',
+        entryId,
         message: stringsRef.current.mainChat.routeFailed,
         retryText: text,
         retryAttachments: attachments,
       });
+      dispatchQueue({ type: 'deliveryFailed' });
       return;
     }
     setMainRouting(true);
@@ -2185,9 +2352,11 @@ export default function ThreadScreen() {
           text,
           pinned: opts?.pinned ?? null,
           correction: opts?.correction === true,
+          entryId,
         };
         dispatch({
           type: 'sendFailed',
+          entryId,
           message: stringsRef.current.chat.stopTimedOut,
           retryText: text,
           retryAttachments: attachments,
@@ -2244,6 +2413,7 @@ export default function ThreadScreen() {
       });
       dispatch({
         type: 'routeNotice',
+        entryId,
         agentId: target.expert.agent_id,
         agentName: target.expert.name,
         iconName: target.expert.icon_name,
@@ -2313,6 +2483,9 @@ export default function ThreadScreen() {
         status: result.hitlPaused ? 'waiting' : result.failed && !result.text ? 'failed' : 'done',
         suggestedExpert: target.suggestedExpert,
         routeReason: target.reason,
+        // Keep attachments on the settled entry: without them the bubble
+        // loses its files on return/restart and retry sends text only.
+        attachments,
       };
       mainTranscriptRef.current = appendMainChatEntry(mainTranscriptRef.current, entry);
       recordRoutedExchangeInIndex(scope, {
@@ -2329,6 +2502,12 @@ export default function ThreadScreen() {
       if (!result.hitlPaused) {
         routedRef.current = null;
       }
+      if (focusedRef.current && !result.hitlPaused) {
+        markThreadRead(target.expert.agent_id, target.threadId);
+        void new ThreadsApi(httpClientRef.current)
+          .markRead(target.expert.agent_id, target.threadId)
+          .catch(() => undefined);
+      }
       persistMainStateRef.current();
       if (result.cancelled) {
         dispatch({
@@ -2337,11 +2516,16 @@ export default function ThreadScreen() {
         });
       }
       if (result.failed && !sawError && !result.text) {
+        // Hold the queue: draining the next drafts into the same failure
+        // would fail them one by one. Retry / a new send / reconnect
+        // lifts the hold.
+        dispatchQueue({ type: 'deliveryFailed' });
         // Retry returns to this same expert conversation, never re-routes
-        // to a different one; queued messages behind it still drain.
-        lastFailedRouteRef.current = { text, pinned, correction: isCorrection };
+        // to a different one.
+        lastFailedRouteRef.current = { text, pinned, correction: isCorrection, entryId };
         dispatch({
           type: 'sendFailed',
+          entryId,
           message: stringsRef.current.mainChat.routeFailed,
           retryText: text,
           retryAttachments: attachments,
@@ -2360,9 +2544,12 @@ export default function ThreadScreen() {
         text,
         pinned: opts?.pinned ?? null,
         correction: opts?.correction === true,
+        entryId,
       };
+      dispatchQueue({ type: 'deliveryFailed' });
       dispatch({
         type: 'sendFailed',
+        entryId,
         message: stringsRef.current.mainChat.routeFailed,
         retryText: text,
         retryAttachments: attachments,
@@ -2433,10 +2620,15 @@ export default function ThreadScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mainChat, user, chatPreferences.mainChatAvatar]);
   useEffect(() => {
-    routeAndSendRef.current = (text, attachments, at, opts) => {
-      void routeAndSend(text, attachments, at, opts);
-    };
+    routeAndSendRef.current = (text, attachments, at, opts) =>
+      routeAndSend(text, attachments, at, opts);
   });
+
+  const tombstoneQueueId = (id: string) => {
+    if (!queueTombstonesRef.current.includes(id)) {
+      queueTombstonesRef.current = [...queueTombstonesRef.current, id].slice(-100);
+    }
+  };
 
   const sendNow = (
     text: string,
@@ -2447,6 +2639,7 @@ export default function ThreadScreen() {
       queueId?: string;
       at?: number;
       skipUserBubble?: boolean;
+      entryId?: string;
     },
   ) => {
     instantScrollRef.current = false;
@@ -2454,12 +2647,15 @@ export default function ThreadScreen() {
     setAtBottom(true);
     const at = opts?.at ?? stampSend();
     if (opts?.at) setNow(at);
+    // The bubble and the persisted entry share one id, so returning to
+    // the main chat reconciles by entry instead of duplicating bubbles.
+    const entryId = mainChat ? (opts?.entryId ?? newMainChatEntryId(at)) : undefined;
     if (!opts?.skipUserBubble) {
-      dispatch({ type: 'userSend', text, attachments, at });
+      dispatch({ type: 'userSend', entryId, text, attachments, at });
     }
     if (mainChat) {
       askPermissionInContext();
-      void routeAndSend(text, attachments, at, opts);
+      void routeAndSend(text, attachments, at, { ...opts, entryId });
       return;
     }
     // The user now has a reason to want notifications (an answer is coming)
@@ -2494,7 +2690,7 @@ export default function ThreadScreen() {
     })();
   };
 
-  const send = (text: string, attachments?: TurnAttachment[]) => {
+  const send = (text: string, attachments?: TurnAttachment[]): boolean => {
     const correction = mainChat && isCorrectionMessage(text);
     // Correction while the previous message is still being classified:
     // fold it into that message before any expert sees the wrong version.
@@ -2505,15 +2701,22 @@ export default function ThreadScreen() {
       if (waiting) {
         updateMainEntry({ ...waiting, userText: `${waiting.userText}\n${text}`, correction: true });
       }
-      dispatch({ type: 'userSend', text, at: stampSend() });
+      dispatch({ type: 'userSend', entryId: active.entryId, text, at: stampSend() });
       askPermissionInContext();
-      return;
+      return true;
     }
     // Busy reply or dead link: park it in the queue (persisted per
     // thread) and drain in order once idle — never lost, never sent
     // twice (removed from the queue before it goes out). Main-chat turns
     // run on their own sockets, so the main link alone never queues.
     if (shouldQueue(queue, chat.busy) || (!mainChat && connection === 'closed')) {
+      if (queueIsFull(queue)) {
+        // Never silently drop: say the queue is full and keep the draft
+        // (and its attachment chips) in the composer.
+        Alert.alert(strings.chat.queueFull);
+        announce(strings.chat.queueFull);
+        return false;
+      }
       let pinned: PinnedRoute | null = null;
       let correctsId: string | null = null;
       if (correction) {
@@ -2548,7 +2751,7 @@ export default function ThreadScreen() {
         correctsId,
       });
       askPermissionInContext();
-      return;
+      return true;
     }
     sendNow(
       text,
@@ -2563,12 +2766,14 @@ export default function ThreadScreen() {
           }
         : undefined,
     );
+    return true;
   };
 
   // Drain the offline queue one at a time when idle and connected.
   useEffect(() => {
     const next = nextQueuedMessage(queue, chat.busy, { ignoreLink: mainChat });
     if (!next) return;
+    tombstoneQueueId(next.id);
     dispatchQueue({ type: 'sent', id: next.id });
     // Draining is the external-system sync: the queued turn leaves now.
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -2577,6 +2782,8 @@ export default function ThreadScreen() {
       correction: next.correction === true,
       queueId: next.id,
       at: next.at,
+      entryId: next.entryId,
+      skipUserBubble: next.entryId !== undefined,
     });
     // sendNow is recreated per render; queue/busy changes drive the drain.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2625,10 +2832,14 @@ export default function ThreadScreen() {
     }, STOP_TIMEOUT_MS);
   };
 
-  const sendWithAttachments = (text: string, attachments?: TurnAttachment[]) => {
-    send(text, attachments);
-    // Chips were uploaded for this turn; the composer starts fresh.
-    attachmentFlow.clear();
+  const sendWithAttachments = (text: string, attachments?: TurnAttachment[]): boolean => {
+    const accepted = send(text, attachments);
+    if (accepted) {
+      // Chips were uploaded for this turn; the composer starts fresh. A
+      // refused send (queue full) keeps text and chips for another try.
+      attachmentFlow.clear();
+    }
+    return accepted;
   };
 
   // "Run the plan": as in the web dashboard, the conversation moves to Craft
@@ -2643,12 +2854,13 @@ export default function ThreadScreen() {
   };
 
   const retrySend = (text: string, attachments?: TurnAttachment[]) => {
+    dispatchQueue({ type: 'resume' });
     dispatch({ type: 'clearRetry', retryText: text });
     const failed = mainChat ? lastFailedRouteRef.current : null;
     if (failed && failed.text === text) {
       // Back to the same expert conversation, without duplicating the
       // user bubble that is already on screen.
-      if (shouldQueue(queue, chat.busy)) {
+      if (shouldQueue(queue, chat.busy) && !queueIsFull(queue)) {
         dispatchQueue({
           type: 'enqueue',
           text,
@@ -2656,12 +2868,14 @@ export default function ThreadScreen() {
           at: Date.now(),
           correction: failed.correction,
           pinned: failed.pinned,
+          entryId: failed.entryId,
         });
       } else {
         sendNow(text, attachments, {
           pinned: failed.pinned,
           correction: failed.correction,
           skipUserBubble: true,
+          entryId: failed.entryId,
         });
       }
       return;
@@ -2888,14 +3102,15 @@ export default function ThreadScreen() {
 
   // Back to asking before every tool in this chat (the composer notice).
   const resetHitlPolicy = () => {
-    const threadId = threadRef.current;
+    const routed = mainChat ? routedRef.current : null;
+    const threadId = routed?.threadId ?? threadRef.current;
     if (!threadId || policyResetting) {
       return;
     }
     haptics.selection();
     setPolicyResetting(true);
     new ThreadsApi(httpClientRef.current)
-      .update(agentId, threadId, { hitl_policy: ASK_POLICY })
+      .update(routed?.agentId ?? agentId, threadId, { hitl_policy: ASK_POLICY })
       .then(row => {
         const echoed = parseHitlSessionPolicy((row as { hitl_policy?: unknown }).hitl_policy);
         setPolicyState({ threadId, policy: echoed ?? ASK_POLICY });
@@ -3586,6 +3801,16 @@ export default function ThreadScreen() {
           <AssistantTurnItem
             id={item.id}
             speaker={routedFrom?.kind === 'route' ? routedFrom.agentName : speakerName}
+            expert={
+              mainChat && routedFrom?.kind === 'route'
+                ? {
+                    name: routedFrom.agentName,
+                    iconName: routedFrom.iconName ?? null,
+                    iconUrl: routedFrom.iconUrl ?? null,
+                    color: routedFrom.color ?? null,
+                  }
+                : null
+            }
             text={item.text}
             files={item.files}
             agentId={routedFrom?.kind === 'route' ? routedFrom.agentId : agentId}
@@ -3817,7 +4042,7 @@ export default function ThreadScreen() {
               <ScreenHeader hidden />
               <MainChatHeader
                 title={strings.mainChat.title}
-                status={[
+                statusChips={[
                   mainRouting
                     ? strings.mainChat.statusRouting
                     : chat.hitl
@@ -3832,10 +4057,9 @@ export default function ThreadScreen() {
                   queue.items.length > 0
                     ? strings.mainChat.statusQueued(queue.items.length).trim()
                     : null,
+                  queue.held ? strings.chat.sendFailed : null,
                   notice ?? headerSubtitle ?? null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
+                ].filter((chip): chip is string => Boolean(chip))}
                 state={
                   mainRouting
                     ? 'routing'
@@ -4119,12 +4343,23 @@ export default function ThreadScreen() {
                     : strings.mainChat.queuedPosition(index + 1)
                   : undefined
               }
-              steerLabel={strings.chat.steer}
+              steerLabel={
+                mainChat && chat.busy ? strings.mainChat.queuedPromote : strings.chat.steer
+              }
+              showSteer={mainChat || !chat.busy}
               editLabel={strings.chat.steerEdit}
               cancelLabel={strings.chat.queuedCancel}
               onSteer={id => {
                 const item = queue.items.find(q => q.id === id);
-                if (!item || chat.busy) return;
+                if (!item) return;
+                if (chat.busy) {
+                  // Main chat turns are serialized per expert, so there is
+                  // no live turn to steer into: promote to send next
+                  // instead of a button that does nothing.
+                  if (mainChat) dispatchQueue({ type: 'promote', id });
+                  return;
+                }
+                tombstoneQueueId(id);
                 dispatchQueue({ type: 'sent', id });
                 sendNow(item.text, item.attachments, {
                   pinned: item.pinned ?? null,
@@ -4136,10 +4371,18 @@ export default function ThreadScreen() {
               onEdit={id => {
                 const item = queue.items.find(q => q.id === id);
                 if (!item) return;
+                tombstoneQueueId(id);
                 dispatchQueue({ type: 'cancel', id });
                 composerRef.current?.fill(item.text);
+                // Attachments come back as ready chips, not just the text.
+                if (item.attachments?.length) {
+                  attachmentFlow.seed(item.attachments, true);
+                }
               }}
-              onCancel={id => dispatchQueue({ type: 'cancel', id })}
+              onCancel={id => {
+                tombstoneQueueId(id);
+                dispatchQueue({ type: 'cancel', id });
+              }}
             />
             <ChatInput
               ref={composerRef}
@@ -4365,6 +4608,7 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   regeneratePrompt,
   onRegenerate,
   speaker,
+  expert,
   onMenu,
   readAloud,
   readAloudPhase,
@@ -4393,6 +4637,8 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   /** Re-asks a prompt — a stable callback, so memo holds across flushes. */
   onRegenerate: (text: string, attachments?: TurnAttachment[]) => void;
   speaker: string;
+  /** Main chat: the expert who produced this answer, shown visibly. */
+  expert?: AvatarExpert | null;
   /** Long press on a finished reply: Copy, Share and, where allowed, Regenerate and Branch. */
   onMenu: (target: MessageMenuTarget) => void;
   /** Starts or stops reading a reply aloud; absent when the server has no TTS. */
@@ -4448,6 +4694,21 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   return (
     <View style={styles.assistantBlock}>
       <SpeakerLabel label={speaker} header />
+      {expert ? (
+        <View style={styles.expertLabelRow} testID="main-chat-answer-expert">
+          <AgentAvatar
+            name={expert.name}
+            iconName={expert.iconName}
+            iconUrl={expert.iconUrl}
+            color={expert.color}
+            size={20}
+            fallbackTextSecondary={t.textSecondary}
+          />
+          <Text style={[styles.expertLabelText, { color: t.textSecondary }]} numberOfLines={1}>
+            {expert.name}
+          </Text>
+        </View>
+      ) : null}
       {process ? (
         <ProcessCard
           tools={process.tools}
@@ -5066,6 +5327,17 @@ const styles = StyleSheet.create({
   aiCaption: { ...typeScale.caption2, textAlign: 'center', paddingTop: 2 },
   assistantBlock: {
     alignSelf: 'stretch',
+  },
+  expertLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 4,
+  },
+  expertLabelText: {
+    ...typeScale.footnote,
+    fontWeight: '600',
+    flexShrink: 1,
   },
   // The copy glyph sits on the message's leading edge, pulled left by half its
   // padding so the icon — not the 44pt target — lines up with the prose.

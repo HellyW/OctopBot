@@ -1,6 +1,7 @@
 import {
   MAIN_CHAT_DATA_THREAD_TITLE,
   MAIN_CHAT_SNAPSHOT_MARKER,
+  activeMainChatEntries,
   appendMainChatEntry,
   buildRouterPrompt,
   createMainChatSnapshot,
@@ -12,6 +13,7 @@ import {
   isMainChatSnapshotMessage,
   mergeCorrectionText,
   mergeMainChatEntries,
+  mergeMainChatTurns,
   mergeMainChatSnapshots,
   mainChatEntriesToTurns,
   parseMainChatSnapshot,
@@ -596,23 +598,26 @@ describe('mergeMainChatSnapshots', () => {
     const merged = mergeMainChatSnapshots(older, fresher);
     expect(merged.entries.map(row => row.id)).toEqual(['a', 'b']);
     expect(merged.updatedAt).toBe(2000);
-    // Fresher empty/null state is the truth, not a gap to backfill.
-    expect(merged.queue).toEqual([]);
+    // The queue unions by id: a fresher empty queue must not erase a
+    // draft only the other copy knew about (unsynced local queue).
+    expect(merged.queue).toEqual([{ id: 'q-old' }]);
     expect(merged.executor).toBeNull();
     expect(merged.mainThread).toEqual({ agentId: 'main', threadId: 'thr' });
-    // Argument order does not matter when timestamps differ.
-    expect(mergeMainChatSnapshots(fresher, older).queue).toEqual([]);
+    expect(mergeMainChatSnapshots(fresher, older).queue).toEqual([{ id: 'q-old' }]);
   });
 
   it('uses revision to break updatedAt ties, then the second argument', () => {
     const low = base({ revision: 1, queue: [{ id: 'low' }] });
     const high = base({ revision: 2, queue: [{ id: 'high' }] });
-    expect(mergeMainChatSnapshots(low, high).queue).toEqual([{ id: 'high' }]);
-    expect(mergeMainChatSnapshots(high, low).queue).toEqual([{ id: 'high' }]);
+    expect(mergeMainChatSnapshots(low, high).queue).toEqual([{ id: 'low' }, { id: 'high' }]);
+    expect(mergeMainChatSnapshots(high, low).queue).toEqual([{ id: 'high' }, { id: 'low' }]);
     expect(mergeMainChatSnapshots(low, high).revision).toBe(2);
     const first = base({ queue: [{ id: 'first' }] });
     const second = base({ queue: [{ id: 'second' }] });
-    expect(mergeMainChatSnapshots(first, second).queue).toEqual([{ id: 'second' }]);
+    expect(mergeMainChatSnapshots(first, second).queue).toEqual([
+      { id: 'first' },
+      { id: 'second' },
+    ]);
     expect(mergeMainChatSnapshots(first, second).revision).toBeUndefined();
   });
 
@@ -682,7 +687,106 @@ describe('trimMainChatSnapshotForSync', () => {
     };
     const trimmed = trimMainChatSnapshotForSync(snapshot, 2_000);
     expect(encodeMainChatSnapshotMessage(trimmed).length).toBeLessThanOrEqual(2_000);
-    expect(trimmed.entries).toEqual([]);
-    expect(trimmed.queue.length).toBeLessThan(20);
+    // Queue text truncates before any queued draft is dropped.
+    expect(trimmed.queue).toHaveLength(20);
+  });
+});
+
+describe('alpha.18 main-chat hardening', () => {
+  it('tombstones stop sent/cancelled queue items resurrecting in a merge', () => {
+    const local: MainChatSnapshot = {
+      version: 1,
+      updatedAt: 2000,
+      entries: [],
+      queue: [{ id: 'q2', text: '还排队' }],
+      queueTombstones: ['q1'],
+      executor: null,
+      lastPinned: null,
+      pendingRouted: null,
+      mainThread: null,
+    };
+    const remote: MainChatSnapshot = {
+      ...local,
+      updatedAt: 1000,
+      queue: [
+        { id: 'q1', text: '已发送' },
+        { id: 'q3', text: '另一台排队' },
+      ],
+      queueTombstones: [],
+    };
+    const merged = mergeMainChatSnapshots(local, remote);
+    expect(merged.queue).toEqual([
+      { id: 'q2', text: '还排队' },
+      { id: 'q3', text: '另一台排队' },
+    ]);
+    expect(merged.queueTombstones).toEqual(['q1']);
+  });
+
+  it('activeMainChatEntries returns every in-flight exchange, oldest first', () => {
+    const rows = [
+      { ...entry('a'), status: 'done' as const },
+      { ...entry('b'), status: 'running' as const },
+      { ...entry('c'), status: 'waiting' as const },
+      { ...entry('d'), status: 'failed' as const },
+    ];
+    expect(activeMainChatEntries(rows).map(row => row.id)).toEqual(['b', 'c']);
+  });
+
+  it('failed entries keep retry text and attachments on the error turn', () => {
+    const failed: MainChatEntry = {
+      ...entry('f'),
+      status: 'failed',
+      assistantText: '分配失败',
+      attachments: [{ type: 'image', workspace_path: 'uploads/a.png' }],
+    };
+    const turns = mainChatEntriesToTurns([failed]);
+    const error = turns.find(turn => turn.kind === 'error');
+    expect(error).toMatchObject({
+      entryId: 'f',
+      retryText: failed.userText,
+      retryAttachments: failed.attachments,
+    });
+  });
+
+  it('mergeMainChatTurns drops history duplicates of an entry', () => {
+    const done = entry('a');
+    const merged = mergeMainChatTurns(
+      [done],
+      [
+        { kind: 'user', id: 'h1', text: done.userText, at: done.at },
+        { kind: 'assistant', id: 'h2', text: done.assistantText, at: done.at },
+        { kind: 'user', id: 'h3', text: '直接发给默认专家的话', at: done.at - 1000 },
+      ],
+    );
+    expect(merged.map(turn => turn.id)).toEqual(['h3', 'a-u', 'a-r', 'a-a']);
+  });
+
+  it('trim preserves in-flight entries and queued drafts over terminal history', () => {
+    const snapshot: MainChatSnapshot = {
+      version: 1,
+      updatedAt: 1_700_000_100_000,
+      entries: [
+        ...Array.from({ length: 20 }, (_, i) => ({
+          ...entry(`old${i}`),
+          at: 1_700_000_000_000 + i,
+          assistantText: '答'.repeat(1000),
+        })),
+        {
+          ...entry('live'),
+          at: 1_700_000_050_000,
+          status: 'running' as const,
+          assistantText: '部分'.repeat(500),
+        },
+      ],
+      queue: [{ id: 'q1', text: '排队的问题' }],
+      executor: null,
+      lastPinned: null,
+      pendingRouted: null,
+      mainThread: null,
+    };
+    const trimmed = trimMainChatSnapshotForSync(snapshot, 10_000);
+    expect(encodeMainChatSnapshotMessage(trimmed).length).toBeLessThanOrEqual(10_000);
+    expect(trimmed.entries.some(row => row.id === 'live')).toBe(true);
+    expect(trimmed.queue).toEqual(snapshot.queue);
   });
 });

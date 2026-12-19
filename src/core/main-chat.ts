@@ -531,6 +531,18 @@ export function appendMainChatEntry(
 }
 
 /**
+ * Every exchange still in flight (routing/waiting/running), oldest first.
+ * Reconcile must walk all of them: a restored snapshot can hold several
+ * (one running on its expert, later ones still waiting to route), and
+ * checking only the last strands the earlier ones forever.
+ */
+export function activeMainChatEntries(entries: readonly MainChatEntry[]): MainChatEntry[] {
+  return entries.filter(
+    entry => entry.status === 'routing' || entry.status === 'waiting' || entry.status === 'running',
+  );
+}
+
+/**
  * Short digest of recent exchanges for the router prompt: which expert and
  * conversation handled what, so follow-ups stay with the same thread.
  */
@@ -551,6 +563,7 @@ export function mainChatEntriesToTurns(entries: MainChatEntry[]): ChatTurn[] {
     turns.push({
       kind: 'user',
       id: `${entry.id}-u`,
+      entryId: entry.id,
       text: entry.userText,
       ...(entry.attachments?.length ? { attachments: entry.attachments } : {}),
       at: entry.at,
@@ -561,6 +574,7 @@ export function mainChatEntriesToTurns(entries: MainChatEntry[]): ChatTurn[] {
       turns.push({
         kind: 'route',
         id: `${entry.id}-r`,
+        entryId: entry.id,
         agentId: entry.agentId,
         agentName: entry.agentName,
         iconName: entry.iconName ?? null,
@@ -576,7 +590,16 @@ export function mainChatEntriesToTurns(entries: MainChatEntry[]): ChatTurn[] {
       });
     }
     if (entry.status === 'failed') {
-      turns.push({ kind: 'error', id: `${entry.id}-e`, text: entry.assistantText });
+      // The retry affordance survives a restart / device switch: the
+      // failed exchange still knows its text and attachments.
+      turns.push({
+        kind: 'error',
+        id: `${entry.id}-e`,
+        entryId: entry.id,
+        text: entry.assistantText,
+        retryText: entry.userText,
+        ...(entry.attachments?.length ? { retryAttachments: entry.attachments } : {}),
+      });
     } else if (entry.assistantText) {
       // done, or waiting/running with a partial reply already recorded:
       // show exactly the text that exists. A waiting/running entry with no
@@ -585,12 +608,66 @@ export function mainChatEntriesToTurns(entries: MainChatEntry[]): ChatTurn[] {
       turns.push({
         kind: 'assistant',
         id: `${entry.id}-a`,
+        entryId: entry.id,
         text: entry.assistantText,
         at: entry.at,
       });
     }
   }
   return turns;
+}
+
+/**
+ * Entry turns merged with other turns (main-thread history replay, live
+ * turns) without duplicating an exchange: a history/live turn that
+ * repeats an entry's user text, answer, or route is the same exchange
+ * seen from another source and drops out. Survivors interleave by send
+ * time; turns without a time keep their relative order at the end.
+ */
+export function mergeMainChatTurns(
+  entries: readonly MainChatEntry[],
+  others: readonly ChatTurn[],
+): ChatTurn[] {
+  const entryTurns = mainChatEntriesToTurns([...entries]);
+  const userKeys = new Set(
+    entries.map(
+      entry =>
+        `${entry.userText}\n${(entry.attachments ?? []).map(a => a.workspace_path).join(',')}`,
+    ),
+  );
+  const answerKeys = new Set(entries.map(entry => entry.assistantText).filter(Boolean));
+  const routeKeys = new Set(
+    entries
+      .filter(entry => entry.agentId && entry.threadId)
+      .map(entry => `${entry.agentId}:${entry.threadId}:${entry.at}`),
+  );
+  const survivors = others.filter(turn => {
+    if ('entryId' in turn && turn.entryId && entries.some(entry => entry.id === turn.entryId)) {
+      return false;
+    }
+    if (turn.kind === 'user') {
+      return !userKeys.has(
+        `${turn.text}\n${(turn.attachments ?? []).map(a => a.workspace_path).join(',')}`,
+      );
+    }
+    if (turn.kind === 'assistant') return !answerKeys.has(turn.text);
+    if (turn.kind === 'route')
+      return !routeKeys.has(`${turn.agentId}:${turn.threadId}:${turn.at ?? ''}`);
+    if (turn.kind === 'error') return !answerKeys.has(turn.text);
+    return true;
+  });
+  const timed = [...entryTurns, ...survivors].map((turn, index) => ({ turn, index }));
+  const at = (turn: ChatTurn) => ('at' in turn && typeof turn.at === 'number' ? turn.at : null);
+  return timed
+    .sort((a, b) => {
+      const aAt = at(a.turn);
+      const bAt = at(b.turn);
+      if (aAt === null && bAt === null) return a.index - b.index;
+      if (aAt === null) return 1;
+      if (bAt === null) return -1;
+      return aAt - bAt || a.index - b.index;
+    })
+    .map(row => row.turn);
 }
 
 // ---------------------------------------------------------------------------
@@ -648,6 +725,12 @@ export interface MainChatSnapshot {
    * validates them (e.g. via its queue parser) after a decode.
    */
   queue: unknown[];
+  /**
+   * Ids of queue items already sent or cancelled. Queue merging is a union
+   * by id (an unsynced draft must survive), so without tombstones a sent
+   * or cancelled item would resurrect from another copy and send twice.
+   */
+  queueTombstones?: string[];
   /** Executing expert for the header/avatar, or null when idle. */
   executor: MainChatSnapshotExecutor | null;
   /** Route corrections pin to, restored across devices/restarts. */
@@ -677,6 +760,9 @@ export function createMainChatSnapshot(
     ...(input.revision !== undefined ? { revision: input.revision } : {}),
     entries: input.entries,
     queue: input.queue ?? [],
+    ...(input.queueTombstones?.length
+      ? { queueTombstones: [...new Set(input.queueTombstones)].slice(-100) }
+      : {}),
     executor: input.executor ?? null,
     lastPinned: input.lastPinned ?? null,
     pendingRouted: input.pendingRouted ?? null,
@@ -769,6 +855,13 @@ export function parseMainChatSnapshot(raw: unknown): MainChatSnapshot | null {
     updatedAt: raw.updatedAt,
     entries: parseMainChatTranscript(raw.entries),
     queue: Array.isArray(raw.queue) ? raw.queue : [],
+    ...(Array.isArray(raw.queueTombstones)
+      ? {
+          queueTombstones: raw.queueTombstones
+            .filter((id): id is string => typeof id === 'string' && id.length > 0)
+            .slice(-100),
+        }
+      : {}),
     executor: parseSnapshotExecutor(raw.executor),
     lastPinned: parsePinnedRoute(raw.lastPinned),
     pendingRouted: parsePendingRouted(raw.pendingRouted),
@@ -1011,14 +1104,56 @@ export function mergeMainChatEntries(
 
 /**
  * Merges two snapshots into one that loses nothing either side knew:
- * entries union by id; the fresher snapshot (higher `updatedAt`, then
- * higher `revision`, then `b`) supplies `queue` / `executor` /
- * `lastPinned` / `pendingRouted` / `mainThread` wholesale — they are
- * current-state fields, so the fresher copy is the truth even when it is
- * empty/null (queue drained, executor idle, pin cleared). `updatedAt`
+ * entries union by id; the queue unions by item id minus tombstones (a
+ * fresher whole-table queue would erase unsynced local drafts); the
+ * fresher snapshot (higher `updatedAt`, then higher `revision`, then
+ * `b`) supplies `executor` / `lastPinned` / `pendingRouted` /
+ * `mainThread` wholesale — they are current-state fields, so the fresher
+ * copy is the truth even when it is empty/null (executor idle, pin
+ * cleared). `updatedAt`
  * takes the max; `revision` takes the max of the defined revisions and
  * stays absent when neither side has one.
  */
+function queueItemId(item: unknown): string | null {
+  if (typeof item !== 'object' || item === null) return null;
+  const id = (item as Record<string, unknown>).id;
+  return typeof id === 'string' && id ? id : null;
+}
+
+/**
+ * Union of two snapshot queues by item id, minus tombstones. The queue is
+ * NOT a fresher-wins field: a whole-table overwrite from another device
+ * erases drafts queued locally since the last sync (they exist nowhere
+ * else). Sent/cancelled ids travel as tombstones so the union cannot
+ * resurrect them. Order follows send time when items carry one.
+ */
+export function mergeSnapshotQueues(
+  a: readonly unknown[],
+  b: readonly unknown[],
+  tombstones: readonly string[],
+): unknown[] {
+  const dead = new Set(tombstones);
+  const byId = new Map<string, unknown>();
+  const anonymous: unknown[] = [];
+  for (const item of [...a, ...b]) {
+    const id = queueItemId(item);
+    if (id === null) {
+      anonymous.push(item);
+    } else if (!dead.has(id) && !byId.has(id)) {
+      byId.set(id, item);
+    }
+  }
+  const at = (item: unknown): number => {
+    const value =
+      typeof item === 'object' && item !== null ? (item as Record<string, unknown>).at : undefined;
+    return typeof value === 'number' && Number.isFinite(value) ? value : Number.MAX_SAFE_INTEGER;
+  };
+  return [...byId.values(), ...anonymous]
+    .map((item, index) => ({ item, index }))
+    .sort((x, y) => at(x.item) - at(y.item) || x.index - y.index)
+    .map(row => row.item);
+}
+
 export function mergeMainChatSnapshots(a: MainChatSnapshot, b: MainChatSnapshot): MainChatSnapshot {
   const fresher =
     a.updatedAt !== b.updatedAt
@@ -1028,11 +1163,15 @@ export function mergeMainChatSnapshots(a: MainChatSnapshot, b: MainChatSnapshot)
       : (a.revision ?? -1) > (b.revision ?? -1)
         ? a
         : b;
+  const queueTombstones = [
+    ...new Set([...(a.queueTombstones ?? []), ...(b.queueTombstones ?? [])]),
+  ].slice(-100);
   const merged: MainChatSnapshot = {
     version: MAIN_CHAT_SNAPSHOT_VERSION,
     updatedAt: Math.max(a.updatedAt, b.updatedAt),
     entries: mergeMainChatEntries(a.entries, b.entries),
-    queue: fresher.queue,
+    queue: mergeSnapshotQueues(a.queue, b.queue, queueTombstones),
+    ...(queueTombstones.length ? { queueTombstones } : {}),
     executor: fresher.executor,
     lastPinned: fresher.lastPinned,
     pendingRouted: fresher.pendingRouted,
@@ -1056,11 +1195,6 @@ export function mergeMainChatSnapshots(a: MainChatSnapshot, b: MainChatSnapshot)
  */
 export const MAIN_CHAT_SNAPSHOT_SYNC_MAX_CHARS = 100_000;
 
-/** Encoded length of one JSON value inside the base64 payload, approx. */
-function encodedJsonChars(value: unknown): number {
-  return Math.ceil((encodeUtf8(JSON.stringify(value) ?? 'null').length * 4) / 3) + 1;
-}
-
 /**
  * Shrinks a snapshot until its encoded message fits `maxChars`, losing the
  * least valuable data first: oldest entries drop first (the newest
@@ -1081,45 +1215,70 @@ export function trimMainChatSnapshotForSync(
   if (encodeMainChatSnapshotMessage(snapshot).length <= maxChars) {
     return snapshot;
   }
-  const overhead = encodeMainChatSnapshotMessage({ ...snapshot, entries: [], queue: [] }).length;
-  const budget = maxChars - overhead;
-  const queue = [...snapshot.queue];
-  const queueSizes = queue.map(encodedJsonChars);
-  const entries = [...snapshot.entries];
-  const entrySizes = entries.map(encodedJsonChars);
-  let used =
-    entrySizes.reduce((sum, size) => sum + size, 0) + queueSizes.reduce((s, n) => s + n, 0);
-  // Drop oldest entries until the estimate fits (keep at least the newest).
-  while (entries.length > 1 && used > budget) {
-    used -= entrySizes.shift() ?? 0;
-    entries.shift();
+  const fits = (candidate: MainChatSnapshot) =>
+    encodeMainChatSnapshotMessage(candidate).length <= maxChars;
+  let trimmed: MainChatSnapshot = { ...snapshot, entries: [...snapshot.entries] };
+  // Shed oldest *terminal* entries first. In-flight exchanges
+  // (routing/waiting/running) and queued drafts are unsent user messages:
+  // dropping them to fit a size budget loses work silently, so they are
+  // truncated (assistant text first) long before they are dropped, and
+  // only a pathological budget drops them at all.
+  while (!fits(trimmed)) {
+    const index = trimmed.entries.findIndex(entry => isTerminal(entry));
+    if (index < 0 || trimmed.entries.length <= 1) break;
+    trimmed = { ...trimmed, entries: trimmed.entries.filter((_, i) => i !== index) };
   }
-  let trimmed: MainChatSnapshot = { ...snapshot, entries, queue };
-  // The estimate is approximate; verify against the real encoding and keep
-  // shedding oldest entries, then truncating the last entry's texts.
-  while (encodeMainChatSnapshotMessage(trimmed).length > maxChars && trimmed.entries.length > 1) {
-    trimmed = { ...trimmed, entries: trimmed.entries.slice(1) };
-  }
-  if (encodeMainChatSnapshotMessage(trimmed).length > maxChars && trimmed.entries.length === 1) {
-    const only = { ...trimmed.entries[0] };
-    for (const field of ['assistantText', 'userText'] as const) {
-      while (
-        encodeMainChatSnapshotMessage({ ...trimmed, entries: [only] }).length > maxChars &&
-        only[field].length > 0
-      ) {
-        only[field] = only[field].slice(0, Math.floor(only[field].length / 2));
-      }
+  // Truncate long texts, oldest terminal first, then in-flight assistant
+  // text, then user text — merge prefers the longer copy, so an
+  // untrimmed device wins the full text back.
+  const truncate = (
+    pick: (entry: MainChatEntry) => boolean,
+    field: 'assistantText' | 'userText',
+  ) => {
+    while (!fits(trimmed)) {
+      const index = trimmed.entries.findIndex(entry => pick(entry) && entry[field].length > 0);
+      if (index < 0) return;
+      const entries = [...trimmed.entries];
+      const entry = { ...entries[index] };
+      entry[field] = entry[field].slice(0, Math.floor(entry[field].length / 2));
+      entries[index] = entry;
+      trimmed = { ...trimmed, entries };
     }
-    trimmed = { ...trimmed, entries: [only] };
+  };
+  truncate(entry => isTerminal(entry), 'assistantText');
+  truncate(() => true, 'assistantText');
+  truncate(entry => isTerminal(entry), 'userText');
+  while (!fits(trimmed) && trimmed.entries.length > 1) {
+    const index = trimmed.entries.findIndex(entry => isTerminal(entry));
+    trimmed = {
+      ...trimmed,
+      entries: trimmed.entries.filter((_, i) => i !== (index >= 0 ? index : 0)),
+    };
   }
-  while (encodeMainChatSnapshotMessage(trimmed).length > maxChars && trimmed.entries.length > 0) {
+  truncate(() => true, 'userText');
+  if (!fits(trimmed) && trimmed.entries.length > 0) {
     trimmed = { ...trimmed, entries: [] };
   }
-  while (encodeMainChatSnapshotMessage(trimmed).length > maxChars && trimmed.queue.length > 0) {
+  // Queue items: truncate their text before dropping any of them.
+  while (!fits(trimmed)) {
+    const index = trimmed.queue.findIndex(
+      item =>
+        typeof item === 'object' &&
+        item !== null &&
+        typeof (item as Record<string, unknown>).text === 'string' &&
+        ((item as Record<string, unknown>).text as string).length > 0,
+    );
+    if (index < 0) break;
+    const queue = [...trimmed.queue];
+    const item = { ...(queue[index] as Record<string, unknown>) };
+    item.text = (item.text as string).slice(0, Math.floor((item.text as string).length / 2));
+    queue[index] = item;
+    trimmed = { ...trimmed, queue };
+  }
+  while (!fits(trimmed) && trimmed.queue.length > 0) {
     trimmed = { ...trimmed, queue: trimmed.queue.slice(1) };
   }
-  if (encodeMainChatSnapshotMessage(trimmed).length > maxChars) {
-    // Pathological budget: keep only the small state fields.
+  if (!fits(trimmed)) {
     trimmed = { ...trimmed, entries: [], queue: [], executor: null };
   }
   return trimmed;

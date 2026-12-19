@@ -27,6 +27,7 @@ import {
   createMainChatSnapshot,
   encodeMainChatSnapshotMessage,
   extractMainChatSnapshot,
+  mergeMainChatEntries,
   mergeMainChatSnapshots,
   parseMainChatSnapshot,
   trimMainChatSnapshotForSync,
@@ -35,6 +36,7 @@ import {
   type PinnedRoute,
 } from '@/core/main-chat';
 import {
+  mergeQueuedMessages,
   parseMessageQueue,
   serializeMessageQueue,
   type QueuedMessage,
@@ -83,10 +85,9 @@ function validMainThread(value: unknown): StoredMainThread | null {
 export function normalizeMainChatSnapshot(raw: unknown): MainChatStateSnapshot | null {
   const parsed = parseMainChatSnapshot(raw);
   if (!parsed) return null;
-  return {
-    ...parsed,
-    queue: parseMessageQueue(serializeMessageQueue(parsed.queue as QueuedMessage[])),
-  };
+  const queue = parseMessageQueue(serializeMessageQueue(parsed.queue as QueuedMessage[]));
+  const dead = new Set(parsed.queueTombstones ?? []);
+  return { ...parsed, queue: queue.filter(item => !dead.has(item.id)) };
 }
 
 /** Synchronous first-paint snapshot, when this session already loaded one. */
@@ -104,11 +105,17 @@ export async function loadMainChatSnapshot(
   if (!scope) return null;
   const cached = memory.get(scope);
   if (cached) return cached;
-  const durable = normalizeMainChatSnapshot(await readDurable<unknown>(scope, SNAPSHOT_KEY));
-  const legacyCache = durable
-    ? null
-    : normalizeMainChatSnapshot(await readDataCache<unknown>(scope, SNAPSHOT_KEY));
-  let snapshot = durable ?? legacyCache;
+  // All three local sources merge by id/revision: whichever copy is
+  // freshest must not erase entries or queued drafts only another copy
+  // retained (e.g. durable trimmed, cache intact, or vice versa).
+  const [durable, legacyCache] = await Promise.all([
+    readDurable<unknown>(scope, SNAPSHOT_KEY).then(normalizeMainChatSnapshot),
+    readDataCache<unknown>(scope, SNAPSHOT_KEY).then(normalizeMainChatSnapshot),
+  ]);
+  let snapshot =
+    durable && legacyCache
+      ? normalizeMainChatSnapshot(mergeMainChatSnapshots(durable, legacyCache))
+      : (durable ?? legacyCache);
   if (!snapshot) {
     const [entries, pendingRouted] = await Promise.all([
       loadMainChatTranscript(scope),
@@ -153,6 +160,16 @@ export async function loadMainChatSnapshot(
 export interface MainChatSnapshotInput {
   entries: MainChatEntry[];
   queue: QueuedMessage[];
+  /** Ids sent/cancelled since the last save (union-merge tombstones). */
+  queueTombstones?: string[];
+  /**
+   * Revision of the snapshot this input was derived from. When it lags
+   * the stored revision, another writer (a stacked screen, a server
+   * merge) saved in between: entries and queue then merge by id instead
+   * of overwriting, so neither side's messages are lost. A current-base
+   * save replaces wholesale, which is how cancels take effect.
+   */
+  baseRevision?: number;
   executor: MainChatExecutorState | null;
   lastPinned: PinnedRoute | null;
   pendingRouted: PendingRouted | null;
@@ -168,47 +185,92 @@ export function saveMainChatSnapshot(
   input: MainChatSnapshotInput,
 ): MainChatStateSnapshot {
   const existing = scope ? memory.get(scope) : undefined;
+  const staleBase =
+    existing !== undefined &&
+    input.baseRevision !== undefined &&
+    input.baseRevision < (existing.revision ?? 0);
+  const tombstones = [
+    ...new Set([...(existing?.queueTombstones ?? []), ...(input.queueTombstones ?? [])]),
+  ].slice(-100);
+  const entries =
+    existing && (staleBase || input.baseRevision === undefined)
+      ? mergeMainChatEntries(existing.entries, input.entries)
+      : input.entries;
+  const queue =
+    existing && staleBase
+      ? mergeQueuedMessages(existing.queue, input.queue, tombstones)
+      : input.queue.filter(item => !tombstones.includes(item.id));
+  const mergedInput: MainChatSnapshotInput = {
+    ...input,
+    entries,
+    queue,
+    queueTombstones: tombstones,
+    // A stale writer's nulls must not clear state it never saw.
+    executor: staleBase ? (input.executor ?? existing?.executor ?? null) : input.executor,
+    lastPinned: staleBase ? (input.lastPinned ?? existing?.lastPinned ?? null) : input.lastPinned,
+    pendingRouted: staleBase
+      ? (input.pendingRouted ?? existing?.pendingRouted ?? null)
+      : input.pendingRouted,
+    mainThread: staleBase ? (input.mainThread ?? existing?.mainThread ?? null) : input.mainThread,
+  };
   if (
     existing &&
     JSON.stringify([
       existing.entries,
       existing.queue,
+      existing.queueTombstones ?? [],
       existing.executor,
       existing.lastPinned,
       existing.pendingRouted,
       existing.mainThread,
     ]) ===
       JSON.stringify([
-        input.entries,
-        input.queue,
-        input.executor,
-        input.lastPinned,
-        input.pendingRouted,
-        input.mainThread,
+        mergedInput.entries,
+        mergedInput.queue,
+        tombstones,
+        mergedInput.executor,
+        mergedInput.lastPinned,
+        mergedInput.pendingRouted,
+        mergedInput.mainThread,
       ])
   ) {
     return existing;
   }
-  const revision = scope ? (revisions.get(scope) ?? 0) + 1 : 1;
+  const revision = scope ? Math.max(revisions.get(scope) ?? 0, existing?.revision ?? 0) + 1 : 1;
   if (scope) revisions.set(scope, revision);
   const snapshot: MainChatStateSnapshot = {
     ...createMainChatSnapshot({
       revision,
-      entries: input.entries,
-      queue: input.queue,
-      executor: input.executor,
-      lastPinned: input.lastPinned,
-      pendingRouted: input.pendingRouted,
-      mainThread: input.mainThread,
+      entries: mergedInput.entries,
+      queue: mergedInput.queue,
+      queueTombstones: tombstones,
+      executor: mergedInput.executor,
+      lastPinned: mergedInput.lastPinned,
+      pendingRouted: mergedInput.pendingRouted,
+      mainThread: mergedInput.mainThread,
     }),
-    queue: input.queue,
+    queue: mergedInput.queue,
   };
   if (scope) {
     memory.set(scope, snapshot);
-    void writeDurable(scope, SNAPSHOT_KEY, snapshot);
-    void writeDataCache(scope, SNAPSHOT_KEY, snapshot);
+    persistSnapshot(scope, snapshot);
   }
   return snapshot;
+}
+
+/**
+ * Durable + legacy-cache write. An over-bound snapshot is trimmed
+ * (oldest terminal entries first; in-flight exchanges and the queue are
+ * preserved) and retried once — never dropped silently.
+ */
+function persistSnapshot(scope: string, snapshot: MainChatStateSnapshot): void {
+  void writeDurable(scope, SNAPSHOT_KEY, snapshot).then(ok => {
+    if (!ok) {
+      const trimmed = normalizeMainChatSnapshot(trimMainChatSnapshotForSync(snapshot, 3_000_000));
+      if (trimmed) void writeDurable(scope, SNAPSHOT_KEY, trimmed);
+    }
+  });
+  void writeDataCache(scope, SNAPSHOT_KEY, snapshot);
 }
 
 /** Merge a server snapshot into local state and persist the result. */
@@ -220,16 +282,26 @@ export function mergeServerMainChatSnapshot(
   if (!local) {
     if (scope) {
       memory.set(scope, server);
-      void writeDurable(scope, SNAPSHOT_KEY, server);
+      revisions.set(scope, Math.max(revisions.get(scope) ?? 0, server.revision ?? 0));
+      persistSnapshot(scope, server);
     }
     return server;
   }
   const merged = normalizeMainChatSnapshot(mergeMainChatSnapshots(local, server)) ?? local;
   merged.mainThread = local.mainThread ?? server.mainThread ?? null;
+  // A merge that learned something new is a new state: bump the revision
+  // so stale writers merge against it instead of overwriting it, and so
+  // the next server backup carries the union back.
+  const learned =
+    JSON.stringify([merged.entries, merged.queue]) !== JSON.stringify([local.entries, local.queue]);
+  if (learned) {
+    merged.revision = Math.max(local.revision ?? 0, server.revision ?? 0) + 1;
+    merged.updatedAt = Date.now();
+  }
   if (scope) {
     memory.set(scope, merged);
-    void writeDurable(scope, SNAPSHOT_KEY, merged);
-    void writeDataCache(scope, SNAPSHOT_KEY, merged);
+    revisions.set(scope, Math.max(revisions.get(scope) ?? 0, merged.revision ?? 0));
+    persistSnapshot(scope, merged);
   }
   return merged;
 }
@@ -348,18 +420,20 @@ interface PendingSync {
   timer: ReturnType<typeof setTimeout> | null;
   inFlight: Promise<void> | null;
   lastSynced: string | null;
+  /** State changed while a backup was in flight (or one failed). */
+  dirty: boolean;
 }
 
 const syncState = new Map<string, PendingSync>();
 
-async function runSync(state: PendingSync): Promise<void> {
+async function runSync(state: PendingSync): Promise<boolean> {
   const { deps, snapshot } = state;
   const trimmed = trimSnapshotForSync(snapshot);
   const encoded = encodeMainChatSnapshotMessage(trimmed);
   // Dedupe on content, not timestamps: re-saving identical state must not
   // spend a model call on the default expert.
   const contentKey = encodeMainChatSnapshotMessage({ ...trimmed, updatedAt: 1, revision: 0 });
-  if (contentKey === state.lastSynced) return;
+  if (contentKey === state.lastSynced) return true;
   const threads = new ThreadsApi(deps.http);
   const previousId = await ensureDataThread(deps.http, deps.scope, deps.defaultAgentId, false);
   // Rotate: each backup lands in a fresh data thread and the previous one
@@ -373,7 +447,7 @@ async function runSync(state: PendingSync): Promise<void> {
       .update(deps.defaultAgentId, threadId, { title: MAIN_CHAT_DATA_THREAD_TITLE })
       .catch(() => undefined);
   } catch {
-    return;
+    return false;
   }
   const result = await runExpertTurn({
     baseUrl: deps.baseUrl,
@@ -389,7 +463,7 @@ async function runSync(state: PendingSync): Promise<void> {
   });
   if (result.failed || result.hitlPaused) {
     await threads.removeQuietly(deps.defaultAgentId, threadId);
-    return;
+    return false;
   }
   state.lastSynced = contentKey;
   const key = `${deps.scope ?? ''}:${deps.defaultAgentId}`;
@@ -400,6 +474,7 @@ async function runSync(state: PendingSync): Promise<void> {
   if (previousId && previousId !== threadId) {
     await threads.removeQuietly(deps.defaultAgentId, previousId);
   }
+  return true;
 }
 
 /**
@@ -414,11 +489,12 @@ export function scheduleMainChatServerSync(
   const key = `${deps.scope ?? ''}:${deps.defaultAgentId}`;
   let state = syncState.get(key);
   if (!state) {
-    state = { deps, snapshot, timer: null, inFlight: null, lastSynced: null };
+    state = { deps, snapshot, timer: null, inFlight: null, lastSynced: null, dirty: false };
     syncState.set(key, state);
   }
   state.deps = deps;
   state.snapshot = snapshot;
+  if (state.inFlight) state.dirty = true;
   if (state.timer) clearTimeout(state.timer);
   state.timer = setTimeout(() => {
     state.timer = null;
@@ -437,14 +513,47 @@ export function flushMainChatServerSync(
     clearTimeout(state.timer);
     state.timer = null;
   }
-  if (!state.inFlight) {
-    state.inFlight = runSync(state)
-      .catch(() => undefined)
-      .finally(() => {
-        state.inFlight = null;
-      });
+  if (state.inFlight) {
+    // A backup is already running with an older snapshot. Chain one more
+    // pass behind it when newer state arrived meanwhile — returning the
+    // in-flight promise alone would silently drop that state until the
+    // next unrelated change happened to schedule again.
+    return state.inFlight.then(() =>
+      state.dirty ? flushMainChatServerSync(scope, defaultAgentId) : undefined,
+    );
   }
+  state.dirty = false;
+  state.inFlight = runSync(state)
+    .then(ok => {
+      if (!ok) {
+        // Keep the state marked for the next flush (focus return, app
+        // background) and retry once on a slow timer, so a transient
+        // failure does not strand the backup indefinitely.
+        state.dirty = true;
+        if (!state.timer) {
+          state.timer = setTimeout(() => {
+            state.timer = null;
+            void flushMainChatServerSync(scope, defaultAgentId);
+          }, 60_000);
+        }
+      }
+    })
+    .catch(() => {
+      state.dirty = true;
+    })
+    .finally(() => {
+      state.inFlight = null;
+    });
   return state.inFlight;
+}
+
+/** Flush every pending backup (app backgrounding, sign-out). */
+export function flushAllMainChatServerSync(): Promise<void> {
+  return Promise.all(
+    [...syncState.values()].map(state =>
+      flushMainChatServerSync(state.deps.scope, state.deps.defaultAgentId),
+    ),
+  ).then(() => undefined);
 }
 
 // --- Reconciling a restored running/waiting exchange ------------------------

@@ -36,6 +36,9 @@ import {
   useNotificationsStore,
 } from '@/store/notifications-store';
 import { countUnreadThreads } from '@/utils/count-unread';
+import { cacheScope } from '@/core/data-cache';
+import { MAIN_CHAT_THREAD_TITLE } from '@/core/main-chat';
+import { loadMainChatSnapshot } from '@/features/main-chat-state';
 import { replyPreview } from '@/utils/reply-preview';
 import { useI18n } from '@/i18n/I18nProvider';
 
@@ -68,6 +71,7 @@ export function NotificationsBootstrap({
   const ready = useAuthStore(s => s.ready);
   const dropSession = useAuthStore(s => s.dropSession);
   const httpClient = useAuthStore(s => s.httpClient);
+  const baseUrl = useAuthStore(s => s.baseUrl);
   const getActiveChat = useAppShellStore(s => s.getActiveChat);
   const openConversation = useAppShellStore(s => s.openConversation);
   const drawerGroups = useAppShellStore(s => s.drawerGroups);
@@ -359,13 +363,32 @@ export function NotificationsBootstrap({
   const resumeFromShade = useCallback(
     async (tap: ApprovalActionTap) => {
       const { target, decision } = tap;
+      // A main-chat pause notifies under the main thread (so the tap opens
+      // the main chat), but the pause itself lives on the routed expert's
+      // thread: resume there, via the persisted pending-routed record.
+      let resumeAgentId = target.agentId;
+      let resumeThreadId = target.threadId;
+      if (target.title === MAIN_CHAT_THREAD_TITLE) {
+        const snapshot = await loadMainChatSnapshot(cacheScope(baseUrl, user?.id ?? null)).catch(
+          () => null,
+        );
+        if (
+          snapshot?.pendingRouted &&
+          snapshot.entries.some(
+            entry => entry.id === snapshot.pendingRouted?.entryId && entry.status === 'waiting',
+          )
+        ) {
+          resumeAgentId = snapshot.pendingRouted.agentId;
+          resumeThreadId = snapshot.pendingRouted.threadId;
+        }
+      }
       let replyText = '';
       let pausedAgain = false;
       try {
         await new ChatApi(httpClient).resumeHitl(
-          target.agentId,
+          resumeAgentId,
           {
-            thread_id: target.threadId,
+            thread_id: resumeThreadId,
             pending_id: target.pendingId,
             decisions: approvalDecisions(decision, target.actionCount),
           },
@@ -403,7 +426,7 @@ export function NotificationsBootstrap({
         notifyReply(target.agentId, target.threadId, replyText, target.title || null);
       }
     },
-    [httpClient, notifyApproval, notifyApprovalFailed, notifyReply],
+    [httpClient, baseUrl, user, notifyApproval, notifyApprovalFailed, notifyReply],
   );
 
   const handleApprovalTap = useCallback(

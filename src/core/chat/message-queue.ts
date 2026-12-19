@@ -34,6 +34,8 @@ export interface QueuedMessage {
    * (`pinCorrections`); if it is cancelled, the correction routes normally.
    */
   correctsId?: string | null;
+  /** Main chat: exchange id to revive (a retry queued behind a reply). */
+  entryId?: string;
 }
 
 export interface MessageQueueState {
@@ -71,9 +73,10 @@ export type MessageQueueAction =
       correction?: boolean;
       pinned?: PinnedRoute | null;
       correctsId?: string | null;
+      entryId?: string;
     }
   /** Restore persisted items verbatim (ids/correction links intact). */
-  | { type: 'restore'; items: QueuedMessage[] }
+  | { type: 'restore'; items: QueuedMessage[]; tombstones?: readonly string[] }
   /** A queued message routed: pin the corrections waiting on it to its thread. */
   | { type: 'pinCorrections'; correctsId: string; pinned: PinnedRoute }
   /** Put a draft back at the head (a steer the server rejected, or a failed send). */
@@ -84,6 +87,10 @@ export type MessageQueueAction =
   | { type: 'frame'; frame: ServerFrame }
   | { type: 'connection'; status: ChatConnectionStatus }
   | { type: 'deliveryFailed' }
+  /** The user retries / reconnects explicitly: lift a failure hold. */
+  | { type: 'resume' }
+  /** Move one draft to the head (send it next, ahead of the rest). */
+  | { type: 'promote'; id: string }
   /**
    * The app stopped waiting for the server to end a stopped turn. The reply
    * is released locally, but the server may still count the thread as busy,
@@ -103,16 +110,33 @@ export function reduceMessageQueue(
     case 'enqueue':
       return append(state, action, false);
     case 'restore': {
-      const same =
-        state.items.length === action.items.length &&
-        state.items.every((item, index) => item.id === action.items[index]?.id);
-      if (same) return state;
-      const items = action.items.slice(0, MESSAGE_QUEUE_LIMIT);
+      // Merge by id, never replace wholesale: the queue has three sources
+      // (in-memory, secure-store copy, main-chat snapshot/server copy) and
+      // whichever resolves last must not erase messages only another
+      // source knew about — an unsynced local draft is exactly the one
+      // that exists nowhere else. Existing rows keep their place; rows
+      // only the restore knows append in restore order. A pin learned by
+      // the other copy fills a local row that does not have one yet.
+      const items = mergeQueuedMessages(state.items, action.items, action.tombstones);
+      const unchanged =
+        items.length === state.items.length &&
+        items.every((item, index) => item === state.items[index]);
+      if (unchanged) return state;
       const seq = items.reduce((max, item) => {
         const match = /^q-(\d+)$/.exec(item.id);
         return match ? Math.max(max, Number(match[1])) : max;
       }, state.seq);
       return { ...state, items, seq };
+    }
+    case 'resume':
+      return state.held ? { ...state, held: false } : state;
+    case 'promote': {
+      const index = state.items.findIndex(item => item.id === action.id);
+      if (index <= 0) return state;
+      const items = [...state.items];
+      const [item] = items.splice(index, 1);
+      items.unshift(item);
+      return { ...state, items, held: false };
     }
     case 'pinCorrections': {
       let changed = false;
@@ -166,6 +190,7 @@ function append(
     correction?: boolean;
     pinned?: PinnedRoute | null;
     correctsId?: string | null;
+    entryId?: string;
   },
   atHead: boolean,
 ): MessageQueueState {
@@ -175,7 +200,10 @@ function append(
   if (!text && !attachments) {
     return state;
   }
-  if (state.items.length >= MESSAGE_QUEUE_LIMIT) {
+  // The cap bounds new drafts. A prepend is a message coming back (a
+  // rejected steer / failed send) — refusing it at the cap would lose a
+  // message the user already sent once, so it may exceed the cap by one.
+  if (!atHead && state.items.length >= MESSAGE_QUEUE_LIMIT) {
     return state;
   }
   const seq = state.seq + 1;
@@ -187,6 +215,7 @@ function append(
     correction: action.correction === true,
     pinned: action.pinned ?? null,
     correctsId: action.correctsId ?? null,
+    entryId: action.entryId,
   };
   let items: QueuedMessage[];
   if (atHead) {
@@ -263,6 +292,58 @@ function applyFrame(state: MessageQueueState, frame: ServerFrame): MessageQueueS
 }
 
 /**
+ * Union of two queue copies by id. `local` rows keep their order and win
+ * field conflicts except a missing pin/correction link, which the other
+ * copy may have learned; rows only `incoming` knows append in its order.
+ * The cap keeps every local row first (unsynced drafts exist nowhere
+ * else), then incoming rows until the cap — never the reverse.
+ */
+export function mergeQueuedMessages(
+  local: readonly QueuedMessage[],
+  incoming: readonly QueuedMessage[],
+  tombstones?: readonly string[],
+): QueuedMessage[] {
+  // Tombstones are ids another copy already sent or cancelled: union
+  // merging must not resurrect them into a duplicate send.
+  const dead = new Set(tombstones ?? []);
+  const byId = new Map<string, QueuedMessage>();
+  for (const item of local) {
+    if (dead.has(item.id)) continue;
+    if (!byId.has(item.id)) byId.set(item.id, item);
+  }
+  const merged = [...byId.values()];
+  for (const item of incoming) {
+    if (dead.has(item.id)) continue;
+    const existing = byId.get(item.id);
+    if (!existing) {
+      byId.set(item.id, item);
+      merged.push(item);
+    } else if ((!existing.pinned && item.pinned) || (!existing.correctsId && item.correctsId)) {
+      const filled = {
+        ...existing,
+        pinned: existing.pinned ?? item.pinned ?? null,
+        correctsId: existing.correctsId ?? item.correctsId ?? null,
+      };
+      byId.set(item.id, filled);
+      merged[merged.indexOf(existing)] = filled;
+    }
+  }
+  if (merged.length <= MESSAGE_QUEUE_LIMIT) return merged;
+  const localIds = new Set(local.map(item => item.id));
+  const kept = merged.filter(item => localIds.has(item.id));
+  for (const item of merged) {
+    if (kept.length >= MESSAGE_QUEUE_LIMIT) break;
+    if (!localIds.has(item.id)) kept.push(item);
+  }
+  return kept;
+}
+
+/** True when a new draft would be refused at the cap (caller must say so). */
+export function queueIsFull(state: MessageQueueState): boolean {
+  return state.items.length >= MESSAGE_QUEUE_LIMIT;
+}
+
+/**
  * True when a composer send has to wait: a reply is running (or an approval
  * is open), the server has not released the turn yet, or earlier drafts are
  * still waiting — a new one never jumps ahead of them.
@@ -300,6 +381,7 @@ export function serializeMessageQueue(items: readonly QueuedMessage[]): string {
       correction: item.correction === true,
       pinned: item.pinned ?? null,
       correctsId: item.correctsId ?? null,
+      entryId: item.entryId,
     })),
   );
 }
@@ -351,6 +433,10 @@ export function parseMessageQueue(raw: string | null): QueuedMessage[] {
           (rec.correctsId === 'active' || out.some(item => item.id === rec.correctsId))
             ? rec.correctsId
             : null,
+        entryId:
+          typeof rec.entryId === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(rec.entryId)
+            ? rec.entryId
+            : undefined,
       });
       if (out.length >= MESSAGE_QUEUE_LIMIT) break;
     }
