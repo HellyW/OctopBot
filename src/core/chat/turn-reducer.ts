@@ -35,7 +35,6 @@ export interface SuggestedExpert {
   rolePrompt: string;
 }
 
-
 export type { KnowledgeCitation, TurnProcess, HitlCallView };
 
 /** Decisions the resume endpoint accepts (`_DECISION_TYPES` on the server). */
@@ -109,6 +108,8 @@ export type ChatTurn =
       reused: boolean;
       suggestedExpert?: SuggestedExpert | null;
       correction?: boolean;
+      /** Why this expert/conversation was chosen (route chip suffix). */
+      routeReason?: string | null;
       at?: number;
     }
   | {
@@ -243,6 +244,7 @@ export type ChatTurnAction =
       suggestedExpert?: SuggestedExpert | null;
       /** This message corrected the previous one and stayed in its thread. */
       correction?: boolean;
+      routeReason?: string | null;
       at?: number;
     }
   | { type: 'stopRequested' }
@@ -842,6 +844,7 @@ export function reduceChatTurn(state: ChatTurnState, action: ChatTurnAction): Ch
             reused: action.reused,
             suggestedExpert: action.suggestedExpert ?? null,
             correction: action.correction === true,
+            routeReason: action.routeReason ?? null,
             at: action.at,
           },
         ],

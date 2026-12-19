@@ -51,7 +51,12 @@ export function MainChatHeader({
   const t = useTokens();
   const { t: strings } = useI18n();
   const reduceMotion = useReducedMotion();
-  const dotColor = state === 'waiting' ? t.danger : state === 'idle' ? t.success : t.accent;
+  const dotColor =
+    state === 'waiting' || state === 'error'
+      ? t.danger
+      : state === 'idle' || state === 'done'
+        ? t.success
+        : t.accent;
 
   const circle = (content: React.ReactNode, label: string, testID: string, onPress: () => void) => (
     <PressableScale

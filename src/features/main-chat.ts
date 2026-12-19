@@ -11,14 +11,21 @@
  * chat contract.
  */
 
-import { ThreadsApi } from '@/core/api/threads';
-import type { AgentSummary, ServerFrame, TurnAttachment } from '@/core/api/types';
+import { AgentsApi } from '@/core/api/agents';
+import { ThreadsApi, readableText } from '@/core/api/threads';
+import type {
+  AgentSummary,
+  AgentWelcome,
+  LocalizedText,
+  ServerFrame,
+  ThreadSummary,
+  TurnAttachment,
+} from '@/core/api/types';
 import type { HttpClient } from '@/core/api/http';
 import { ChatSocket } from '@/core/chat/chat-socket';
 import {
   MAIN_CHAT_ROUTER_THREAD_TITLE,
   MAIN_CHAT_THREAD_TITLE,
-  ROUTE_CANDIDATE_THREADS_PER_EXPERT,
   buildRouterPrompt,
   confidentHeuristicRoute,
   heuristicRoute,
@@ -30,6 +37,21 @@ import {
   type MainChatRouteDecision,
   type RouteCandidateExpert,
 } from '@/core/main-chat';
+import {
+  ROUTING_INDEX_MAX_EXPERTS,
+  ROUTING_INDEX_MAX_THREADS_PER_EXPERT,
+  ROUTING_INDEX_SUMMARY_BUDGET,
+  ROUTING_INDEX_VERSION,
+  deriveExpertTopics,
+  explainRoute,
+  extractKeywords,
+  parseRoutingIndex,
+  routingCandidatesFromIndex,
+  summarizeTurns,
+  type IndexedExpert,
+  type IndexedThread,
+  type RoutingIndex,
+} from '@/core/main-chat-index';
 import { readDataCache, writeDataCache } from '@/platform/data-cache';
 
 const MAIN_THREAD_KEY = 'main-chat.thread';
@@ -102,7 +124,8 @@ async function ensureMainChatThreadInner(
       // instead of minting duplicates in the drawer.
       const adopted = existing.find(row => row.title?.trim() === MAIN_CHAT_THREAD_TITLE);
       if (adopted) {
-        if (scope) void writeDataCache(scope, MAIN_THREAD_KEY, { agentId, threadId: adopted.thread_id });
+        if (scope)
+          void writeDataCache(scope, MAIN_THREAD_KEY, { agentId, threadId: adopted.thread_id });
         return adopted.thread_id;
       }
     }
@@ -160,47 +183,346 @@ export function savePendingRouted(scope: string | null, pending: PendingRouted |
 }
 
 /**
- * Experts with their reusable conversations for the router. The main thread
- * and router threads are never candidates; untitled/empty threads carry no
- * topic to match, so they are not offered either.
+ * Local routing index: every expert and every conversation,梳理 once at
+ * main-chat initialization and refreshed incrementally afterwards.
+ *
+ * Why: routing on name + description + twelve titles mis-assigns tasks —
+ * an expert's real remit lives in what their conversations actually cover.
+ * The index therefore records capability signals (welcome copy, quick
+ * prompts, task examples), topics distilled from past conversations, and
+ * per-conversation title/summary/keywords/last-activity. It persists in
+ * the data cache per server+account; a missing or malformed copy rebuilds
+ * from the server. Refresh re-lists threads for all experts but only
+ * re-reads history for conversations whose title/activity changed (or
+ * whose summary never landed), bounded by a summary budget prioritized
+ * pinned → recent. A failed expert keeps its previous rows rather than
+ * vanishing from routing.
  */
-const candidatesCache = new Map<string, { at: number; rows: RouteCandidateExpert[] }>();
-const CANDIDATES_TTL_MS = 30_000;
+const ROUTING_INDEX_KEY = 'main-chat.routing-index';
+const ROUTING_INDEX_TTL_MS = 10 * 60_000;
+const indexMemory = new Map<string, RoutingIndex>();
+const indexInFlight = new Map<string, Promise<RoutingIndex>>();
+const indexWrites = new Map<string, Promise<void>>();
 
-export async function collectRouteCandidates(
+async function mapLimit<T, R>(
+  rows: readonly T[],
+  limit: number,
+  run: (row: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(rows.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, rows.length) }, async () => {
+      while (next < rows.length) {
+        const at = next;
+        next += 1;
+        results[at] = await run(rows[at]);
+      }
+    }),
+  );
+  return results;
+}
+
+function localizedTexts(value: LocalizedText | null | undefined): string[] {
+  if (!value) return [];
+  if (typeof value === 'string') return [value];
+  return [value.zh ?? '', value.en ?? ''].filter(Boolean);
+}
+
+function capabilitySignals(agent: AgentSummary, welcome: AgentWelcome | null): string[] {
+  const rows: string[] = [];
+  const push = (value: string | null | undefined) => {
+    const text = value?.replace(/\s+/g, ' ').trim().slice(0, 160);
+    if (text && !rows.includes(text)) rows.push(text);
+  };
+  push(agent.welcome_message);
+  for (const text of localizedTexts(welcome?.welcome_message)) push(text);
+  const prompts = welcome?.quick_prompts;
+  if (Array.isArray(prompts)) {
+    for (const prompt of prompts) {
+      if (typeof prompt === 'string') {
+        push(prompt);
+      } else {
+        for (const text of localizedTexts(prompt.title)) push(text);
+        for (const text of localizedTexts(prompt.description)) push(text);
+        for (const text of localizedTexts(prompt.prompt)) push(text);
+      }
+    }
+  } else if (prompts) {
+    for (const text of [...(prompts.zh ?? []), ...(prompts.en ?? [])]) push(text);
+  }
+  const examples = welcome?.task_examples;
+  if (examples) {
+    for (const text of [...(examples.zh ?? []), ...(examples.en ?? [])]) push(text);
+  }
+  if (agent.kind === 'team') push('团队协作 多专家分工');
+  if (agent.kind === 'managed') push('外部托管专家');
+  if (agent.knowledge_base_ids?.length) {
+    push(`绑定 ${agent.knowledge_base_ids.length} 个知识库`);
+  }
+  return rows.slice(0, 16);
+}
+
+function epochMs(value: string | number | null | undefined): number {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return value < 1e12 ? value * 1000 : value;
+  }
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+  return 0;
+}
+
+function isIndexableThread(row: ThreadSummary, mainThreadId: string | null): boolean {
+  const title = row.title?.trim() ?? '';
+  return (
+    row.thread_id !== mainThreadId &&
+    title !== MAIN_CHAT_THREAD_TITLE &&
+    title !== MAIN_CHAT_ROUTER_THREAD_TITLE
+  );
+}
+
+async function refreshRoutingIndex(
   http: HttpClient,
+  scope: string | null,
   agents: AgentSummary[],
   mainThreadId: string | null,
-  cacheKey?: string,
-): Promise<RouteCandidateExpert[]> {
-  if (cacheKey) {
-    const hit = candidatesCache.get(cacheKey);
-    if (hit && Date.now() - hit.at < CANDIDATES_TTL_MS) return hit.rows;
-  }
-  const threads = new ThreadsApi(http);
-  const rows = await Promise.all(
-    agents.slice(0, 24).map(async agent => {
-      const rows = await threads.list(agent.agent_id).catch(() => []);
+  previous: RoutingIndex | null,
+): Promise<RoutingIndex> {
+  const threadsApi = new ThreadsApi(http);
+  const agentsApi = new AgentsApi(http);
+  const previousById = new Map((previous?.experts ?? []).map(row => [row.agentId, row]));
+  let complete = true;
+
+  const experts = await mapLimit(
+    agents.slice(0, ROUTING_INDEX_MAX_EXPERTS),
+    4,
+    async (agent): Promise<IndexedExpert> => {
+      const old = previousById.get(agent.agent_id);
+      const [listed, welcome] = await Promise.all([
+        threadsApi.list(agent.agent_id, ROUTING_INDEX_MAX_THREADS_PER_EXPERT).catch(() => null),
+        agentsApi.welcome(agent.agent_id).catch(() => null),
+      ]);
+      if (listed === null) {
+        complete = false;
+        if (old) {
+          return {
+            ...old,
+            name: agent.name,
+            description: agent.description,
+            kind: agent.kind,
+          };
+        }
+      }
+      const oldThreads = new Map((old?.threads ?? []).map(row => [row.threadId, row]));
+      const threads: IndexedThread[] = (listed ?? [])
+        .filter(row => isIndexableThread(row, mainThreadId))
+        .slice(0, ROUTING_INDEX_MAX_THREADS_PER_EXPERT)
+        .map(row => {
+          const title = row.title?.trim() ?? '';
+          const lastActiveAt = epochMs(row.last_active) || epochMs(row.created_at);
+          const before = oldThreads.get(row.thread_id);
+          const unchanged =
+            before !== undefined &&
+            before.title === title &&
+            before.summary.length > 0 &&
+            (before.lastActiveAt === lastActiveAt || lastActiveAt === 0);
+          return {
+            threadId: row.thread_id,
+            title,
+            summary: unchanged ? before.summary : '',
+            keywords: unchanged ? before.keywords : extractKeywords(title),
+            lastActiveAt,
+            pinned: row.pinned === true,
+            hasMessages: row.has_messages !== false,
+            summaryPending: row.has_messages !== false && !unchanged,
+          };
+        })
+        .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.lastActiveAt - a.lastActiveAt);
       return {
         agentId: agent.agent_id,
         name: agent.name,
         description: agent.description,
-        threads: rows
-          .filter(
-            row =>
-              row.thread_id !== mainThreadId &&
-              row.title?.trim() &&
-              row.title.trim() !== MAIN_CHAT_THREAD_TITLE &&
-              row.title.trim() !== MAIN_CHAT_ROUTER_THREAD_TITLE &&
-              row.has_messages !== false,
-          )
-          .slice(0, ROUTE_CANDIDATE_THREADS_PER_EXPERT)
-          .map(row => ({ threadId: row.thread_id, title: row.title?.trim() ?? '' })),
+        kind: agent.kind,
+        capabilities: welcome
+          ? capabilitySignals(agent, welcome)
+          : (old?.capabilities ?? capabilitySignals(agent, null)),
+        topics: old?.topics ?? [],
+        threadCount: threads.length,
+        lastActiveAt: threads.reduce((max, row) => Math.max(max, row.lastActiveAt), 0),
+        threads,
       };
-    }),
+    },
   );
-  if (cacheKey) candidatesCache.set(cacheKey, { at: Date.now(), rows });
-  return rows;
+
+  // Summary pass: history only for new/changed conversations, pinned and
+  // recent first, bounded so initialization never becomes a crawl.
+  const pending = experts
+    .flatMap(expert =>
+      expert.threads.filter(thread => thread.summaryPending).map(thread => ({ expert, thread })),
+    )
+    .sort(
+      (a, b) =>
+        Number(b.thread.pinned) - Number(a.thread.pinned) ||
+        Number(Boolean(b.thread.title)) - Number(Boolean(a.thread.title)) ||
+        b.thread.lastActiveAt - a.thread.lastActiveAt,
+    )
+    .slice(0, ROUTING_INDEX_SUMMARY_BUDGET);
+  await mapLimit(pending, 6, async ({ expert, thread }) => {
+    try {
+      const page = await threadsApi.history(expert.agentId, thread.threadId, { limit: 8 });
+      thread.summary = summarizeTurns(
+        page.messages.map(message => ({
+          role: message.role,
+          text: readableText(message.content),
+        })),
+      );
+      thread.keywords = extractKeywords(`${thread.title} ${thread.summary}`);
+      thread.summaryPending = false;
+    } catch {
+      // Stays pending; a later refresh retries. Title/keywords still route.
+      complete = false;
+    }
+  });
+
+  for (const expert of experts) {
+    expert.topics = deriveExpertTopics(expert.threads);
+  }
+  const now = Date.now();
+  const index: RoutingIndex = {
+    version: ROUTING_INDEX_VERSION,
+    builtAt: previous?.builtAt || now,
+    refreshedAt: now,
+    complete,
+    experts,
+  };
+  if (scope) {
+    indexMemory.set(scope, index);
+    const write = (indexWrites.get(scope) ?? Promise.resolve()).then(() =>
+      writeDataCache(scope, ROUTING_INDEX_KEY, index),
+    );
+    indexWrites.set(scope, write);
+  }
+  return index;
+}
+
+/**
+ * The routing index, built on first use and incrementally refreshed when
+ * stale or when the roster changed. Concurrent callers share one build.
+ * A persisted copy that fails validation is discarded and rebuilt.
+ */
+export function ensureRoutingIndex(
+  http: HttpClient,
+  scope: string | null,
+  agents: AgentSummary[],
+  mainThreadId: string | null,
+): Promise<RoutingIndex> {
+  const key = scope ?? `memory:${agents.map(agent => agent.agent_id).join(',')}`;
+  const pending = indexInFlight.get(key);
+  if (pending) return pending;
+  const run = (async (): Promise<RoutingIndex> => {
+    let previous = scope ? (indexMemory.get(scope) ?? null) : null;
+    if (!previous && scope) {
+      previous = parseRoutingIndex(await readDataCache<unknown>(scope, ROUTING_INDEX_KEY));
+      if (previous) indexMemory.set(scope, previous);
+    }
+    const rosterIds = new Set(agents.map(agent => agent.agent_id));
+    const rosterMatches =
+      previous !== null &&
+      previous.experts.length === Math.min(agents.length, ROUTING_INDEX_MAX_EXPERTS) &&
+      previous.experts.every(expert => rosterIds.has(expert.agentId));
+    if (
+      previous &&
+      rosterMatches &&
+      previous.complete &&
+      Date.now() - previous.refreshedAt < ROUTING_INDEX_TTL_MS
+    ) {
+      return previous;
+    }
+    return refreshRoutingIndex(http, scope, agents, mainThreadId, previous);
+  })().finally(() => {
+    indexInFlight.delete(key);
+  });
+  indexInFlight.set(key, run);
+  return run;
+}
+
+/**
+ * Fire-and-forget initialization: entering the main chat梳理 all experts
+ * and conversations in the background so the first send already routes on
+ * the full index instead of paying the build inline.
+ */
+export function warmMainChatRoutingIndex(
+  http: HttpClient,
+  scope: string | null,
+  agents: AgentSummary[],
+  mainThreadId: string | null,
+): void {
+  void ensureRoutingIndex(http, scope, agents, mainThreadId).catch(() => undefined);
+}
+
+/**
+ * Incremental update after a routed exchange completes: the conversation
+ * (new or reused) enters the index with its fresh title/summary at once,
+ * so the next message routes with it — no waiting for the next refresh.
+ */
+export function recordRoutedExchangeInIndex(
+  scope: string | null,
+  exchange: {
+    agentId: string;
+    threadId: string;
+    threadTitle: string;
+    userText: string;
+    assistantText: string;
+    at: number;
+  },
+): void {
+  if (!scope) return;
+  const apply = (index: RoutingIndex | null): void => {
+    if (!index) return;
+    const expert = index.experts.find(row => row.agentId === exchange.agentId);
+    if (!expert) return;
+    const summary = summarizeTurns([
+      { role: 'user', text: exchange.userText },
+      { role: 'assistant', text: exchange.assistantText },
+    ]);
+    const existing = expert.threads.find(row => row.threadId === exchange.threadId);
+    if (existing) {
+      existing.title = exchange.threadTitle || existing.title;
+      existing.summary = summary || existing.summary;
+      existing.keywords = extractKeywords(`${existing.title} ${existing.summary}`);
+      existing.lastActiveAt = Math.max(existing.lastActiveAt, exchange.at);
+      existing.hasMessages = true;
+      existing.summaryPending = false;
+    } else {
+      expert.threads.unshift({
+        threadId: exchange.threadId,
+        title: exchange.threadTitle,
+        summary,
+        keywords: extractKeywords(`${exchange.threadTitle} ${summary}`),
+        lastActiveAt: exchange.at,
+        pinned: false,
+        hasMessages: true,
+        summaryPending: false,
+      });
+      expert.threads = expert.threads.slice(0, ROUTING_INDEX_MAX_THREADS_PER_EXPERT);
+    }
+    expert.threadCount = expert.threads.length;
+    expert.lastActiveAt = Math.max(expert.lastActiveAt, exchange.at);
+    expert.topics = deriveExpertTopics(expert.threads);
+    indexMemory.set(scope, index);
+    const write = (indexWrites.get(scope) ?? Promise.resolve()).then(() =>
+      writeDataCache(scope, ROUTING_INDEX_KEY, index),
+    );
+    indexWrites.set(scope, write);
+  };
+  const memory = indexMemory.get(scope);
+  if (memory) {
+    apply(memory);
+    return;
+  }
+  void readDataCache<unknown>(scope, ROUTING_INDEX_KEY).then(raw => apply(parseRoutingIndex(raw)));
 }
 
 export interface ExpertTurnResult {
@@ -409,6 +731,8 @@ export async function routeMainChatMessage(
   deps: {
     http: HttpClient;
     baseUrl: string;
+    /** Cache scope (server+account) for the persisted routing index. */
+    scope?: string | null;
     token: () => string | null;
     registerCancel?: (cancel: () => void) => void;
     isCancelled?: () => boolean;
@@ -428,7 +752,10 @@ export async function routeMainChatMessage(
     pinned?: PinnedRoute | null;
   },
 ): Promise<RoutedTarget> {
-  if (input.pinned && (!input.hasAttachments || input.pinned.agentId === input.defaultExpert.agent_id)) {
+  if (
+    input.pinned &&
+    (!input.hasAttachments || input.pinned.agentId === input.defaultExpert.agent_id)
+  ) {
     const expert = input.agents.find(agent => agent.agent_id === input.pinned?.agentId);
     if (expert) {
       return {
@@ -441,7 +768,32 @@ export async function routeMainChatMessage(
       };
     }
   }
-  const candidates = await collectRouteCandidates(deps.http, input.agents, input.mainThreadId, deps.baseUrl);
+  // Full local index first: every expert + conversation梳理, then local
+  // ranking pre-filters what the classifier sees. A build failure degrades
+  // to profile-only candidates instead of failing the send.
+  const index = await ensureRoutingIndex(
+    deps.http,
+    deps.scope ?? null,
+    input.agents,
+    input.mainThreadId,
+  ).catch((): RoutingIndex => ({
+    version: ROUTING_INDEX_VERSION,
+    builtAt: Date.now(),
+    refreshedAt: Date.now(),
+    complete: false,
+    experts: input.agents.map(agent => ({
+      agentId: agent.agent_id,
+      name: agent.name,
+      description: agent.description,
+      kind: agent.kind,
+      capabilities: capabilitySignals(agent, null),
+      topics: [],
+      threadCount: 0,
+      lastActiveAt: 0,
+      threads: [],
+    })),
+  }));
+  const { candidates, ranked } = routingCandidatesFromIndex(input.message, index);
   let decision: MainChatRouteDecision | null = null;
   if (input.hasAttachments) {
     decision = heuristicRoute(
@@ -454,14 +806,20 @@ export async function routeMainChatMessage(
     decision =
       confidentHeuristicRoute(input.message, candidates, input.defaultExpert.agent_id) ??
       (await classifyWithDefaultExpert(
-      deps,
-      input.defaultExpert.agent_id,
-      input.message,
+        deps,
+        input.defaultExpert.agent_id,
+        input.message,
         candidates,
         input.transcript,
       ));
   }
   decision ??= heuristicRoute(input.message, candidates, input.defaultExpert.agent_id);
+  // Explainable label even when the classifier/heuristic gave no reason:
+  // matched topic words + the conversation being continued.
+  decision = {
+    ...decision,
+    reason: decision.reason ?? explainRoute(ranked, decision.agentId, decision.threadId),
+  };
 
   const expert = decision.suggestedExpert
     ? input.defaultExpert

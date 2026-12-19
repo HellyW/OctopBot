@@ -56,7 +56,12 @@ describe('parseRouterDecision', () => {
         '好的 {"agent_id":"coder","thread_id":"thr_code1","reason":"延续崩溃话题"}',
         experts,
       ),
-    ).toEqual({ agentId: 'coder', threadId: 'thr_code1', reason: '延续崩溃话题', suggestedExpert: null });
+    ).toEqual({
+      agentId: 'coder',
+      threadId: 'thr_code1',
+      reason: '延续崩溃话题',
+      suggestedExpert: null,
+    });
   });
 
   it('accepts a new-thread decision', () => {
@@ -126,7 +131,15 @@ describe('main-chat transcript', () => {
   it('parses tolerantly and caps the record', () => {
     expect(parseMainChatTranscript(null)).toEqual([]);
     expect(parseMainChatTranscript([{ nope: true }, entry('a')])).toEqual([
-      { ...entry('a'), iconName: null, iconUrl: null, color: null, suggestedExpert: null, correction: false },
+      {
+        ...entry('a'),
+        iconName: null,
+        iconUrl: null,
+        color: null,
+        suggestedExpert: null,
+        correction: false,
+        routeReason: null,
+      },
     ]);
     const many = Array.from({ length: 205 }, (_, i) => entry(`e${i}`));
     expect(appendMainChatEntry(many, entry('last'))).toHaveLength(200);

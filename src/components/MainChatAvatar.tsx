@@ -1,10 +1,11 @@
-import { StyleSheet, View } from 'react-native';
+import { Image, StyleSheet, View } from 'react-native';
 import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
 
 import { AgentAvatar } from '@/components/AgentAvatar';
 import { PressableScale } from '@/components/PressableScale';
 import type { MainChatAvatar as MainChatAvatarChoice } from '@/core/chat-preferences';
 import { haptics } from '@/platform/haptics';
+import { CircleAlert, CircleCheck } from '@/platform/icons';
 import { useTokens } from '@/theme';
 
 /** Avatar fields of an expert, as the roster carries them. */
@@ -16,7 +17,7 @@ export interface AvatarExpert {
 }
 
 /** What the main chat is doing, as the avatar performs it. */
-export type MainChatAvatarState = 'idle' | 'routing' | 'executing' | 'waiting';
+export type MainChatAvatarState = 'idle' | 'routing' | 'executing' | 'waiting' | 'done' | 'error';
 
 // UI-thread CSS animations (the TypingDots pattern): the avatar stays alive
 // without a JS timer. Idle breathes slowly; routing sways while it decides;
@@ -25,33 +26,39 @@ export type MainChatAvatarState = 'idle' | 'routing' | 'executing' | 'waiting';
 // stills all of it — the badge and ring remain as static state.
 const breathe = {
   animationName: {
-    '0%': { transform: [{ scale: 1 }] },
-    '50%': { transform: [{ scale: 1.045 }] },
-    '100%': { transform: [{ scale: 1 }] },
+    '0%': { transform: [{ translateY: 0 }, { scale: 1 }, { rotate: '0deg' }] },
+    '35%': { transform: [{ translateY: -0.8 }, { scale: 1.035 }, { rotate: '0deg' }] },
+    '55%': { transform: [{ translateY: -0.8 }, { scale: 1.035 }, { rotate: '-2deg' }] },
+    '75%': { transform: [{ translateY: 0 }, { scale: 1.01 }, { rotate: '1.5deg' }] },
+    '100%': { transform: [{ translateY: 0 }, { scale: 1 }, { rotate: '0deg' }] },
   },
-  animationDuration: 2800,
+  animationDuration: 3600,
   animationIterationCount: 'infinite',
   animationTimingFunction: 'ease-in-out',
 } as const;
 
 const sway = {
   animationName: {
-    '0%': { transform: [{ rotate: '-3deg' }, { scale: 1.02 }] },
-    '50%': { transform: [{ rotate: '3deg' }, { scale: 1.06 }] },
-    '100%': { transform: [{ rotate: '-3deg' }, { scale: 1.02 }] },
+    '0%': { transform: [{ translateX: -1.2 }, { rotate: '-4deg' }, { scale: 1.03 }] },
+    '25%': { transform: [{ translateX: 0 }, { rotate: '0deg' }, { scale: 1.07 }] },
+    '50%': { transform: [{ translateX: 1.2 }, { rotate: '4deg' }, { scale: 1.03 }] },
+    '75%': { transform: [{ translateX: 0 }, { rotate: '0deg' }, { scale: 1.07 }] },
+    '100%': { transform: [{ translateX: -1.2 }, { rotate: '-4deg' }, { scale: 1.03 }] },
   },
-  animationDuration: 900,
+  animationDuration: 1100,
   animationIterationCount: 'infinite',
   animationTimingFunction: 'ease-in-out',
 } as const;
 
 const pulse = {
   animationName: {
-    '0%': { transform: [{ scale: 1 }] },
-    '50%': { transform: [{ scale: 1.07 }] },
-    '100%': { transform: [{ scale: 1 }] },
+    '0%': { transform: [{ scaleX: 1 }, { scaleY: 1 }, { translateY: 0 }] },
+    '30%': { transform: [{ scaleX: 1.06 }, { scaleY: 0.94 }, { translateY: 0.6 }] },
+    '55%': { transform: [{ scaleX: 0.96 }, { scaleY: 1.07 }, { translateY: -1 }] },
+    '80%': { transform: [{ scaleX: 1.03 }, { scaleY: 0.98 }, { translateY: 0.2 }] },
+    '100%': { transform: [{ scaleX: 1 }, { scaleY: 1 }, { translateY: 0 }] },
   },
-  animationDuration: 1200,
+  animationDuration: 1250,
   animationIterationCount: 'infinite',
   animationTimingFunction: 'ease-in-out',
 } as const;
@@ -68,11 +75,42 @@ const ringPulse = {
 
 const bounce = {
   animationName: {
-    '0%': { transform: [{ translateY: 0 }] },
-    '50%': { transform: [{ translateY: -2.5 }] },
-    '100%': { transform: [{ translateY: 0 }] },
+    '0%': { transform: [{ translateY: 0 }, { rotate: '0deg' }] },
+    '30%': { transform: [{ translateY: -2.4 }, { rotate: '-2deg' }] },
+    '55%': { transform: [{ translateY: 0 }, { rotate: '0deg' }] },
+    '75%': { transform: [{ translateY: -1.4 }, { rotate: '2deg' }] },
+    '100%': { transform: [{ translateY: 0 }, { rotate: '0deg' }] },
   },
-  animationDuration: 1000,
+  animationDuration: 1150,
+  animationIterationCount: 'infinite',
+  animationTimingFunction: 'ease-in-out',
+} as const;
+
+const hop = {
+  animationName: {
+    '0%': { transform: [{ translateY: 0 }, { scale: 1 }, { rotate: '0deg' }] },
+    '25%': { transform: [{ translateY: -3.2 }, { scale: 1.08 }, { rotate: '-3deg' }] },
+    '45%': { transform: [{ translateY: 0 }, { scale: 0.97 }, { rotate: '0deg' }] },
+    '65%': { transform: [{ translateY: -1.8 }, { scale: 1.04 }, { rotate: '3deg' }] },
+    '85%': { transform: [{ translateY: 0 }, { scale: 1 }, { rotate: '0deg' }] },
+    '100%': { transform: [{ translateY: 0 }, { scale: 1 }, { rotate: '0deg' }] },
+  },
+  animationDuration: 1400,
+  animationIterationCount: 'infinite',
+  animationTimingFunction: 'ease-in-out',
+} as const;
+
+const shake = {
+  animationName: {
+    '0%': { transform: [{ translateX: 0 }, { rotate: '0deg' }] },
+    '8%': { transform: [{ translateX: -1.8 }, { rotate: '-4deg' }] },
+    '16%': { transform: [{ translateX: 1.8 }, { rotate: '4deg' }] },
+    '24%': { transform: [{ translateX: -1.4 }, { rotate: '-3deg' }] },
+    '32%': { transform: [{ translateX: 1.4 }, { rotate: '3deg' }] },
+    '42%': { transform: [{ translateX: 0 }, { rotate: '0deg' }] },
+    '100%': { transform: [{ translateX: 0 }, { rotate: '0deg' }] },
+  },
+  animationDuration: 2200,
   animationIterationCount: 'infinite',
   animationTimingFunction: 'ease-in-out',
 } as const;
@@ -93,12 +131,16 @@ const STATE_ANIMATION = {
   routing: sway,
   executing: pulse,
   waiting: bounce,
+  done: hop,
+  error: shake,
 } as const;
+
+const MASCOT = require('@/assets/images/mascot-using-phone.png');
 
 /**
  * The main chat's own avatar, per the user's choice: a picked photo, one
- * pinned expert's avatar, or (default) whoever is executing right now.
- * A pinned expert that no longer exists falls back to the executor.
+ * pinned expert's avatar, or (default) the OctopBot octopus.
+ * A pinned expert that no longer exists falls back to the octopus.
  *
  * It is alive like Muse's: breathing at rest, swaying while routing,
  * pulsing with a ring while an expert executes, bouncing under a badge
@@ -130,13 +172,16 @@ export function MainChatAvatar({
 }) {
   const t = useTokens();
   const reduceMotion = useReducedMotion();
-  const expert = choice.kind === 'expert' && pinnedExpert ? pinnedExpert : executor;
+  const expert = choice.kind === 'expert' && pinnedExpert ? pinnedExpert : null;
+  void executor;
   // Identity of the face on show: a change re-mounts with a fade, so expert
   // switches glide instead of snapping.
   const identity =
     choice.kind === 'photo'
       ? `photo:${choice.uri}`
-      : `expert:${expert?.name ?? title}:${expert?.iconUrl ?? expert?.iconName ?? ''}`;
+      : expert
+        ? `expert:${expert.name}:${expert.iconUrl ?? expert.iconName ?? ''}`
+        : 'octopus';
 
   const face =
     choice.kind === 'photo' ? (
@@ -146,20 +191,46 @@ export function MainChatAvatar({
         size={size}
         fallbackTextSecondary={fallbackTextSecondary}
       />
-    ) : (
+    ) : expert ? (
       <AgentAvatar
-        name={expert?.name ?? title}
-        iconName={expert?.iconName ?? null}
-        iconUrl={expert?.iconUrl ?? null}
-        color={expert?.color ?? null}
+        name={expert.name}
+        iconName={expert.iconName}
+        iconUrl={expert.iconUrl}
+        color={expert.color}
         size={size}
         fallbackTextSecondary={fallbackTextSecondary}
       />
+    ) : (
+      // Default face: the OctopBot octopus (brand mascot, head-cropped on
+      // a soft brand-tinted disc) — one character for the one main chat.
+      <View
+        style={[
+          styles.octopusDisc,
+          {
+            width: size,
+            height: size,
+            borderRadius: size / 2,
+            backgroundColor: t.dangerSoft,
+          },
+        ]}
+      >
+        <Image
+          source={MASCOT}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={{
+            width: size * 1.35,
+            height: size * 1.35,
+            transform: [{ translateX: -size * 0.18 }, { translateY: -size * 0.12 }],
+          }}
+          resizeMode="cover"
+        />
+      </View>
     );
 
   const lively = (
     <View style={[styles.wrap, { width: size, height: size }]}>
-      {state === 'executing' ? (
+      {state === 'executing' || state === 'done' ? (
         <Animated.View
           pointerEvents="none"
           style={[
@@ -168,7 +239,7 @@ export function MainChatAvatar({
               width: size,
               height: size,
               borderRadius: size / 2,
-              borderColor: t.accent,
+              borderColor: state === 'done' ? t.success : t.accent,
             },
             reduceMotion ? styles.ringStill : ringPulse,
           ]}
@@ -196,6 +267,25 @@ export function MainChatAvatar({
             reduceMotion ? undefined : badgePulse,
           ]}
         />
+      ) : state === 'done' || state === 'error' ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.stateBadge,
+            {
+              width: Math.max(10, size * 0.42),
+              height: Math.max(10, size * 0.42),
+              borderRadius: Math.max(5, size * 0.21),
+              backgroundColor: t.surface,
+            },
+          ]}
+        >
+          {state === 'done' ? (
+            <CircleCheck size={Math.max(10, size * 0.42)} color={t.success} />
+          ) : (
+            <CircleAlert size={Math.max(10, size * 0.42)} color={t.danger} />
+          )}
+        </View>
       ) : null}
     </View>
   );
@@ -224,6 +314,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  octopusDisc: {
+    overflow: 'hidden',
+  },
   ring: {
     position: 'absolute',
     borderWidth: 1.5,
@@ -236,5 +329,12 @@ const styles = StyleSheet.create({
     right: -1,
     top: -1,
     borderWidth: 1.5,
+  },
+  stateBadge: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

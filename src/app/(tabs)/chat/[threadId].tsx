@@ -174,11 +174,13 @@ import { markFreshChatRise } from '@/features/chat-entry';
 import {
   loadMainChatTranscript,
   loadPendingRouted,
+  recordRoutedExchangeInIndex,
   resolveDefaultExpert,
   routeMainChatMessage,
   runExpertTurn,
   saveMainChatTranscript,
   savePendingRouted,
+  warmMainChatRoutingIndex,
 } from '@/features/main-chat';
 import {
   appendMainChatEntry,
@@ -589,6 +591,15 @@ export default function ThreadScreen() {
     correction: boolean;
   } | null>(null);
   const [mainRouting, setMainRouting] = useState(false);
+  // Transient avatar performance after a routed turn settles (done hop /
+  // error shake), cleared back to idle shortly after.
+  const [mainAvatarFlash, setMainAvatarFlash] = useState<'done' | 'error' | null>(null);
+  const mainAvatarFlashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flashMainAvatar = (flash: 'done' | 'error') => {
+    setMainAvatarFlash(flash);
+    if (mainAvatarFlashTimer.current) clearTimeout(mainAvatarFlashTimer.current);
+    mainAvatarFlashTimer.current = setTimeout(() => setMainAvatarFlash(null), 2600);
+  };
   const [createdSuggestions, setCreatedSuggestions] = useState<ReadonlySet<string>>(new Set());
   const [mainExecutor, setMainExecutor] = useState<AvatarExpert | null>(null);
   // The expert whose avatar the user pinned for the main chat, if any.
@@ -1749,6 +1760,7 @@ export default function ThreadScreen() {
         {
           http: httpClientRef.current,
           baseUrl,
+          scope,
           token: () => tokenRef.current,
           // Stop during classification cancels the router turn itself,
           // not just the forwarding afterwards.
@@ -1818,6 +1830,7 @@ export default function ThreadScreen() {
         reused: target.reused,
         suggestedExpert: target.suggestedExpert,
         correction: isCorrection,
+        routeReason: target.reason,
         at,
       });
       setMainRouting(false);
@@ -1863,9 +1876,21 @@ export default function ThreadScreen() {
         assistantText: result.text,
         status: result.failed && !result.text ? 'failed' : 'done',
         suggestedExpert: target.suggestedExpert,
+        routeReason: target.reason,
       };
       mainTranscriptRef.current = appendMainChatEntry(mainTranscriptRef.current, entry);
       saveMainChatTranscript(scope, mainTranscriptRef.current);
+      recordRoutedExchangeInIndex(scope, {
+        agentId: entry.agentId,
+        threadId: entry.threadId,
+        threadTitle: entry.threadTitle,
+        userText: entry.userText,
+        assistantText: entry.assistantText,
+        at: Date.now(),
+      });
+      if (!result.hitlPaused && !result.cancelled) {
+        flashMainAvatar(result.failed && !result.text ? 'error' : 'done');
+      }
       if (result.hitlPaused) {
         savePendingRouted(scope, routedRef.current);
       } else {
@@ -1914,6 +1939,16 @@ export default function ThreadScreen() {
     void fetchAgents(httpClientRef.current, user)
       .then(agents => {
         if (!live) return;
+        // Initialization:梳理 all experts + conversations into the local
+        // routing index before the first message needs it.
+        if (baseUrl) {
+          warmMainChatRoutingIndex(
+            httpClientRef.current,
+            cacheScope(baseUrl, user.id),
+            agents,
+            threadRef.current ?? existingThreadId,
+          );
+        }
         const fallback = resolveDefaultExpert(agents, chatPreferences.mainChatExpertId);
         if (fallback) {
           setMainExecutor(
@@ -2959,7 +2994,8 @@ export default function ThreadScreen() {
               accessibilityRole="button"
               accessibilityLabel={`${
                 (item.correction ? strings.mainChat.correctionChip : '') +
-                strings.mainChat.routedTo(item.agentName, item.threadTitle, item.reused)
+                strings.mainChat.routedTo(item.agentName, item.threadTitle, item.reused) +
+                (item.routeReason ? ` · ${item.routeReason}` : '')
               }，${strings.mainChat.openThread}`}
               testID={`main-chat-route-${item.agentId}`}
               style={styles.routeRow}
@@ -2986,7 +3022,8 @@ export default function ThreadScreen() {
               />
               <Text style={[styles.routeText, { color: tokens.textSecondary }]} numberOfLines={1}>
                 {(item.correction ? strings.mainChat.correctionChip : '') +
-                  strings.mainChat.routedTo(item.agentName, item.threadTitle, item.reused)}
+                  strings.mainChat.routedTo(item.agentName, item.threadTitle, item.reused) +
+                  (item.routeReason ? ` · ${item.routeReason}` : '')}
               </Text>
               <ChevronRight size={14} strokeWidth={2.5} color={tokens.textTertiary} />
             </PressableScale>
@@ -3342,7 +3379,7 @@ export default function ThreadScreen() {
                       ? 'waiting'
                       : chat.busy && mainExecutor
                         ? 'executing'
-                        : 'idle'
+                        : (mainAvatarFlash ?? 'idle')
                 }
                 choice={chatPreferences.mainChatAvatar}
                 executor={mainExecutor}

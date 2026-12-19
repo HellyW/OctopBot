@@ -41,7 +41,11 @@ import { CALL_ON_OPEN_PARAM } from '@/features/useVoiceCall';
 import { voiceCallAudioSupported } from '@/platform/voice-call-audio';
 import { readLastAgentId, writeLastAgentId } from '@/features/last-agent-store';
 import { useChatPreferences } from '@/features/chat-preferences-context';
-import { ensureMainChatThread, resolveDefaultExpert } from '@/features/main-chat';
+import {
+  ensureMainChatThread,
+  resolveDefaultExpert,
+  warmMainChatRoutingIndex,
+} from '@/features/main-chat';
 import { useAgentRuntime } from '@/features/useAgentRuntime';
 import { useImageAttachments } from '@/features/useImageAttachments';
 import { useComposerContext } from '@/features/useComposerContext';
@@ -190,6 +194,14 @@ export default function ChatHomeScreen() {
               httpClient,
               cacheScope(baseUrl, user.id),
               fallback.agent_id,
+            );
+            // 梳理 every expert + conversation into the local routing
+            // index in the background, before the first message needs it.
+            warmMainChatRoutingIndex(
+              httpClient,
+              cacheScope(baseUrl, user.id),
+              roster,
+              mainThreadId,
             );
             if (cancelled || wantsBlankChat() || gen !== resumeGen.current) {
               return;
@@ -553,7 +565,7 @@ export default function ChatHomeScreen() {
             onMenu={openDrawer}
             onCall={voiceCallAudioSupported ? startCall : undefined}
             callLabel={strings.call.start}
-            onCompose={startFresh}
+            onCompose={mainChatEnabled ? undefined : startFresh}
           />
           {holdForResume ? <View style={styles.fill} /> : null}
           {/* Scrolls only when the keyboard leaves less room than the
