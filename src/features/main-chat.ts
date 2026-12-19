@@ -358,7 +358,7 @@ async function classifyWithDefaultExpert(
       token: deps.token,
       agentId: defaultAgentId,
       threadId: routerThreadId,
-      text: buildRouterPrompt(message, candidates, recentRouteContext(transcript)),
+      text: buildRouterPrompt(message, candidates, recentRouteContext(transcript), defaultAgentId),
       turnFields: { conversation_mode: 'ask' },
       timeoutMs: ROUTER_TIMEOUT_MS,
       registerCancel: deps.registerCancel,
@@ -384,6 +384,7 @@ export interface RoutedTarget {
   threadTitle: string;
   reused: boolean;
   reason: string | null;
+  suggestedExpert: import('@/core/main-chat').SuggestedExpert | null;
 }
 
 /**
@@ -432,8 +433,9 @@ export async function routeMainChatMessage(
   }
   decision ??= heuristicRoute(input.message, candidates, input.defaultExpert.agent_id);
 
-  const expert =
-    input.agents.find(agent => agent.agent_id === decision.agentId) ?? input.defaultExpert;
+  const expert = decision.suggestedExpert
+    ? input.defaultExpert
+    : (input.agents.find(agent => agent.agent_id === decision.agentId) ?? input.defaultExpert);
   const candidate = candidates.find(row => row.agentId === expert.agent_id);
   const existing = decision.threadId
     ? candidate?.threads.find(thread => thread.threadId === decision.threadId)
@@ -445,6 +447,7 @@ export async function routeMainChatMessage(
       threadTitle: existing.title,
       reused: true,
       reason: decision.reason,
+      suggestedExpert: decision.suggestedExpert ?? null,
     };
   }
   try {
@@ -455,6 +458,7 @@ export async function routeMainChatMessage(
       threadTitle: '',
       reused: false,
       reason: decision.reason,
+      suggestedExpert: decision.suggestedExpert ?? null,
     };
   } catch (error) {
     // Chosen expert deleted/disabled mid-route: fall back to the default
@@ -467,6 +471,7 @@ export async function routeMainChatMessage(
       threadTitle: '',
       reused: false,
       reason: decision.reason,
+      suggestedExpert: decision.suggestedExpert ?? null,
     };
   }
 }

@@ -4,6 +4,7 @@
  */
 
 import type { HitlRequest, ServerFrame, TurnAttachment } from '../api/types';
+
 import { mergeChatFiles, type ChatFile } from './chat-files';
 import { hitlCallViews, isMachineHitlDescription, type HitlCallView } from './hitl-view';
 import {
@@ -26,6 +27,14 @@ import {
   mergeCitations,
   type KnowledgeCitation,
 } from './knowledge-citations';
+
+/** A specialist the router suggests creating; creation needs a user tap. */
+export interface SuggestedExpert {
+  name: string;
+  description: string;
+  rolePrompt: string;
+}
+
 
 export type { KnowledgeCitation, TurnProcess, HitlCallView };
 
@@ -98,6 +107,7 @@ export type ChatTurn =
       threadTitle: string;
       /** True when an existing conversation was reused, false for a new one. */
       reused: boolean;
+      suggestedExpert?: SuggestedExpert | null;
       at?: number;
     }
   | {
@@ -229,6 +239,7 @@ export type ChatTurnAction =
       threadId: string;
       threadTitle: string;
       reused: boolean;
+      suggestedExpert?: SuggestedExpert | null;
       at?: number;
     }
   | { type: 'stopRequested' }
@@ -826,6 +837,7 @@ export function reduceChatTurn(state: ChatTurnState, action: ChatTurnAction): Ch
             threadId: action.threadId,
             threadTitle: action.threadTitle,
             reused: action.reused,
+            suggestedExpert: action.suggestedExpert ?? null,
             at: action.at,
           },
         ],

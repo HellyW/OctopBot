@@ -12,7 +12,9 @@
  * history, so the client keeps its own record).
  */
 
-import type { ChatTurn } from './chat/turn-reducer';
+import type { ChatTurn, SuggestedExpert } from './chat/turn-reducer';
+
+export type { SuggestedExpert };
 
 /** One existing conversation the router may reuse. */
 export interface RouteCandidateThread {
@@ -34,6 +36,12 @@ export interface MainChatRouteDecision {
   threadId: string | null;
   /** Router's short justification, shown on the route chip when present. */
   reason: string | null;
+  /**
+   * No existing expert fits: the default expert answers this message, and
+   * this specialist is only *suggested* — creating an expert is a persistent
+   * server resource, so it always waits for the user's explicit tap.
+   */
+  suggestedExpert?: SuggestedExpert | null;
 }
 
 /** How many recent threads per expert the router is offered. */
@@ -59,6 +67,7 @@ export function buildRouterPrompt(
   message: string,
   experts: RouteCandidateExpert[],
   recentContext: string[],
+  defaultAgentId?: string,
 ): string {
   const clean = (value: string, max: number) =>
     value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -81,6 +90,7 @@ export function buildRouterPrompt(
     '根据下面的专家名单和他们已有的对话，把新消息分配给最合适的一位专家；',
     '如果某位专家已有话题相同或延续的对话，复用那条对话（填它的 thread_id），否则 thread_id 填 null 表示新开对话。',
     '话题延续优先：新消息明显是最近上下文的追问时，优先复用当时那位专家和那条对话。',
+    `如果没有一位专家真正适合（只是勉强能答不算适合），agent_id 填默认专家${defaultAgentId ? `（${defaultAgentId}）` : ''}由它兜底回答，同时 no_match 填 true 并在 suggested_expert 里建议一位新专家（name/description/role）；有合适专家时 no_match 填 false、suggested_expert 填 null。不要为了凑数建议与现有专家重复的新专家。`,
     '',
     `专家名单（JSON）：\n${JSON.stringify(roster)}`,
     context,
@@ -90,7 +100,7 @@ export function buildRouterPrompt(
     `新消息（JSON 字符串）：\n${JSON.stringify(message.slice(0, 4000))}`,
     '',
     '只输出一个 JSON 对象，不要输出任何其他文字：',
-    '{"agent_id":"专家id","thread_id":"已有对话id或null","reason":"一句话理由"}',
+    '{"agent_id":"专家id","thread_id":"已有对话id或null","reason":"一句话理由","no_match":false,"suggested_expert":null}',
   ].join('\n');
 }
 
@@ -157,7 +167,24 @@ export function parseRouterDecision(
     typeof record.reason === 'string' && record.reason.trim()
       ? record.reason.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 80)
       : null;
-  return { agentId: expert.agentId, threadId, reason };
+  let suggestedExpert: SuggestedExpert | null = null;
+  if (record.no_match === true && typeof record.suggested_expert === 'object' && record.suggested_expert !== null) {
+    const raw = record.suggested_expert as Record<string, unknown>;
+    const cleanField = (value: unknown, max: number) =>
+      typeof value === 'string'
+        ? value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
+        : '';
+    const name = cleanField(raw.name, 40);
+    // Never suggest a duplicate of an existing expert.
+    if (name && !experts.some(row => row.name.trim() === name)) {
+      suggestedExpert = {
+        name,
+        description: cleanField(raw.description, 120),
+        rolePrompt: cleanField(raw.role ?? raw.role_prompt, 500),
+      };
+    }
+  }
+  return { agentId: expert.agentId, threadId, reason, suggestedExpert };
 }
 
 // ---------------------------------------------------------------------------
@@ -313,6 +340,7 @@ export interface MainChatEntry {
   reused: boolean;
   assistantText: string;
   status: 'done' | 'failed';
+  suggestedExpert?: SuggestedExpert | null;
 }
 
 /** Bounded so the local record stays small; older exchanges drop off. */
@@ -355,6 +383,10 @@ export function parseMainChatTranscript(raw: unknown): MainChatEntry[] {
       iconName: typeof entry.iconName === 'string' ? entry.iconName : null,
       iconUrl: typeof entry.iconUrl === 'string' ? entry.iconUrl : null,
       color: typeof entry.color === 'string' ? entry.color : null,
+      suggestedExpert:
+        entry.suggestedExpert && typeof entry.suggestedExpert.name === 'string'
+          ? entry.suggestedExpert
+          : null,
     });
   }
   return [...byId.values()]
@@ -402,6 +434,7 @@ export function mainChatEntriesToTurns(entries: MainChatEntry[]): ChatTurn[] {
       threadId: entry.threadId,
       threadTitle: entry.threadTitle,
       reused: entry.reused,
+      suggestedExpert: entry.suggestedExpert ?? null,
       at: entry.at,
     });
     if (entry.status === 'failed') {

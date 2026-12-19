@@ -87,6 +87,16 @@ const zh = {
       reused ? `已分配给 ${expert} · 继续「${thread}」` : `已分配给 ${expert} · 新对话`,
     openThread: '打开这条对话',
     routeFailed: '分配失败，请重试',
+    noExpertFits: (name: string) => `没有合适的专家，已由默认专家回答。创建「${name}」专家？`,
+    createExpert: '创建专家',
+    createExpertConfirm: (name: string, description: string) =>
+      `创建专家「${name}」${description ? `（${description}）` : ''}？之后这类问题会自动分配给它。`,
+    expertCreated: (name: string) => `专家「${name}」已创建`,
+    expertCreateFailed: '创建专家失败，请重试',
+    statusIdle: '空闲',
+    statusRouting: '正在分配专家…',
+    statusExecuting: (name: string) => `${name} 正在执行`,
+    statusWaiting: (name: string) => `等待你确认 · ${name}`,
   },
   chat: {
     agentName: '通用助手',
@@ -1367,6 +1377,17 @@ const en: Dict = {
         : `Assigned to ${expert} · new conversation`,
     openThread: 'Open this conversation',
     routeFailed: 'Could not assign an expert — try again',
+    noExpertFits: (name: string) =>
+      `No expert fits — the default expert answered. Create a “${name}” expert?`,
+    createExpert: 'Create expert',
+    createExpertConfirm: (name: string, description: string) =>
+      `Create the “${name}” expert${description ? ` (${description})` : ''}? Similar questions will route to it.`,
+    expertCreated: (name: string) => `Expert “${name}” created`,
+    expertCreateFailed: 'Could not create the expert — try again',
+    statusIdle: 'Idle',
+    statusRouting: 'Assigning an expert…',
+    statusExecuting: (name: string) => `${name} is working`,
+    statusWaiting: (name: string) => `Waiting for you · ${name}`,
   },
   chat: {
     agentName: 'General assistant',

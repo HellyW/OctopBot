@@ -150,6 +150,8 @@ import {
 } from '@/core/composer/conversation-mode';
 import { useAppShell } from '@/features/app-shell';
 import { fetchAgents, useAuth } from '@/features/auth';
+import { AgentsApi } from '@/core/api/agents';
+import { buildExpertCreateBody } from '@/core/expert-create';
 import { useChatPreferences } from '@/features/chat-preferences-context';
 import { useAgentRuntime } from '@/features/useAgentRuntime';
 import { HitlCallSummary, HitlPolicyNotice, HitlSessionChoices } from '@/features/chat-hitl';
@@ -551,6 +553,12 @@ export default function ThreadScreen() {
   const routedCancelRef = useRef<(() => void) | null>(null);
   const routeCancelledRef = useRef(false);
   const [mainRouting, setMainRouting] = useState(false);
+  const [mainExecutor, setMainExecutor] = useState<{
+    name: string;
+    iconName: string | null;
+    iconUrl: string | null;
+    color: string | null;
+  } | null>(null);
   const routeAndSendRef = useRef<
     ((text: string, attachments?: TurnAttachment[], at?: number) => void) | null
   >(null);
@@ -726,13 +734,13 @@ export default function ThreadScreen() {
       // Wrap inside maxWidth — ellipsis is hard to reveal on a phone.
       th_text: {
         color: tokens.textPrimary,
-        ...scaleType(typeScale.subheadline, textScale),
+        ...scaleType(typeScale.headline, textScale),
         fontWeight: '600' as const,
         flexShrink: 1,
       },
       td_text: {
         color: tokens.textBody,
-        ...scaleType(typeScale.subheadline, textScale),
+        ...scaleType(typeScale.headline, textScale),
         flexShrink: 1,
       },
     }),
@@ -1703,6 +1711,12 @@ export default function ThreadScreen() {
       }
       const entryId = `mc-${at}-${Math.random().toString(36).slice(2, 8)}`;
       routedRef.current = { agentId: target.expert.agent_id, threadId: target.threadId, entryId };
+      setMainExecutor({
+        name: target.expert.name,
+        iconName: target.expert.icon_name,
+        iconUrl: target.expert.icon_url,
+        color: target.expert.color,
+      });
       dispatch({
         type: 'routeNotice',
         agentId: target.expert.agent_id,
@@ -1713,6 +1727,7 @@ export default function ThreadScreen() {
         threadId: target.threadId,
         threadTitle: target.threadTitle,
         reused: target.reused,
+        suggestedExpert: target.suggestedExpert,
         at,
       });
       setMainRouting(false);
@@ -1756,6 +1771,7 @@ export default function ThreadScreen() {
         reused: target.reused,
         assistantText: result.text,
         status: result.failed && !result.text ? 'failed' : 'done',
+        suggestedExpert: target.suggestedExpert,
       };
       mainTranscriptRef.current = appendMainChatEntry(mainTranscriptRef.current, entry);
       saveMainChatTranscript(scope, mainTranscriptRef.current);
@@ -2689,8 +2705,12 @@ export default function ThreadScreen() {
         );
       case 'route': {
         // Who took this message: avatar + expert name + conversation.
-        // Tapping opens that expert's conversation itself.
+        // Tapping opens that expert's conversation itself. When no expert
+        // fit, a create-expert suggestion follows — creation is a persistent
+        // server resource, so it only ever happens on this explicit tap.
+        const suggestion = item.suggestedExpert;
         return (
+          <View>
           <PressableScale
             accessibilityRole="button"
             accessibilityLabel={`${strings.mainChat.routedTo(item.agentName, item.threadTitle, item.reused)}，${strings.mainChat.openThread}`}
@@ -2726,6 +2746,49 @@ export default function ThreadScreen() {
               style={{ transform: [{ rotate: '-90deg' }] }}
             />
           </PressableScale>
+          {suggestion ? (
+            <PressableScale
+              accessibilityRole="button"
+              accessibilityLabel={strings.mainChat.noExpertFits(suggestion.name)}
+              testID="main-chat-create-expert"
+              style={[styles.routeRow, { backgroundColor: tokens.surface }]}
+              onPress={() => {
+                Alert.alert(
+                  strings.mainChat.createExpert,
+                  strings.mainChat.createExpertConfirm(suggestion.name, suggestion.description),
+                  [
+                    { text: strings.common.cancel, style: 'cancel' },
+                    {
+                      text: strings.mainChat.createExpert,
+                      onPress: () => {
+                        void (async () => {
+                          try {
+                            const api = new AgentsApi(httpClientRef.current);
+                            const created = await api.create(
+                              buildExpertCreateBody({
+                                name: suggestion.name,
+                                description: suggestion.description,
+                                rolePrompt: suggestion.rolePrompt,
+                              }),
+                            );
+                            await api.start(created.agent_id).catch(() => undefined);
+                            Alert.alert(strings.mainChat.expertCreated(suggestion.name));
+                          } catch {
+                            Alert.alert(strings.mainChat.expertCreateFailed);
+                          }
+                        })();
+                      },
+                    },
+                  ],
+                );
+              }}
+            >
+              <Text style={[styles.routeText, { color: tokens.textSecondary }]}>
+                {strings.mainChat.noExpertFits(suggestion.name)}
+              </Text>
+            </PressableScale>
+          ) : null}
+          </View>
         );
       }
       case 'error': {
@@ -3033,6 +3096,38 @@ export default function ThreadScreen() {
               router.dismissTo('/chat');
             }}
           />
+          {mainChat ? (
+            <View
+              testID="main-chat-status"
+              style={[styles.mainStatusBar, { backgroundColor: tokens.surface }]}
+            >
+              <AgentAvatar
+                name={mainExecutor?.name ?? strings.mainChat.title}
+                iconName={mainExecutor?.iconName ?? null}
+                iconUrl={mainExecutor?.iconUrl ?? null}
+                color={mainExecutor?.color ?? null}
+                size={28}
+                fallbackTextSecondary={tokens.textSecondary}
+              />
+              <View style={styles.mainStatusText}>
+                <Text style={[styles.mainStatusTitle, { color: tokens.textBody }]} numberOfLines={1}>
+                  {strings.mainChat.title}
+                </Text>
+                <Text
+                  style={[styles.mainStatusSub, { color: tokens.textSecondary }]}
+                  numberOfLines={1}
+                >
+                  {mainRouting
+                    ? strings.mainChat.statusRouting
+                    : chat.hitl && mainExecutor
+                      ? strings.mainChat.statusWaiting(mainExecutor.name)
+                      : chat.busy && mainExecutor
+                        ? strings.mainChat.statusExecuting(mainExecutor.name)
+                        : strings.mainChat.statusIdle}
+                </Text>
+              </View>
+            </View>
+          ) : null}
           {searchOpen ? (
             <ThreadSearchBar
               query={searchQuery}
@@ -4140,6 +4235,21 @@ const styles = StyleSheet.create({
     ...typeScale.footnote,
     flexShrink: 1,
   },
+  mainStatusBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    alignSelf: 'center',
+    borderRadius: layout.hitTarget / 2,
+    ...continuousCorners,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    marginVertical: 6,
+    maxWidth: '92%',
+  },
+  mainStatusText: { flexShrink: 1 },
+  mainStatusTitle: { ...typeScale.footnote, fontWeight: '600' },
+  mainStatusSub: { ...typeScale.caption1 },
   footer: { gap: 20, marginTop: 20 },
   aiCaption: { ...typeScale.caption2, textAlign: 'center', paddingTop: 2 },
   assistantBlock: {
@@ -4165,7 +4275,7 @@ const styles = StyleSheet.create({
     ...continuousCorners,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  errorText: { ...typeScale.subheadline, flex: 1 },
+  errorText: { ...typeScale.headline, flex: 1 },
   errorRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   reconnectBar: {
     flexDirection: 'row',
@@ -4179,7 +4289,7 @@ const styles = StyleSheet.create({
     ...continuousCorners,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  reconnectText: { ...typeScale.subheadline, flex: 1 },
+  reconnectText: { ...typeScale.headline, flex: 1 },
   errorAction: {
     alignSelf: 'flex-start',
     minHeight: layout.hitTarget,

@@ -54,7 +54,7 @@ describe('parseRouterDecision', () => {
         '好的 {"agent_id":"coder","thread_id":"thr_code1","reason":"延续崩溃话题"}',
         experts,
       ),
-    ).toEqual({ agentId: 'coder', threadId: 'thr_code1', reason: '延续崩溃话题' });
+    ).toEqual({ agentId: 'coder', threadId: 'thr_code1', reason: '延续崩溃话题', suggestedExpert: null });
   });
 
   it('accepts a new-thread decision', () => {
@@ -62,6 +62,7 @@ describe('parseRouterDecision', () => {
       agentId: 'writer',
       threadId: null,
       reason: null,
+      suggestedExpert: null,
     });
   });
 
@@ -123,7 +124,7 @@ describe('main-chat transcript', () => {
   it('parses tolerantly and caps the record', () => {
     expect(parseMainChatTranscript(null)).toEqual([]);
     expect(parseMainChatTranscript([{ nope: true }, entry('a')])).toEqual([
-      { ...entry('a'), iconName: null, iconUrl: null, color: null },
+      { ...entry('a'), iconName: null, iconUrl: null, color: null, suggestedExpert: null },
     ]);
     const many = Array.from({ length: 205 }, (_, i) => entry(`e${i}`));
     expect(appendMainChatEntry(many, entry('last'))).toHaveLength(200);
@@ -155,7 +156,7 @@ describe('hardening', () => {
         '{"agent_id":" coder ","thread_id":" thr_code1 ","reason":"a\\nb"} {"agent_id":"writer","thread_id":null}',
         experts,
       ),
-    ).toEqual({ agentId: 'coder', threadId: 'thr_code1', reason: 'a b' });
+    ).toEqual({ agentId: 'coder', threadId: 'thr_code1', reason: 'a b', suggestedExpert: null });
   });
 
   it('does not reuse a thread on a single generic shared token', () => {
@@ -168,5 +169,20 @@ describe('hardening', () => {
     const parsed = parseMainChatTranscript([huge, entry('y'), bad, entry('a')]);
     expect(parsed.map(row => row.id)).toEqual(['y', 'a']);
     expect(parsed[0].assistantText.length).toBeLessThanOrEqual(20000);
+  });
+});
+
+describe('no suitable expert', () => {
+  it('keeps a sanitized creation suggestion only on no_match', () => {
+    const decision = parseRouterDecision(
+      '{"agent_id":"main","thread_id":null,"no_match":true,"suggested_expert":{"name":"税务专家","description":"个税与申报","role":"你是税务专家"}}',
+      experts,
+    );
+    expect(decision?.suggestedExpert?.name).toBe('税务专家');
+    const dup = parseRouterDecision(
+      '{"agent_id":"main","thread_id":null,"no_match":true,"suggested_expert":{"name":"代码专家"}}',
+      experts,
+    );
+    expect(dup?.suggestedExpert).toBeNull();
   });
 });
