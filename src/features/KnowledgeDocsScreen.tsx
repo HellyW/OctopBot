@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
-import { ChevronRight, FileText, FileUp, Folder, Plus, RefreshCw, X } from 'lucide-react-native';
+import { ChevronRight, FileText, FileUp, Folder, Plus, RefreshCw, X } from '@/platform/icons';
 
 import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
 import { ActionSheet } from '@/platform/action-sheet';
@@ -511,7 +511,7 @@ export function KnowledgeDocsScreen() {
   const formDocFolder = formDoc ? isKnowledgeFolder(formDoc) : false;
 
   return (
-    <View style={[styles.screen, { backgroundColor: tokens.bg }]} testID="knowledge-docs">
+    <View style={[styles.screen, { backgroundColor: tokens.groupedBg }]} testID="knowledge-docs">
       <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
         <ScreenHeader
           title={title}
@@ -525,13 +525,7 @@ export function KnowledgeDocsScreen() {
           contentContainerStyle={[styles.content, gutters, { paddingBottom: insets.bottom + 24 }]}
           showsVerticalScrollIndicator={false}
           showsHorizontalScrollIndicator={false}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={onRefresh}
-              tintColor={tokens.accent}
-            />
-          }
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
         >
           {current !== null && current.docs !== null && current.error !== null ? (
             <View style={styles.notice}>

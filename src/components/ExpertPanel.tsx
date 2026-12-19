@@ -194,7 +194,7 @@ export function ExpertPanel({
             style={[
               styles.panel,
               {
-                backgroundColor: t.bg,
+                backgroundColor: t.groupedBg,
                 borderLeftColor: t.borderSubtle,
                 width: panelWidth,
                 paddingRight: insets.right,
@@ -224,7 +224,7 @@ export function ExpertPanel({
                 </Text>
               ) : null}
               {rows.length > 0 ? (
-                <View style={[styles.card, { backgroundColor: t.overlaySubtle }]}>
+                <View style={[styles.card, { backgroundColor: t.surface }]}>
                   {rows.map((row, index) => (
                     <View
                       key={row.label}
@@ -253,9 +253,9 @@ export function ExpertPanel({
                 onPress={onOpenDetail}
                 accessibilityRole="button"
                 accessibilityLabel={strings.expertPanel.openDetail}
-                style={[styles.detailButton, { backgroundColor: t.accentSoft }]}
+                style={[styles.detailButton, { backgroundColor: t.controlTint }]}
               >
-                <Text style={[styles.detailLabel, { color: t.accent }]}>
+                <Text style={[styles.detailLabel, { color: t.onControl }]}>
                   {strings.expertPanel.openDetail}
                 </Text>
               </Pressable>
@@ -312,7 +312,7 @@ const styles = StyleSheet.create({
   },
   detailButton: {
     minHeight: 44,
-    borderRadius: radius.card,
+    borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 8,

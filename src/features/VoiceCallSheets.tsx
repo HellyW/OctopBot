@@ -1,5 +1,5 @@
 import { StyleSheet, Text, View } from 'react-native';
-import { KeyRound, Mic, MicOff, type LucideIcon } from 'lucide-react-native';
+import { KeyRound, Mic, MicOff, type LucideIcon } from '@/platform/icons';
 
 import { BottomSheet } from '@/components/BottomSheet';
 import { PressableScale } from '@/components/PressableScale';

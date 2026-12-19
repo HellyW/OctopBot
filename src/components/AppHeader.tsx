@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { ChevronLeft, MessageSquarePlus, Phone } from 'lucide-react-native';
+import { ChevronLeft, MessageSquarePlus, Phone, EllipsisVertical, Menu } from '@/platform/icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { ReactNode } from 'react';
 
 import { IconButton } from '@/components/IconButton';
-import { IconHamburger, IconKebab, LogoHeader } from '@/components/icons';
+import { LogoHeader } from '@/components/icons';
 import { OverflowMenu, type OverflowMenuItem } from '@/components/OverflowMenu';
 import { useI18n } from '@/i18n/I18nProvider';
 import { haptics } from '@/platform/haptics';
@@ -94,7 +94,7 @@ export function AppHeader({
           </IconButton>
         ) : (
           <IconButton label={strings.a11y.menu} testID="header-menu" onPress={onMenu}>
-            <IconHamburger width={20} height={20} color={t.textBody} />
+            <Menu size={20} color={t.textBody} />
           </IconButton>
         )}
         {Array.from({ length: spacers }, (_, index) => (
@@ -141,7 +141,7 @@ export function AppHeader({
           ) : null}
           {showMore ? (
             <IconButton label={strings.a11y.more} testID="header-more" onPress={openMore}>
-              <IconKebab width={20} height={20} color={t.textBody} />
+              <EllipsisVertical size={20} color={t.textBody} />
             </IconButton>
           ) : null}
           {onCompose ? (

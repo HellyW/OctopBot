@@ -1,6 +1,6 @@
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
-import { CircleAlert, CirclePause } from 'lucide-react-native';
+import { CircleAlert, CirclePause } from '@/platform/icons';
 
 import { PressableScale } from '@/components/PressableScale';
 import { describeStartError, isAgentBlocked, type AgentRuntimePhase } from '@/core/agent-runtime';

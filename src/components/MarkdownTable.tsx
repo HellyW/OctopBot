@@ -24,7 +24,7 @@ import {
 } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Check, Copy, Maximize2, Minus, Plus, Table2, X } from 'lucide-react-native';
+import { Check, Copy, Maximize2, Minus, Plus, Table2, X } from '@/platform/icons';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 
 import { IconButton } from '@/components/IconButton';

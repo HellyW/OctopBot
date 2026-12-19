@@ -36,7 +36,17 @@ import Animated, {
   FadeOutDown,
   useReducedMotion,
 } from 'react-native-reanimated';
-import { Check, ChevronDown, Copy, RefreshCw, Share, Square, Volume2 } from 'lucide-react-native';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Plus,
+  RefreshCw,
+  Share,
+  Square,
+  Volume2,
+} from '@/platform/icons';
 import Markdown from 'react-native-markdown-display';
 
 import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
@@ -585,12 +595,13 @@ export default function ThreadScreen() {
     color: string | null;
   } | null>(null);
   const routeAndSendRef = useRef<
-    ((
-      text: string,
-      attachments?: TurnAttachment[],
-      at?: number,
-      opts?: { pinned?: PinnedRoute | null; correction?: boolean; queueId?: string },
-    ) => void) | null
+    | ((
+        text: string,
+        attachments?: TurnAttachment[],
+        at?: number,
+        opts?: { pinned?: PinnedRoute | null; correction?: boolean; queueId?: string },
+      ) => void)
+    | null
   >(null);
   // Model + thinking for this conversation: the chat home's pick for a new
   // one, the thread's sticky choice for an existing one.
@@ -692,7 +703,7 @@ export default function ThreadScreen() {
       paragraph: { marginTop: 0, marginBottom: 12 },
       strong: { color: tokens.textPrimary, fontWeight: '600' as const },
       em: { color: tokens.textBody },
-      link: { color: tokens.accent },
+      link: { color: tokens.controlTint },
       bullet_text_icon: { color: tokens.textSecondary },
       bullet_list: { marginTop: 0, marginBottom: 12 },
       ordered_list: { marginTop: 0, marginBottom: 12 },
@@ -1905,16 +1916,21 @@ export default function ThreadScreen() {
       .then(agents => {
         const fallback = resolveDefaultExpert(agents, chatPreferences.mainChatExpertId);
         if (live && fallback) {
-          setMainExecutor(prev => prev ?? {
-            name: fallback.name,
-            iconName: fallback.icon_name,
-            iconUrl: fallback.icon_url,
-            color: fallback.color,
-          });
+          setMainExecutor(
+            prev =>
+              prev ?? {
+                name: fallback.name,
+                iconName: fallback.icon_name,
+                iconUrl: fallback.icon_url,
+                color: fallback.color,
+              },
+          );
         }
       })
       .catch(() => undefined);
-    return () => { live = false; };
+    return () => {
+      live = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mainChat, user]);
   useEffect(() => {
@@ -2918,89 +2934,91 @@ export default function ThreadScreen() {
         // Tapping opens that expert's conversation itself. When no expert
         // fit, a create-expert suggestion follows — creation is a persistent
         // server resource, so it only ever happens on this explicit tap.
-        const suggestion = item.suggestedExpert && !createdSuggestions.has(item.suggestedExpert.name) ? item.suggestedExpert : null;
+        const suggestion =
+          item.suggestedExpert && !createdSuggestions.has(item.suggestedExpert.name)
+            ? item.suggestedExpert
+            : null;
         return (
           <View>
-          <PressableScale
-            accessibilityRole="button"
-            accessibilityLabel={`${(item.correction ? strings.mainChat.correctionChip : '') +
-                strings.mainChat.routedTo(item.agentName, item.threadTitle, item.reused)}，${strings.mainChat.openThread}`}
-            testID={`main-chat-route-${item.agentId}`}
-            style={[styles.routeRow, { backgroundColor: tokens.surface }]}
-            onPress={() => {
-              haptics.selection();
-              router.push({
-                pathname: '/chat/[threadId]',
-                params: {
-                  threadId: 'open',
-                  agent: item.agentId,
-                  thread: item.threadId,
-                  title: item.threadTitle || item.agentName,
-                },
-              });
-            }}
-          >
-            <AgentAvatar
-              name={item.agentName}
-              iconName={item.iconName ?? null}
-              iconUrl={item.iconUrl ?? null}
-              color={item.color ?? null}
-              size={24}
-              fallbackTextSecondary={tokens.textSecondary}
-            />
-            <Text style={[styles.routeText, { color: tokens.textSecondary }]} numberOfLines={1}>
-              {(item.correction ? strings.mainChat.correctionChip : '') +
-                strings.mainChat.routedTo(item.agentName, item.threadTitle, item.reused)}
-            </Text>
-            <ChevronDown
-              size={16}
-              color={tokens.textTertiary}
-              style={{ transform: [{ rotate: '-90deg' }] }}
-            />
-          </PressableScale>
-          {suggestion ? (
             <PressableScale
               accessibilityRole="button"
-              accessibilityLabel={strings.mainChat.noExpertFits(suggestion.name)}
-              testID="main-chat-create-expert"
-              style={[styles.routeRow, { backgroundColor: tokens.surface }]}
+              accessibilityLabel={`${
+                (item.correction ? strings.mainChat.correctionChip : '') +
+                strings.mainChat.routedTo(item.agentName, item.threadTitle, item.reused)
+              }，${strings.mainChat.openThread}`}
+              testID={`main-chat-route-${item.agentId}`}
+              style={[styles.routeRow, { backgroundColor: tokens.fill }]}
               onPress={() => {
-                Alert.alert(
-                  strings.mainChat.createExpert,
-                  strings.mainChat.createExpertConfirm(suggestion.name, suggestion.description),
-                  [
-                    { text: strings.common.cancel, style: 'cancel' },
-                    {
-                      text: strings.mainChat.createExpert,
-                      onPress: () => {
-                        void (async () => {
-                          try {
-                            const api = new AgentsApi(httpClientRef.current);
-                            const created = await api.create(
-                              buildExpertCreateBody({
-                                name: suggestion.name,
-                                description: suggestion.description,
-                                rolePrompt: suggestion.rolePrompt,
-                              }),
-                            );
-                            await api.start(created.agent_id).catch(() => undefined);
-                            setCreatedSuggestions(prev => new Set(prev).add(suggestion.name));
-                            Alert.alert(strings.mainChat.expertCreated(suggestion.name));
-                          } catch {
-                            Alert.alert(strings.mainChat.expertCreateFailed);
-                          }
-                        })();
-                      },
-                    },
-                  ],
-                );
+                haptics.selection();
+                router.push({
+                  pathname: '/chat/[threadId]',
+                  params: {
+                    threadId: 'open',
+                    agent: item.agentId,
+                    thread: item.threadId,
+                    title: item.threadTitle || item.agentName,
+                  },
+                });
               }}
             >
-              <Text style={[styles.routeText, { color: tokens.textSecondary }]}>
-                {strings.mainChat.noExpertFits(suggestion.name)}
+              <AgentAvatar
+                name={item.agentName}
+                iconName={item.iconName ?? null}
+                iconUrl={item.iconUrl ?? null}
+                color={item.color ?? null}
+                size={24}
+                fallbackTextSecondary={tokens.textSecondary}
+              />
+              <Text style={[styles.routeText, { color: tokens.textSecondary }]} numberOfLines={1}>
+                {(item.correction ? strings.mainChat.correctionChip : '') +
+                  strings.mainChat.routedTo(item.agentName, item.threadTitle, item.reused)}
               </Text>
+              <ChevronRight size={14} strokeWidth={2.5} color={tokens.textTertiary} />
             </PressableScale>
-          ) : null}
+            {suggestion ? (
+              <PressableScale
+                accessibilityRole="button"
+                accessibilityLabel={strings.mainChat.noExpertFits(suggestion.name)}
+                testID="main-chat-create-expert"
+                style={[styles.routeRow, { backgroundColor: tokens.fill }]}
+                onPress={() => {
+                  Alert.alert(
+                    strings.mainChat.createExpert,
+                    strings.mainChat.createExpertConfirm(suggestion.name, suggestion.description),
+                    [
+                      { text: strings.common.cancel, style: 'cancel' },
+                      {
+                        text: strings.mainChat.createExpert,
+                        onPress: () => {
+                          void (async () => {
+                            try {
+                              const api = new AgentsApi(httpClientRef.current);
+                              const created = await api.create(
+                                buildExpertCreateBody({
+                                  name: suggestion.name,
+                                  description: suggestion.description,
+                                  rolePrompt: suggestion.rolePrompt,
+                                }),
+                              );
+                              await api.start(created.agent_id).catch(() => undefined);
+                              setCreatedSuggestions(prev => new Set(prev).add(suggestion.name));
+                              Alert.alert(strings.mainChat.expertCreated(suggestion.name));
+                            } catch {
+                              Alert.alert(strings.mainChat.expertCreateFailed);
+                            }
+                          })();
+                        },
+                      },
+                    ],
+                  );
+                }}
+              >
+                <Plus size={16} color={tokens.controlTint} />
+                <Text style={[styles.routeText, { color: tokens.textSecondary }]}>
+                  {strings.mainChat.noExpertFits(suggestion.name)}
+                </Text>
+              </PressableScale>
+            ) : null}
           </View>
         );
       }
@@ -3312,7 +3330,7 @@ export default function ThreadScreen() {
           {mainChat ? (
             <View
               testID="main-chat-status"
-              style={[styles.mainStatusBar, { backgroundColor: tokens.surface }]}
+              style={[styles.mainStatusBar, { backgroundColor: tokens.fill }]}
             >
               <AgentAvatar
                 name={mainExecutor?.name ?? strings.mainChat.title}
@@ -3323,7 +3341,10 @@ export default function ThreadScreen() {
                 fallbackTextSecondary={tokens.textSecondary}
               />
               <View style={styles.mainStatusText}>
-                <Text style={[styles.mainStatusTitle, { color: tokens.textBody }]} numberOfLines={1}>
+                <Text
+                  style={[styles.mainStatusTitle, { color: tokens.textBody }]}
+                  numberOfLines={1}
+                >
                   {strings.mainChat.title}
                 </Text>
                 <Text
@@ -4457,7 +4478,7 @@ const styles = StyleSheet.create({
     maxWidth: '100%',
   },
   routeText: {
-    ...typeScale.footnote,
+    ...typeScale.subheadline,
     flexShrink: 1,
   },
   mainStatusBar: {

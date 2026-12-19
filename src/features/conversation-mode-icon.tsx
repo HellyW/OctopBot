@@ -1,4 +1,4 @@
-import { Hammer, ListTodo, MessageCircleQuestion } from 'lucide-react-native';
+import { Hammer, ListTodo, MessageCircleQuestion } from '@/platform/icons';
 
 import type { ConversationMode } from '@/core/api/types';
 

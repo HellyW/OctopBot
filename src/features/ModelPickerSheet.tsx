@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { Cpu, Sparkles } from 'lucide-react-native';
+import { Cpu, Sparkles } from '@/platform/icons';
 
 import { BottomSheet } from '@/components/BottomSheet';
 import { ListGroup, ListRow } from '@/components/List';

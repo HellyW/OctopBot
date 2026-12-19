@@ -9,7 +9,7 @@ import {
   ExternalLink,
   KeyRound,
   SlidersHorizontal,
-} from 'lucide-react-native';
+} from '@/platform/icons';
 
 import { PressableHighlight } from '@/components/PressableHighlight';
 import { PressableScale } from '@/components/PressableScale';
@@ -175,7 +175,7 @@ export function VoiceCallSettingsScreen() {
   const customEndpoint = !isDefaultEndpoint(endpoint);
 
   return (
-    <View style={[styles.screen, { backgroundColor: t.bg }]}>
+    <View style={[styles.screen, { backgroundColor: t.groupedBg }]}>
       <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
         <ScreenHeader title={strings.call.settingsTitle} onBack={() => router.back()} />
         <KeyboardAwareScrollView

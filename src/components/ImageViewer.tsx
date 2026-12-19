@@ -10,7 +10,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
-import { Share as ShareIcon, X } from 'lucide-react-native';
+import { Share as ShareIcon, X } from '@/platform/icons';
 
 import { fileErrorMessage, type ViewerImage } from '@/components/ChatFiles';
 import { PressableScale } from '@/components/PressableScale';

@@ -1,5 +1,5 @@
 import { Image, StyleSheet, View } from 'react-native';
-import { AudioLines } from 'lucide-react-native';
+import { AudioLines } from '@/platform/icons';
 
 import { voiceAvatar } from '@/features/voice-call-assets';
 import { useTokens } from '@/theme';

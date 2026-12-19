@@ -1,5 +1,7 @@
 import type { ViewStyle, TextStyle } from 'react-native';
 
+import { UI_FONT } from '@/platform/ui-font';
+
 import { CODE_FONT } from './code-font';
 
 /**
@@ -19,6 +21,8 @@ import { CODE_FONT } from './code-font';
 
 export interface ThemeTokens {
   bg: string;
+  /** iOS systemGroupedBackground for inset-grouped list screens. */
+  groupedBg: string;
   surface: string;
   /** A surface that sits on a tinted fill (segmented-control thumb). */
   surfaceRaised: string;
@@ -58,6 +62,12 @@ export interface ThemeTokens {
   success: string;
   /** Soft fill behind a positive status, the same role as `dangerSoft`. */
   successSoft: string;
+  /** Native switch-on green (iOS systemGreen), independent of accent. */
+  switchOn: string;
+  switchThumb: string;
+  /** Native control tint (iOS systemBlue), independent of text accent. */
+  controlTint: string;
+  onControl: string;
   /** Ambient shadow under the composer (design: black 5%, radius 32). */
   shadow: string;
   /** Lift under pills and chips (design: black 3%, y 4, radius 20). */
@@ -118,7 +128,7 @@ export const radius = {
   /** Search fields and inline controls (iOS 10pt). */
   field: 10,
   input: 12,
-  card: 12,
+  card: 10,
   /** Action cards in a sheet (iOS 14pt). */
   actionCard: 14,
   bubble: 18,
@@ -133,24 +143,14 @@ export const radius = {
 export const continuousCorners = { borderCurve: 'continuous' } as const;
 
 /**
- * The product's UI face. Google Sans covers Latin/punctuation; Chinese and
- * other scripts fall back to the platform face (PingFang SC, Noto Sans CJK)
- * glyph by glyph, which is the behaviour we want — no CJK webfont in the app.
- *
- * The four weights are linked through `expo-font`'s config plugin (see
- * `app.json`) so `fontFamily` + `fontWeight` resolves on both platforms. Load
- * them that way rather than with `useFonts`: a runtime load keys each file as
- * its own family, and then `fontWeight` silently stops picking a weight.
- */
-export const UI_FONT = 'Google Sans';
-
-/**
  * The iOS text-style ramp (size/leading at the default Dynamic Type size),
  * set in the product face. Components vary fontWeight on top of these and the
  * family follows; only code leaves it for `CODE_FONT`.
  * `reading` is `body` with looser leading for multi-line CJK message text.
  * `codeBody` is fence text: near-body monospace with roomy leading.
  */
+export { UI_FONT };
+
 export type TypeStyleName =
   | 'largeTitle'
   | 'title1'
@@ -222,7 +222,8 @@ export const disabledOpacity = 0.4;
 export type ThemeMode = 'light' | 'dark';
 
 export const lightTokens: ThemeTokens = {
-  bg: '#FAFAFA',
+  bg: '#FFFFFF',
+  groupedBg: '#F2F2F7',
   surface: '#FFFFFF',
   surfaceRaised: '#FFFFFF',
   scrim: 'rgba(0,0,0,0.40)',
@@ -232,23 +233,27 @@ export const lightTokens: ThemeTokens = {
   borderStrong: 'rgba(0,0,0,0.08)',
   separator: 'rgba(60,60,67,0.29)',
   fill: 'rgba(118,118,128,0.12)',
-  textPrimary: '#111827',
-  textBody: 'rgba(0,0,0,0.90)',
-  textSecondary: 'rgba(0,0,0,0.60)',
+  textPrimary: '#000000',
+  textBody: '#000000',
+  textSecondary: 'rgba(60,60,67,0.60)',
   // 55% clears 4.5:1 on both bg and surface (50% measured 3.9–4.0:1);
   // tertiary carries real 11–17pt labels, not decoration.
   textTertiary: 'rgba(0,0,0,0.55)',
-  textPlaceholder: 'rgba(0,0,0,0.30)',
+  textPlaceholder: 'rgba(60,60,67,0.30)',
   textInverse: '#FFFFFF',
   accent: '#2F82D1', // overridden by the active palette
   accentSoft: 'rgba(47,130,209,0.12)',
-  danger: '#D63035',
+  danger: '#D70015',
   dangerSoft: 'rgba(214,48,53,0.12)',
   brand: '#E5383B',
   splashGlow: '#FF701E',
   splashGlowCore: '#FFD3B4',
-  success: '#2B9A66',
-  successSoft: 'rgba(43,154,102,0.12)',
+  success: '#248A3D',
+  successSoft: 'rgba(36,138,61,0.12)',
+  switchOn: '#34C759',
+  switchThumb: '#FFFFFF',
+  controlTint: '#007AFF',
+  onControl: '#FFFFFF',
   shadow: 'rgba(0,0,0,0.05)',
   shadowSoft: 'rgba(0,0,0,0.03)',
   filePaper: '#FFFFFF',
@@ -271,9 +276,10 @@ export const lightTokens: ThemeTokens = {
 };
 
 export const darkTokens: ThemeTokens = {
-  bg: '#0E0F13',
-  surface: '#1A1C22',
-  surfaceRaised: '#2C2F38',
+  bg: '#000000',
+  groupedBg: '#000000',
+  surface: '#1C1C1E',
+  surfaceRaised: '#2C2C2E',
   scrim: 'rgba(0,0,0,0.60)',
   overlaySubtle: 'rgba(255,255,255,0.06)',
   overlayPressed: 'rgba(255,255,255,0.12)',
@@ -281,22 +287,26 @@ export const darkTokens: ThemeTokens = {
   borderStrong: 'rgba(255,255,255,0.14)',
   separator: 'rgba(84,84,88,0.65)',
   fill: 'rgba(118,118,128,0.24)',
-  textPrimary: '#F3F4F6',
-  textBody: 'rgba(255,255,255,0.90)',
-  textSecondary: 'rgba(255,255,255,0.60)',
+  textPrimary: '#FFFFFF',
+  textBody: '#FFFFFF',
+  textSecondary: 'rgba(235,235,245,0.60)',
   // 55% keeps ≥4.5:1 on the raised dark surface too (50% measured 4.2:1).
   textTertiary: 'rgba(255,255,255,0.55)',
-  textPlaceholder: 'rgba(255,255,255,0.30)',
-  textInverse: '#0E0F13',
+  textPlaceholder: 'rgba(235,235,245,0.30)',
+  textInverse: '#000000',
   accent: '#5B9FDC',
   accentSoft: 'rgba(91,159,220,0.16)',
-  danger: '#F06A6E',
+  danger: '#FF6961',
   dangerSoft: 'rgba(240,106,110,0.16)',
   brand: '#FF5C57',
   splashGlow: '#FF701E',
   splashGlowCore: '#FFE2C7',
-  success: '#4CC38A',
-  successSoft: 'rgba(76,195,138,0.16)',
+  success: '#30D158',
+  successSoft: 'rgba(48,209,88,0.16)',
+  switchOn: '#30D158',
+  switchThumb: '#FFFFFF',
+  controlTint: '#0A84FF',
+  onControl: '#FFFFFF',
   shadow: 'rgba(0,0,0,0.40)',
   shadowSoft: 'rgba(0,0,0,0.30)',
   filePaper: '#E9EAEE',

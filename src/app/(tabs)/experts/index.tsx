@@ -1,5 +1,5 @@
 import { Alert, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
-import { Info, Search, UserPlus, Users } from 'lucide-react-native';
+import { Info, Search, UserPlus, Users } from '@/platform/icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useCallback, useMemo, useRef, useState, useEffect } from 'react';
 import { useFocusEffect, useRouter } from 'expo-router';
@@ -142,7 +142,7 @@ export default function ExpertsScreen() {
   const noMatch = loaded && agents.length > 0 && filtered.length === 0;
 
   return (
-    <View style={[styles.screen, { backgroundColor: tokens.bg }]} testID="experts-list">
+    <View style={[styles.screen, { backgroundColor: tokens.groupedBg }]} testID="experts-list">
       <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
         <ScreenHeader
           title={strings.experts.title}
@@ -169,13 +169,7 @@ export default function ExpertsScreen() {
           showsHorizontalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              tintColor={tokens.textTertiary}
-              onRefresh={refresh}
-            />
-          }
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}
         >
           {!loaded && loadError === null ? <SkeletonList /> : null}
           {!loaded && loadError !== null ? (
@@ -237,7 +231,7 @@ export default function ExpertsScreen() {
                         size={36}
                         testID={`expert-info-${agent.agent_id}`}
                       >
-                        <Info size={20} color={tokens.accent} />
+                        <Info size={22} color={tokens.controlTint} />
                       </IconButton>
                     }
                     secondaryAction={{
@@ -258,7 +252,7 @@ export default function ExpertsScreen() {
           ))}
           {noMatch ? (
             <EmptyState
-              icon={<Search size={26} color={tokens.textTertiary} />}
+              icon={<Search size={34} color={tokens.textSecondary} />}
               title={strings.experts.noResults}
               hint={strings.experts.noResultsHint}
               inline
@@ -266,7 +260,7 @@ export default function ExpertsScreen() {
           ) : null}
           {loaded && loadError === null && agents.length === 0 ? (
             <EmptyState
-              icon={<Users size={26} color={tokens.textTertiary} />}
+              icon={<Users size={34} color={tokens.textSecondary} />}
               title={strings.experts.emptyTitle}
               hint={strings.experts.emptyHint}
             />

@@ -19,11 +19,9 @@ import {
   type RefObject,
 } from 'react';
 import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
-import { Svg, Path, Rect } from 'react-native-svg';
-import { AudioLines, File, RotateCw, X } from 'lucide-react-native';
+import { ArrowUp, AudioLines, File, Mic, RotateCw, Square, X } from '@/platform/icons';
 
 import { IconButton } from '@/components/IconButton';
-import { IconMic } from '@/components/icons';
 import { PressableScale } from '@/components/PressableScale';
 import { AttachButton } from '@/platform/attach-button';
 import { onClipboardChange, probeClipboardAttachment } from '@/platform/clipboard-attachment';
@@ -107,7 +105,7 @@ interface ChatInputProps {
 const SWAP_IN = FadeIn.duration(motion.press).easing(EASE_OUT);
 
 /** Visual frame of the trailing glyph button; hitSlop makes it 44pt. */
-const GLYPH_FRAME = 28;
+const GLYPH_FRAME = 32;
 
 /** Body line height from the type scale — the field's only growth unit. */
 const LINE_HEIGHT = typeScale.body.lineHeight ?? 22;
@@ -402,7 +400,7 @@ export function ChatInput({
             onPress={onMic}
           >
             <View style={[styles.sendDisc, { backgroundColor: t.danger }]}>
-              <IconMic width={16} height={16} color={t.textInverse} />
+              <Mic size={16} color={t.textInverse} />
             </View>
           </IconButton>
         </Animated.View>
@@ -459,7 +457,7 @@ export function ChatInput({
           size={GLYPH_FRAME}
           onPress={onMic}
         >
-          <IconMic width={22} height={22} color={t.textSecondary} />
+          <Mic size={22} color={t.textSecondary} />
         </IconButton>
         {/* Voice mode is the one filled disc, after the mic. */}
         {onVoiceMode ? (
@@ -593,7 +591,7 @@ export function ChatInput({
                   : strings.chatHome.inputPlaceholder
             }
             placeholderTextColor={t.textPlaceholder}
-            selectionColor={t.accent}
+            selectionColor={t.controlTint}
             value={text}
             onChangeText={updateText}
             onFocus={probePaste}
@@ -696,25 +694,14 @@ function PendingChip({
   );
 }
 
-/** Paper-plane glyph matching the design's send icon. */
+/** Native Messages-style send arrow inside the trailing disc. */
 function SendGlyph({ color }: { color: string }) {
-  return (
-    <Svg width={15} height={15} viewBox="0 0 16 16">
-      <Path
-        fill={color}
-        d="M14.2 1.8 1.9 6.6c-.6.24-.57 1.1.05 1.3l4.9 1.63 1.64 4.9c.2.62 1.06.65 1.3.05l4.8-12.3a.7.7 0 0 0-.9-.9Z"
-      />
-    </Svg>
-  );
+  return <ArrowUp size={16} strokeWidth={2.5} color={color} />;
 }
 
 /** Stop square inside the trailing disc while a turn streams. */
 function StopGlyph({ color }: { color: string }) {
-  return (
-    <Svg width={12} height={12} viewBox="0 0 12 12">
-      <Rect x={2} y={2} width={8} height={8} rx={1.5} fill={color} />
-    </Svg>
-  );
+  return <Square size={12} color={color} fill={color} />;
 }
 
 /** Square thumbnail edge. */

@@ -1,10 +1,10 @@
 import type { ComponentRef, Ref } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
-import { CircleX, Search } from 'lucide-react-native';
+import { CircleX, Search } from '@/platform/icons';
 
 import { GlassSurface } from '@/platform/glass';
 import { haptics } from '@/platform/haptics';
-import { continuousCorners, radius, typeScale, useTokens } from '@/theme';
+import { continuousCorners, typeScale, useTokens } from '@/theme';
 
 interface SearchFieldProps {
   value: string;
@@ -63,7 +63,7 @@ export function SearchField({
       style={[styles.field, continuousCorners, { height: fieldHeight }]}
       fallbackStyle={{ backgroundColor: t.fill }}
     >
-      <Search size={16} color={t.textTertiary} strokeWidth={2.4} />
+      <Search size={17} color={t.textSecondary} />
       <View style={[styles.inputWrap, { height: fieldHeight }]}>
         <TextInput
           ref={ref}
@@ -71,7 +71,7 @@ export function SearchField({
           value={value}
           onChangeText={onChangeText}
           placeholder=""
-          selectionColor={t.accent}
+          selectionColor={t.controlTint}
           accessibilityRole="search"
           accessibilityLabel={placeholder}
           testID={testID}
@@ -83,7 +83,7 @@ export function SearchField({
         />
         {value.length === 0 ? (
           <View pointerEvents="none" style={styles.hintFrame}>
-            <Text numberOfLines={1} style={[styles.hint, { color: t.textTertiary }]}>
+            <Text numberOfLines={1} style={[styles.hint, { color: t.textPlaceholder }]}>
               {placeholder}
             </Text>
           </View>
@@ -102,7 +102,7 @@ export function SearchField({
           hitSlop={12}
           style={styles.clear}
         >
-          <CircleX size={16} color={t.textPlaceholder} strokeWidth={2.2} />
+          <CircleX size={17} color={t.textTertiary} />
         </Pressable>
       ) : null}
     </GlassSurface>
@@ -114,7 +114,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    borderRadius: radius.field,
+    borderRadius: 999,
     paddingHorizontal: 8,
   },
   inputWrap: {

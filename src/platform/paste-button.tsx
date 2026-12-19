@@ -1,5 +1,5 @@
 import { StyleSheet, Text } from 'react-native';
-import { ClipboardPaste } from 'lucide-react-native';
+import { ClipboardPaste } from '@/platform/icons';
 
 import { PressableScale } from '@/components/PressableScale';
 import { haptics } from '@/platform/haptics';

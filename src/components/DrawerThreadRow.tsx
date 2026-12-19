@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Alert, StyleSheet, Text, View } from 'react-native';
-import { Pin } from 'lucide-react-native';
+import { Pin } from '@/platform/icons';
 
 import { ActionSheet } from '@/platform/action-sheet';
 import type { DrawerThread } from '@/components/AppDrawer';

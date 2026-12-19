@@ -341,7 +341,7 @@ export function RoutineBuilderSheet(props: RoutineBuilderSheetProps) {
               accessibilityLabel={strings.automation.nameLabel}
               placeholder={strings.automation.namePlaceholder}
               placeholderTextColor={t.textPlaceholder}
-              selectionColor={t.accent}
+              selectionColor={t.controlTint}
               maxLength={ROUTINE_NAME_MAX_LENGTH}
               multiline={false}
               numberOfLines={1}
@@ -406,7 +406,7 @@ export function RoutineBuilderSheet(props: RoutineBuilderSheetProps) {
               ]}
               placeholder={strings.automation.promptPlaceholder}
               placeholderTextColor={t.textPlaceholder}
-              selectionColor={t.accent}
+              selectionColor={t.controlTint}
               value={prompt}
               onChangeText={setPrompt}
               multiline
@@ -466,7 +466,7 @@ export function RoutineBuilderSheet(props: RoutineBuilderSheetProps) {
               ]}
               placeholder="0 9 * * *"
               placeholderTextColor={t.textPlaceholder}
-              selectionColor={t.accent}
+              selectionColor={t.controlTint}
               autoCapitalize="none"
               autoCorrect={false}
               multiline={false}

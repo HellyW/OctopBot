@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Pencil, Plus, Trash2 } from 'lucide-react-native';
+import { Pencil, Plus, Trash2 } from '@/platform/icons';
 
 import { BottomSheet } from '@/components/BottomSheet';
 import { IconButton } from '@/components/IconButton';
@@ -131,7 +131,7 @@ export function PromptTemplateManager({
             onChangeText={setTitle}
             placeholder={strings.prompts.titlePlaceholder}
             placeholderTextColor={t.textPlaceholder}
-            selectionColor={t.accent}
+            selectionColor={t.controlTint}
             accessibilityLabel={strings.prompts.titlePlaceholder}
             testID="prompt-template-title"
             style={[styles.field, { color: t.textBody, backgroundColor: t.fill }]}
@@ -141,7 +141,7 @@ export function PromptTemplateManager({
             onChangeText={setBody}
             placeholder={strings.prompts.bodyPlaceholder}
             placeholderTextColor={t.textPlaceholder}
-            selectionColor={t.accent}
+            selectionColor={t.controlTint}
             accessibilityLabel={strings.prompts.bodyPlaceholder}
             testID="prompt-template-body"
             multiline

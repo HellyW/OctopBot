@@ -1,9 +1,8 @@
 import { StyleSheet, Text, View } from 'react-native';
-import { Check, ChevronRight } from 'lucide-react-native';
+import { Check, ChevronRight } from '@/platform/icons';
 import type { ReactNode } from 'react';
 
 import { PressableHighlight } from '@/components/PressableHighlight';
-import { GlassSurface } from '@/platform/glass';
 import { continuousCorners, layout, radius, typeScale, useTokens } from '@/theme';
 
 /** Leading glyph column width; separators indent to the text edge past it. */
@@ -33,13 +32,15 @@ export function ListGroup({
           {header}
         </Text>
       ) : null}
-      <GlassSurface
-        glassStyle="regular"
-        style={[styles.card, continuousCorners]}
-        fallbackStyle={{ backgroundColor: t.surface, borderColor: t.borderSubtle }}
+      <View
+        style={[
+          styles.card,
+          continuousCorners,
+          { backgroundColor: t.surface, borderColor: t.borderSubtle },
+        ]}
       >
         {children}
-      </GlassSurface>
+      </View>
       {footer ? <Text style={[styles.footer, { color: t.textTertiary }]}>{footer}</Text> : null}
     </View>
   );
@@ -162,8 +163,8 @@ export function ListRow({
           </Text>
         ) : null}
         {accessory}
-        {selected ? <Check size={20} strokeWidth={2.5} color={t.accent} /> : null}
-        {disclosure ? <ChevronRight size={18} color={t.textPlaceholder} /> : null}
+        {selected ? <Check size={17} strokeWidth={2.5} color={t.controlTint} /> : null}
+        {disclosure ? <ChevronRight size={14} strokeWidth={2.5} color={t.textTertiary} /> : null}
       </View>
       {last ? null : (
         <View
@@ -241,7 +242,7 @@ const styles = StyleSheet.create({
     ...typeScale.body,
   },
   subtitle: {
-    ...typeScale.footnote,
+    ...typeScale.subheadline,
   },
   value: {
     ...typeScale.body,

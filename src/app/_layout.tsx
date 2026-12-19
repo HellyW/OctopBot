@@ -1,4 +1,3 @@
-import { SpaceMono_400Regular, useFonts } from '@expo-google-fonts/space-mono';
 import {
   DarkTheme,
   DefaultTheme,
@@ -41,6 +40,7 @@ import { registerLastAgentStore } from '@/features/last-agent-store';
 import { registerDraftStorage } from '@/features/composer-drafts';
 import { registerTemplateStorage } from '@/features/prompt-templates';
 import { ShareIntentBridge } from '@/features/share-bridge';
+import { useCodeFontReady } from '@/platform/font-ready';
 import { syncWidgetSnapshot } from '@/platform/widget-data';
 import { VoiceCallSettingsProvider } from '@/features/voice-call-settings';
 import { I18nProvider, useI18n } from '@/i18n/I18nProvider';
@@ -207,10 +207,7 @@ function RootNavigator() {
     ],
   );
 
-  const [fontsLoaded, fontError] = useFonts({ SpaceMono_400Regular });
-  // A missing font asset must not trap the app behind the splash/gate —
-  // fall through and let code fences use the platform monospace face.
-  const fontsReady = fontsLoaded || fontError !== null;
+  const fontsReady = useCodeFontReady();
   // The native splash stays up until the stored Light/Dark choice is known,
   // so the first frames it uncovers are already in the right theme. No
   // minimum hold on top: the launch screen is not a branding moment (HIG).

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, View } from 'react-native';
-import { Check } from 'lucide-react-native';
+import { Check } from '@/platform/icons';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRouter } from 'expo-router';
 
@@ -287,7 +287,7 @@ export function SettingsScreen() {
   };
 
   return (
-    <View style={[styles.screen, { backgroundColor: tokens.bg }]}>
+    <View style={[styles.screen, { backgroundColor: tokens.groupedBg }]}>
       <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
         <ScreenHeader title={strings.settings.title} onBack={goBack} />
         <ScrollView

@@ -12,7 +12,7 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Check, Copy, Maximize2, WrapText, X } from 'lucide-react-native';
+import { Check, Copy, Maximize2, WrapText, X } from '@/platform/icons';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 
 import { IconButton } from '@/components/IconButton';

@@ -1,7 +1,7 @@
 import { useReducer } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
-import { Check, ChevronDown, X } from 'lucide-react-native';
+import { Check, ChevronDown, X } from '@/platform/icons';
 
 import { IconButton } from '@/components/IconButton';
 import { PressableScale } from '@/components/PressableScale';
@@ -267,7 +267,7 @@ export function HitlQuestionStepper({
                   hasOptions ? strings.chat.hitlOther : strings.chat.hitlAnswerPlaceholder
                 }
                 placeholderTextColor={tokens.textTertiary}
-                selectionColor={tokens.accent}
+                selectionColor={tokens.controlTint}
                 maxLength={QUESTION_ANSWER_MAX}
                 returnKeyType={last ? 'send' : 'next'}
                 onSubmitEditing={() => {

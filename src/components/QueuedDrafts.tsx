@@ -1,5 +1,5 @@
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { CornerDownLeft, Pencil, X } from 'lucide-react-native';
+import { CornerDownLeft, Pencil, X } from '@/platform/icons';
 
 import { IconButton } from '@/components/IconButton';
 import type { QueuedMessage } from '@/core/chat/message-queue';

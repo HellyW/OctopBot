@@ -24,8 +24,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import {
-  ArrowLeft,
-  ArrowRight,
+  ChevronLeft,
+  ChevronRight,
   CornerDownLeft,
   Delete,
   Hand,
@@ -33,11 +33,11 @@ import {
   Maximize2,
   Minimize2,
   Plus,
-  ExternalLink,
+  Share,
   RotateCw,
   Undo2,
   X,
-} from 'lucide-react-native';
+} from '@/platform/icons';
 
 import { BrowserApi, browserStreamUrl } from '@/core/api/browser';
 import {
@@ -595,7 +595,12 @@ export function BrowserScreen() {
       if (timestamp - g.lastSent >= 40) {
         const point = touchPoint(locationX, locationY);
         const event2 = point
-          ? scrollInputEvent(point, { dx: g.pendingDx, dy: g.pendingDy }, boxRef.current, viewportRef.current)
+          ? scrollInputEvent(
+              point,
+              { dx: g.pendingDx, dy: g.pendingDy },
+              boxRef.current,
+              viewportRef.current,
+            )
           : null;
         if (event2 && send(event2)) {
           g.lastSent = timestamp;
@@ -797,15 +802,18 @@ export function BrowserScreen() {
       testID="browser-takeover"
       disabled={handoffPending}
       onPress={() => void toggleControl()}
-      style={[styles.primaryButton, { backgroundColor: driving ? tokens.surface : tokens.accent }]}
+      style={[
+        styles.primaryButton,
+        { backgroundColor: driving ? tokens.fill : tokens.controlTint },
+      ]}
     >
       {driving ? (
         <Undo2 size={16} color={tokens.textPrimary} strokeWidth={2} />
       ) : (
-        <Hand size={16} color={tokens.textInverse} strokeWidth={2} />
+        <Hand size={16} color={tokens.onControl} />
       )}
       <Text
-        style={[styles.primaryLabel, { color: driving ? tokens.textPrimary : tokens.textInverse }]}
+        style={[styles.primaryLabel, { color: driving ? tokens.textPrimary : tokens.onControl }]}
       >
         {driving ? strings.browser.handBack : strings.browser.takeOver}
       </Text>
@@ -847,7 +855,7 @@ export function BrowserScreen() {
                 reconnectsRef.current = 0;
                 setAttempt(value => value + 1);
               }}
-              style={[styles.primaryButton, { backgroundColor: tokens.accent }]}
+              style={[styles.primaryButton, { backgroundColor: tokens.controlTint }]}
             >
               <Text style={[styles.primaryLabel, { color: tokens.textInverse }]}>
                 {strings.browser.retry}
@@ -863,24 +871,24 @@ export function BrowserScreen() {
                     strings.browser.back,
                     'browser-back',
                     { type: 'goback' },
-                    <ArrowLeft size={20} color={tokens.textPrimary} strokeWidth={2} />,
+                    <ChevronLeft size={20} color={tokens.controlTint} />,
                   )}
                   {navButton(
                     strings.browser.forward,
                     'browser-forward',
                     { type: 'goforward' },
-                    <ArrowRight size={20} color={tokens.textPrimary} strokeWidth={2} />,
+                    <ChevronRight size={20} color={tokens.controlTint} />,
                   )}
                   {navButton(
                     strings.browser.reload,
                     'browser-reload',
                     { type: 'reload' },
-                    <RotateCw size={20} color={tokens.textPrimary} strokeWidth={2} />,
+                    <RotateCw size={18} color={tokens.controlTint} />,
                   )}
                   <View
                     style={[
                       styles.addressWrap,
-                      { backgroundColor: tokens.surface },
+                      { backgroundColor: tokens.fill },
                       driving && styles.addressWrapDriving,
                       driving ? { borderColor: tokens.success } : null,
                     ]}
@@ -904,14 +912,20 @@ export function BrowserScreen() {
                       onBlur={() => setAddressFocused(false)}
                       onSubmitEditing={goAddress}
                       placeholder={strings.browser.addressPlaceholder}
-                      placeholderTextColor={tokens.textTertiary}
+                      placeholderTextColor={tokens.textPlaceholder}
                       autoCapitalize="none"
                       autoCorrect={false}
                       keyboardType="url"
                       returnKeyType="go"
                       selectTextOnFocus
                       testID="browser-address"
-                      style={[styles.address, { color: tokens.textPrimary }]}
+                      style={[
+                        styles.address,
+                        {
+                          color: tokens.textPrimary,
+                          textAlign: addressFocused ? 'left' : 'center',
+                        },
+                      ]}
                     />
                     {addressFocused && address ? (
                       <Pressable
@@ -930,9 +944,9 @@ export function BrowserScreen() {
                     disabled={!activeUrl}
                     testID="browser-external"
                     onPress={() => openAppPage(activeUrl)}
-                    style={[styles.iconButton, { opacity: activeUrl ? 1 : 0.35 }]}
+                    style={[styles.iconButton, { opacity: activeUrl ? 1 : 0.4 }]}
                   >
-                    <ExternalLink size={20} color={tokens.textPrimary} strokeWidth={2} />
+                    <Share size={20} color={tokens.controlTint} />
                   </Pressable>
                   <Pressable
                     accessibilityRole="button"
@@ -941,7 +955,7 @@ export function BrowserScreen() {
                     onPress={() => setFullscreen(true)}
                     style={styles.iconButton}
                   >
-                    <Maximize2 size={20} color={tokens.textPrimary} strokeWidth={2} />
+                    <Maximize2 size={18} color={tokens.controlTint} />
                   </Pressable>
                 </View>
                 <View style={styles.controlRow}>
@@ -970,7 +984,7 @@ export function BrowserScreen() {
                         }}
                         style={[
                           styles.tab,
-                          { backgroundColor: tab.active ? tokens.accentSoft : tokens.surface },
+                          { backgroundColor: tab.active ? tokens.accentSoft : tokens.fill },
                         ]}
                       >
                         <Text
@@ -1000,7 +1014,7 @@ export function BrowserScreen() {
                           markLoading();
                           send({ type: 'tab_new' });
                         }}
-                        style={[styles.tab, { backgroundColor: tokens.surface }]}
+                        style={[styles.tab, { backgroundColor: tokens.fill }]}
                       >
                         <Plus size={16} color={tokens.textPrimary} strokeWidth={2} />
                       </Pressable>
@@ -1014,7 +1028,10 @@ export function BrowserScreen() {
                 styles.frameBox,
                 fullscreen && styles.frameBoxFullscreen,
                 { backgroundColor: tokens.surface },
-                driving && !fullscreen ? { borderColor: tokens.success, borderWidth: 2 } : null,
+                {
+                  borderColor: driving && !fullscreen ? tokens.success : 'transparent',
+                  borderWidth: 2,
+                },
               ]}
               onLayout={onFrameLayout}
               onStartShouldSetResponder={() => true}
@@ -1063,7 +1080,7 @@ export function BrowserScreen() {
                     onPress={() => setFullscreen(false)}
                     style={[styles.floatingButton, { backgroundColor: tokens.surface }]}
                   >
-                    <Minimize2 size={20} color={tokens.textPrimary} strokeWidth={2} />
+                    <Minimize2 size={18} color={tokens.controlTint} />
                   </Pressable>
                 </View>
               ) : null}
@@ -1082,14 +1099,14 @@ export function BrowserScreen() {
                     onChangeText={onTypedChange}
                     onSubmitEditing={pressEnter}
                     placeholder={strings.browser.typePlaceholder}
-                    placeholderTextColor={tokens.textTertiary}
+                    placeholderTextColor={tokens.textPlaceholder}
                     autoCapitalize="none"
                     autoCorrect={false}
                     returnKeyType="send"
                     testID="browser-type"
                     style={[
                       styles.typeInput,
-                      { backgroundColor: tokens.surface, color: tokens.textPrimary },
+                      { backgroundColor: tokens.fill, color: tokens.textPrimary },
                     ]}
                   />
                   <Pressable
@@ -1189,7 +1206,7 @@ function BrowserIconButton({
       disabled={disabled}
       testID={testID}
       onPress={onPress}
-      style={[styles.iconButton, { opacity: disabled ? 0.35 : 1 }]}
+      style={({ pressed }) => [styles.iconButton, { opacity: disabled ? 0.4 : pressed ? 0.35 : 1 }]}
     >
       {children}
     </Pressable>
@@ -1244,7 +1261,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    borderRadius: radius.field,
+    borderRadius: 999,
     paddingHorizontal: 12,
   },
   addressWrapDriving: { borderWidth: 1.5 },
@@ -1256,8 +1273,8 @@ const styles = StyleSheet.create({
   typeInput: {
     flex: 1,
     height: 44,
-    borderRadius: radius.field,
-    paddingHorizontal: 12,
+    borderRadius: 999,
+    paddingHorizontal: 14,
     ...typeScale.subheadline,
   },
   primaryButton: {
@@ -1265,7 +1282,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    borderRadius: radius.field,
+    borderRadius: 999,
     paddingHorizontal: 14,
   },
   primaryLabel: { ...typeScale.subheadline, fontWeight: '600' },
@@ -1276,12 +1293,12 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   tab: {
-    minHeight: 36,
+    minHeight: 44,
     maxWidth: 220,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    borderRadius: radius.field,
+    borderRadius: 999,
     paddingHorizontal: 12,
   },
   tabLabel: { ...typeScale.footnote, flexShrink: 1 },

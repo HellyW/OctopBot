@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } 
 import { ActivityIndicator, FlatList, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
-import { FileText } from 'lucide-react-native';
+import { FileText } from '@/platform/icons';
 
 import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
 import { EmptyState, LoadErrorState, RefreshNotice, SkeletonList } from '@/components/ListStates';
@@ -210,13 +210,7 @@ export function KnowledgePreviewScreen() {
           showsVerticalScrollIndicator={false}
           showsHorizontalScrollIndicator={false}
           testID={body ? undefined : 'knowledge-preview-text'}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={onRefresh}
-              tintColor={tokens.accent}
-            />
-          }
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
         />
       </SafeAreaView>
     </View>

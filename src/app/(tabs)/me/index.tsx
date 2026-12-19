@@ -44,7 +44,7 @@ export default function MeScreen() {
   };
 
   return (
-    <View style={[styles.screen, { backgroundColor: tokens.bg }]}>
+    <View style={[styles.screen, { backgroundColor: tokens.groupedBg }]}>
       <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
         <ScreenHeader title={strings.me.title} onMenu={openDrawer} />
         <ScrollView

@@ -2,7 +2,7 @@
   "expo": {
     "name": "OctopBot",
     "slug": "OctopBot",
-    "version": "1.0.0-alpha.14",
+    "version": "1.0.0-alpha.15",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "octopbot",
@@ -76,9 +76,9 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#FAFAFA",
+          "backgroundColor": "#FFFFFF",
           "dark": {
-            "backgroundColor": "#0E0F13"
+            "backgroundColor": "#000000"
           }
         }
       ],
@@ -107,15 +107,7 @@
       [
         "expo-font",
         {
-          "platforms": ["ios", "android", "harmony"],
-          "ios": {
-            "fonts": [
-              "./assets/fonts/GoogleSans-Regular.ttf",
-              "./assets/fonts/GoogleSans-Medium.ttf",
-              "./assets/fonts/GoogleSans-SemiBold.ttf",
-              "./assets/fonts/GoogleSans-Bold.ttf"
-            ]
-          },
+          "platforms": ["android", "harmony"],
           "android": {
             "fonts": [
               {

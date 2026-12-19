@@ -2,7 +2,7 @@ import { useCallback, useRef, useState, useEffect } from 'react';
 import { Alert, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRouter } from 'expo-router';
-import { BookOpen, Plus } from 'lucide-react-native';
+import { BookOpen, Plus } from '@/platform/icons';
 
 import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
 import { ActionSheet } from '@/platform/action-sheet';
@@ -206,7 +206,7 @@ export function KnowledgeListScreen() {
   };
 
   return (
-    <View style={[styles.screen, { backgroundColor: tokens.bg }]} testID="knowledge-list">
+    <View style={[styles.screen, { backgroundColor: tokens.groupedBg }]} testID="knowledge-list">
       <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
         <ScreenHeader
           title={strings.knowledge.title}
@@ -221,13 +221,7 @@ export function KnowledgeListScreen() {
           contentContainerStyle={[styles.content, gutters, { paddingBottom: insets.bottom + 24 }]}
           showsVerticalScrollIndicator={false}
           showsHorizontalScrollIndicator={false}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={onRefresh}
-              tintColor={tokens.accent}
-            />
-          }
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
         >
           {bases !== null && loadError !== null ? (
             <View style={styles.notice}>

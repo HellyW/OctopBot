@@ -2,7 +2,7 @@ import { Alert, RefreshControl, ScrollView, StyleSheet, Switch, Text, View } fro
 import { useCallback, useRef, useState, useEffect } from 'react';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect } from 'expo-router';
-import { CalendarClock } from 'lucide-react-native';
+import { CalendarClock } from '@/platform/icons';
 
 import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
 import { useTabBarFootprint } from '@/platform/tab-bar';
@@ -325,7 +325,7 @@ export default function AutomationScreen() {
   };
 
   return (
-    <View style={[styles.screen, { backgroundColor: tokens.bg }]}>
+    <View style={[styles.screen, { backgroundColor: tokens.groupedBg }]}>
       <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
         <ScreenHeader
           title={strings.automation.title}
@@ -342,7 +342,6 @@ export default function AutomationScreen() {
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
-              tintColor={tokens.textTertiary}
               onRefresh={() => {
                 setRefreshing(true);
                 void load().finally(() => setRefreshing(false));
@@ -450,8 +449,8 @@ export default function AutomationScreen() {
                           haptics.selection();
                           toggle(agent.agent_id, job, next);
                         }}
-                        trackColor={{ true: tokens.accent, false: tokens.fill }}
-                        thumbColor={tokens.surfaceRaised}
+                        trackColor={{ true: tokens.switchOn, false: tokens.fill }}
+                        thumbColor={tokens.switchThumb}
                         ios_backgroundColor={tokens.fill}
                       />
                     </View>

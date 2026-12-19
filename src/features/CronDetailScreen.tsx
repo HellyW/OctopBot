@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
-import { CalendarClock, CloudOff } from 'lucide-react-native';
+import { CalendarClock, CloudOff } from '@/platform/icons';
 
 import { EmptyState, SkeletonList } from '@/components/ListStates';
 import { SettingsRow, SettingsSection, SettingsSwitchRow } from '@/components/Settings';
@@ -351,7 +351,7 @@ export function CronDetailScreen() {
   }
 
   return (
-    <View style={[styles.screen, { backgroundColor: tokens.bg }]} testID="cron-detail">
+    <View style={[styles.screen, { backgroundColor: tokens.groupedBg }]} testID="cron-detail">
       <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
         <ScreenHeader title={title} onBack={goBack} />
         <ScrollView
@@ -362,7 +362,6 @@ export function CronDetailScreen() {
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
-              tintColor={tokens.textTertiary}
               onRefresh={() => {
                 setRefreshing(true);
                 void load();

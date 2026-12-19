@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { Check, Copy } from 'lucide-react-native';
+import { Check, Copy } from '@/platform/icons';
 
 import { BottomSheet } from '@/components/BottomSheet';
 import { IconButton } from '@/components/IconButton';

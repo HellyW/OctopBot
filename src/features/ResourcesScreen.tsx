@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { Check, File, Film, Image as ImageIcon, Music } from 'lucide-react-native';
+import { Check, File, Film, Image as ImageIcon, Music } from '@/platform/icons';
 
 import {
   AssistantFiles,
@@ -256,7 +256,7 @@ export function ResourcesScreen() {
     );
 
   return (
-    <View style={[styles.screen, { backgroundColor: tokens.bg }]}>
+    <View style={[styles.screen, { backgroundColor: tokens.groupedBg }]}>
       <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
         <ScreenHeader title={strings.resources.title} onBack={() => router.back()} />
         <View style={[styles.controls, gutters]}>

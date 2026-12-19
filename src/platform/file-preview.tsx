@@ -2,7 +2,7 @@ import type { ComponentType } from 'react';
 import { Modal, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import WebView from 'react-native-webview';
-import { Share as ShareIcon, X } from 'lucide-react-native';
+import { Share as ShareIcon, X } from '@/platform/icons';
 
 import { IconButton } from '@/components/IconButton';
 import { typeScale, useTokens } from '@/theme';

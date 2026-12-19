@@ -15,7 +15,7 @@ import {
   Phone,
   Users,
   type LucideIcon,
-} from 'lucide-react-native';
+} from '@/platform/icons';
 
 import { PressableHighlight } from '@/components/PressableHighlight';
 import { useCalendarSync } from '@/features/calendar-sync-context';
@@ -81,9 +81,9 @@ function ConsentCard({
           accessibilityHint={scope}
           value={value}
           onValueChange={onToggle}
-          trackColor={{ true: tokens.accent, false: tokens.overlayPressed }}
-          thumbColor={tokens.surfaceRaised}
-          ios_backgroundColor={tokens.overlayPressed}
+          trackColor={{ true: tokens.switchOn, false: tokens.fill }}
+          thumbColor={tokens.switchThumb}
+          ios_backgroundColor={tokens.fill}
           testID={`${testID}-switch`}
         />
       </View>
@@ -132,7 +132,7 @@ export function ConnectAppsScreen() {
   );
 
   return (
-    <View style={[styles.screen, { backgroundColor: tokens.bg }]}>
+    <View style={[styles.screen, { backgroundColor: tokens.groupedBg }]}>
       <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
         <ScreenHeader title={strings.connectApps.title} onBack={() => router.back()} />
         <ScrollView
@@ -166,9 +166,9 @@ export function ConnectAppsScreen() {
                 accessibilityHint={strings.connectApps.calendarScope}
                 value={consent.calendar}
                 onValueChange={next => toggle({ calendar: next })}
-                trackColor={{ true: tokens.accent, false: tokens.overlayPressed }}
-                thumbColor={tokens.surfaceRaised}
-                ios_backgroundColor={tokens.overlayPressed}
+                trackColor={{ true: tokens.switchOn, false: tokens.fill }}
+                thumbColor={tokens.switchThumb}
+                ios_backgroundColor={tokens.fill}
                 testID="connect-calendar-switch"
               />
             </View>
@@ -224,9 +224,9 @@ export function ConnectAppsScreen() {
                 accessibilityHint={strings.connectApps.contactsScope}
                 value={consent.contacts}
                 onValueChange={next => toggle({ contacts: next })}
-                trackColor={{ true: tokens.accent, false: tokens.overlayPressed }}
-                thumbColor={tokens.surfaceRaised}
-                ios_backgroundColor={tokens.overlayPressed}
+                trackColor={{ true: tokens.switchOn, false: tokens.fill }}
+                thumbColor={tokens.switchThumb}
+                ios_backgroundColor={tokens.fill}
                 testID="connect-contacts-switch"
               />
             </View>
@@ -275,9 +275,9 @@ export function ConnectAppsScreen() {
                   accessibilityHint={strings.connectApps.smsScope}
                   value={consent.sms}
                   onValueChange={next => toggle({ sms: next })}
-                  trackColor={{ true: tokens.accent, false: tokens.overlayPressed }}
-                  thumbColor={tokens.surfaceRaised}
-                  ios_backgroundColor={tokens.overlayPressed}
+                  trackColor={{ true: tokens.switchOn, false: tokens.fill }}
+                  thumbColor={tokens.switchThumb}
+                  ios_backgroundColor={tokens.fill}
                   testID="connect-sms-switch"
                 />
               </View>
@@ -325,9 +325,9 @@ export function ConnectAppsScreen() {
                 accessibilityHint={strings.connectApps.remindersScope}
                 value={consent.reminders}
                 onValueChange={next => toggle({ reminders: next })}
-                trackColor={{ true: tokens.accent, false: tokens.overlayPressed }}
-                thumbColor={tokens.surfaceRaised}
-                ios_backgroundColor={tokens.overlayPressed}
+                trackColor={{ true: tokens.switchOn, false: tokens.fill }}
+                thumbColor={tokens.switchThumb}
+                ios_backgroundColor={tokens.fill}
                 testID="connect-reminders-switch"
               />
             </View>
@@ -358,9 +358,9 @@ export function ConnectAppsScreen() {
                 accessibilityHint={strings.connectApps.notifyScope}
                 value={consent.notify}
                 onValueChange={next => toggle({ notify: next })}
-                trackColor={{ true: tokens.accent, false: tokens.overlayPressed }}
-                thumbColor={tokens.surfaceRaised}
-                ios_backgroundColor={tokens.overlayPressed}
+                trackColor={{ true: tokens.switchOn, false: tokens.fill }}
+                thumbColor={tokens.switchThumb}
+                ios_backgroundColor={tokens.fill}
                 testID="connect-notify-switch"
               />
             </View>
@@ -391,9 +391,9 @@ export function ConnectAppsScreen() {
                 accessibilityHint={strings.connectApps.clipboardScope}
                 value={consent.clipboard}
                 onValueChange={next => toggle({ clipboard: next })}
-                trackColor={{ true: tokens.accent, false: tokens.overlayPressed }}
-                thumbColor={tokens.surfaceRaised}
-                ios_backgroundColor={tokens.overlayPressed}
+                trackColor={{ true: tokens.switchOn, false: tokens.fill }}
+                thumbColor={tokens.switchThumb}
+                ios_backgroundColor={tokens.fill}
                 testID="connect-clipboard-switch"
               />
             </View>
@@ -454,9 +454,9 @@ export function ConnectAppsScreen() {
                 accessibilityHint={strings.connectApps.phoneScope}
                 value={consent.actions}
                 onValueChange={next => toggle({ actions: next })}
-                trackColor={{ true: tokens.accent, false: tokens.overlayPressed }}
-                thumbColor={tokens.surfaceRaised}
-                ios_backgroundColor={tokens.overlayPressed}
+                trackColor={{ true: tokens.switchOn, false: tokens.fill }}
+                thumbColor={tokens.switchThumb}
+                ios_backgroundColor={tokens.fill}
                 testID="connect-actions-switch"
               />
             </View>

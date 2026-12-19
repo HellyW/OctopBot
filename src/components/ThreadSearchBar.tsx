@@ -1,5 +1,5 @@
 import { StyleSheet, Text, View } from 'react-native';
-import { ChevronDown, ChevronUp, X } from 'lucide-react-native';
+import { ChevronDown, ChevronUp, X } from '@/platform/icons';
 
 import { IconButton } from '@/components/IconButton';
 import { SearchField } from '@/components/SearchField';

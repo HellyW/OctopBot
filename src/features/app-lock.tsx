@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState, StyleSheet, Text, View } from 'react-native';
-import { ScanFace } from 'lucide-react-native';
+import { ScanFace } from '@/platform/icons';
 
 import { PressableScale } from '@/components/PressableScale';
 import { needsLockOnForeground } from '@/core/app-lock';

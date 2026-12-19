@@ -86,7 +86,7 @@ export function TextPromptSheet({
           onChangeText={next => setValue(next.replace(/[\r\n]+/g, ' '))}
           placeholder={placeholder}
           placeholderTextColor={t.textPlaceholder}
-          selectionColor={t.accent}
+          selectionColor={t.controlTint}
           accessibilityLabel={title}
           selectTextOnFocus
           multiline={false}

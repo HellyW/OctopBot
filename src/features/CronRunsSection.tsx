@@ -1,5 +1,5 @@
 import { StyleSheet, Text, View } from 'react-native';
-import { ChevronRight } from 'lucide-react-native';
+import { ChevronRight } from '@/platform/icons';
 
 import { PressableHighlight } from '@/components/PressableHighlight';
 import { SettingsRow, SettingsSection } from '@/components/Settings';

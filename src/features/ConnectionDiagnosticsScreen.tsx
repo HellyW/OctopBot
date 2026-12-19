@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { Copy, Trash2, Zap } from 'lucide-react-native';
+import { Copy, Trash2, Zap } from '@/platform/icons';
 
 import { PressableHighlight } from '@/components/PressableHighlight';
 import { PressableScale } from '@/components/PressableScale';
@@ -144,7 +144,10 @@ export function ConnectionDiagnosticsScreen() {
           : strings.settings.testServerError;
 
   return (
-    <View style={[styles.screen, { backgroundColor: tokens.bg }]} testID="connection-diagnostics">
+    <View
+      style={[styles.screen, { backgroundColor: tokens.groupedBg }]}
+      testID="connection-diagnostics"
+    >
       <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
         <ScreenHeader title={strings.settings.connectionDiagnostics} onBack={goBack} />
         <ScrollView

@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import Animated, { useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { AudioLines, Ellipsis, Mic, Volume2, X } from 'lucide-react-native';
+import { AudioLines, Ellipsis, Mic, Volume2, X } from '@/platform/icons';
 
 import { PressableScale } from '@/components/PressableScale';
 import { voicePhase, voiceReply, voiceTranscript, type VoicePhase } from '@/core/chat/voice-turn';

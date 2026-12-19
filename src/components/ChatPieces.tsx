@@ -6,13 +6,12 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
-import { FileText, Terminal } from 'lucide-react-native';
+import { ArrowRight, ChevronRight, FileText, Globe, Terminal } from '@/platform/icons';
 
 import { PressableHighlight } from '@/components/PressableHighlight';
 import { PressableScale } from '@/components/PressableScale';
 import { ToolCallSheet, toolStatusLine } from '@/components/ToolCallSheet';
-import { EXPERT_ICONS } from '@/components/expert-icons';
-import { IconArrowRight, IconChevronSmall, IconGlobe } from '@/components/icons';
+import { ServerIcon, hasServerIcon } from '@/platform/server-icon';
 import { useI18n } from '@/i18n/I18nProvider';
 import type { FileSource } from '@/platform/file-opener';
 import { haptics } from '@/platform/haptics';
@@ -61,16 +60,16 @@ export function SuggestionPill({
   onPress?: () => void;
 }) {
   const t = useTokens();
-  const Icon = iconName ? EXPERT_ICONS[iconName] : undefined;
+  const hasIcon = hasServerIcon(iconName);
   return (
     <PressableScale
       accessibilityRole="button"
       style={[styles.pill, { backgroundColor: t.surface, shadowColor: t.shadowSoft }]}
       onPress={onPress}
     >
-      {Icon ? <Icon size={16} color={t.textSecondary} /> : null}
+      {hasIcon ? <ServerIcon name={iconName} size={16} color={t.textSecondary} /> : null}
       <Text style={[styles.label, { color: t.textBody }]}>{label}</Text>
-      <IconArrowRight width={16} height={16} color={t.textBody} />
+      <ArrowRight size={16} color={t.textBody} />
     </PressableScale>
   );
 }
@@ -316,7 +315,7 @@ export function ProcessCard({
           <Animated.View
             style={[chevronFlip, { transform: [{ rotate: expanded ? '90deg' : '0deg' }] }]}
           >
-            <IconChevronSmall width={16} height={16} color={t.textSecondary} />
+            <ChevronRight size={16} color={t.textSecondary} />
           </Animated.View>
         ) : null}
       </PressableHighlight>
@@ -335,7 +334,7 @@ export function ProcessCard({
             onViewBrowser();
           }}
         >
-          <IconGlobe width={16} height={16} color={t.accent} />
+          <Globe size={16} color={t.controlTint} />
           <Text style={[styles.processText, { color: t.accent }]}>{strings.chat.viewBrowser}</Text>
         </PressableHighlight>
       ) : null}
@@ -449,7 +448,7 @@ function ToolRow({
           {trailing}
         </Text>
       ) : null}
-      <IconChevronSmall width={14} height={14} color={t.textTertiary} />
+      <ChevronRight size={14} color={t.textTertiary} />
     </PressableHighlight>
   );
 }
@@ -545,7 +544,7 @@ export function LinkRow({ label, onPress }: { label: string; onPress?: () => voi
       style={styles.linkRow}
       onPress={onPress}
     >
-      <IconGlobe width={16} height={16} color={t.accent} />
+      <Globe size={16} color={t.controlTint} />
       <Text style={[styles.linkText, { color: t.accent }]}>{label}</Text>
     </PressableScale>
   );

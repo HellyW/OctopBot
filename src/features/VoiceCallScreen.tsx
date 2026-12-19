@@ -45,7 +45,7 @@ import {
   Speech,
   TriangleAlert,
   Volume2,
-} from 'lucide-react-native';
+} from '@/platform/icons';
 
 import { AgentAvatar } from '@/components/AgentAvatar';
 import { BottomSheet } from '@/components/BottomSheet';

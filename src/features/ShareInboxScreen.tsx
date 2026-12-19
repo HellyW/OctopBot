@@ -50,7 +50,7 @@ export function ShareInboxScreen() {
   };
 
   return (
-    <View style={[styles.screen, { backgroundColor: tokens.bg }]}>
+    <View style={[styles.screen, { backgroundColor: tokens.groupedBg }]}>
       <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
         <ScreenHeader title={strings.shareInbox.title} onBack={() => router.back()} />
         <ScrollView

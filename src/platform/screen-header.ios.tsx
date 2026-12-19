@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { Edge } from 'react-native-safe-area-context';
 import { useNavigation } from 'expo-router';
 import { SymbolView, type SFSymbol } from 'expo-symbols';
-import { ChevronLeft } from 'lucide-react-native';
+import { ChevronLeft } from '@/platform/icons';
 
 import { LogoHeader } from '@/components/icons';
 import { useI18n } from '@/i18n/I18nProvider';

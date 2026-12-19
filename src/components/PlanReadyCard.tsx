@@ -1,5 +1,5 @@
 import { StyleSheet, Text, View } from 'react-native';
-import { ListTodo } from 'lucide-react-native';
+import { ListTodo } from '@/platform/icons';
 
 import { PressableScale } from '@/components/PressableScale';
 import { continuousCorners, layout, radius, typeScale, useTokens } from '@/theme';

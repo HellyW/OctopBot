@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 import { SvgXml } from 'react-native-svg';
 
-import { EXPERT_ICONS } from '@/components/expert-icons';
+import { ServerIcon, hasServerIcon } from '@/platform/server-icon';
 import { useAuth } from '@/features/auth';
 import { UI_FONT, useTokens } from '@/theme';
 import { isSvgUrl } from '@/utils/avatar-url';
@@ -51,7 +51,7 @@ function fetchSvgText(url: string): Promise<string> {
 
 /**
  * Expert avatar: the backend-provided portrait (`icon_url`) when it loads
- * and parses, else the agent's brand color as a soft tile with its lucide
+ * and parses, else the agent's brand color as a soft tile with its server
  * icon (`icon_name`), else the initial letter. Backend avatars are relative
  * paths on the server, resolved against the session base URL. The SVG text
  * is fetched and handed to SvgXml (not SvgUri) so parse errors can be
@@ -75,7 +75,7 @@ export function AgentAvatar({
 }) {
   const t = useTokens();
   const { baseUrl } = useAuth();
-  const Icon = iconName ? EXPERT_ICONS[iconName] : undefined;
+  const hasIcon = hasServerIcon(iconName);
   // An unparseable brand color falls back to the neutral token pair, which
   // also keeps the tile visible in dark mode.
   const brandTint = tintHex(color, 0.14);
@@ -123,8 +123,8 @@ export function AgentAvatar({
         : null;
   const rasterUrl = resolvedUrl && !isSvg && failedUrl !== resolvedUrl ? resolvedUrl : null;
 
-  const fallback = Icon ? (
-    <Icon size={Math.round(size * 0.5)} color={fg} />
+  const fallback = hasIcon ? (
+    <ServerIcon name={iconName} size={Math.round(size * 0.5)} color={fg} />
   ) : (
     <Text allowFontScaling={false} style={[styles.initial, { color: fg, fontSize: size * 0.42 }]}>
       {name.slice(0, 1)}

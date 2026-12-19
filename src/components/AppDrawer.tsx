@@ -27,20 +27,23 @@ import Animated, {
   type SharedValue,
 } from 'react-native-reanimated';
 import {
-  Blocks,
   BookOpen,
-  Clock,
+  CalendarClock,
+  ChartNoAxesColumn,
+  ChevronDown,
+  FolderOpen,
+  Puzzle,
   Globe,
   MessagesSquare,
   Search,
   Settings,
   Users,
-} from 'lucide-react-native';
+} from '@/platform/icons';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 
-import { IconChevronDown, LogoHeader, MenuTokens } from '@/components/icons';
+import { LogoHeader } from '@/components/icons';
 import { AgentAvatar } from '@/components/AgentAvatar';
 import { IconButton } from '@/components/IconButton';
 import { Collapsible } from '@/components/Collapsible';
@@ -53,7 +56,7 @@ import { TypingDots } from '@/components/TypingDots';
 import { UnreadBadge } from '@/components/UnreadBadge';
 import { strongestActivity, type ThreadActivity } from '@/core/chat/thread-activity';
 import { useI18n } from '@/i18n/I18nProvider';
-import { GlassSurface } from '@/platform/glass';
+import { MaterialSurface } from '@/platform/material';
 import { haptics } from '@/platform/haptics';
 import { TextPrompt } from '@/platform/text-prompt';
 import { countUnreadThreads } from '@/utils/count-unread';
@@ -116,7 +119,7 @@ function Chevron({ expanded, color }: { expanded: boolean; color: string }) {
         { transform: [{ rotate: expanded ? '0deg' : '-90deg' }] },
       ]}
     >
-      <IconChevronDown width={16} height={16} color={color} />
+      <ChevronDown size={16} color={color} />
     </Animated.View>
   );
 }
@@ -418,8 +421,7 @@ export function AppDrawer({
             importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
             style={[styles.panel, { width: panelWidth }, panelStyle]}
           >
-            <GlassSurface
-              glassStyle="regular"
+            <MaterialSurface
               style={[
                 styles.panelGlass,
                 {
@@ -475,7 +477,7 @@ export function AppDrawer({
                   onPress={() => onNavigate('experts')}
                 />
                 <NavRow
-                  icon={<Clock size={20} color={t.textBody} />}
+                  icon={<CalendarClock size={20} color={t.textBody} />}
                   label={strings.tabs.automation}
                   selected={section === 'automation'}
                   testID="drawer-automation"
@@ -489,7 +491,7 @@ export function AppDrawer({
                   onPress={() => onNavigate('knowledge')}
                 />
                 <NavRow
-                  icon={<Blocks size={20} color={t.textBody} />}
+                  icon={<FolderOpen size={20} color={t.textBody} />}
                   label={strings.drawer.resources}
                   testID="drawer-resources"
                   onPress={() => onNavigate('resources')}
@@ -501,13 +503,13 @@ export function AppDrawer({
                   onPress={() => onNavigate('browser')}
                 />
                 <NavRow
-                  icon={<Blocks size={20} color={t.textBody} />}
+                  icon={<Puzzle size={20} color={t.textBody} />}
                   label={strings.drawer.connectApps}
                   testID="drawer-connect"
                   onPress={() => onNavigate('connect')}
                 />
                 <NavRow
-                  icon={<MenuTokens width={20} height={20} color={t.textBody} />}
+                  icon={<ChartNoAxesColumn size={20} color={t.textBody} />}
                   label={strings.drawer.tokens}
                   testID="drawer-tokens"
                   onPress={() => onNavigate('usage')}
@@ -523,7 +525,7 @@ export function AppDrawer({
                     >
                       {strings.drawer.tasks}
                     </Text>
-                    <IconChevronDown width={16} height={16} color={t.textTertiary} />
+                    <ChevronDown size={16} color={t.textTertiary} />
                   </View>
 
                   <ScrollView
@@ -673,7 +675,7 @@ export function AppDrawer({
                   <Settings size={22} color={t.textSecondary} />
                 </IconButton>
               </View>
-            </GlassSurface>
+            </MaterialSurface>
           </Animated.View>
         </View>
       </GestureDetector>
@@ -829,7 +831,7 @@ function NavRow({
       testID={testID}
       highlightInset="flush"
       highlightRadius={radius.card}
-      style={[styles.navRow, selected ? { backgroundColor: t.overlaySubtle } : null]}
+      style={[styles.navRow, selected ? { backgroundColor: t.fill } : null]}
       {...tap}
     >
       {icon}
@@ -866,7 +868,7 @@ function AccountRow({
       testID="drawer-me"
       highlightInset="flush"
       highlightRadius={radius.card}
-      style={[styles.accountRow, selected ? { backgroundColor: t.overlaySubtle } : null]}
+      style={[styles.accountRow, selected ? { backgroundColor: t.fill } : null]}
       {...tap}
     >
       <AgentAvatar name={name} size={32} fallbackTextSecondary={t.textSecondary} />

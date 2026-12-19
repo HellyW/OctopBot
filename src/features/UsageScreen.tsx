@@ -2,7 +2,7 @@ import { useCallback, useRef, useState, useEffect } from 'react';
 import { Alert, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRouter } from 'expo-router';
-import { ChartNoAxesColumn, CloudOff } from 'lucide-react-native';
+import { ChartNoAxesColumn, CloudOff } from '@/platform/icons';
 import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
 
 import { AgentAvatar } from '@/components/AgentAvatar';
@@ -190,7 +190,7 @@ export function UsageScreen() {
   const showError = error !== null && !pending && (data === null || stale);
 
   return (
-    <View style={[styles.screen, { backgroundColor: tokens.bg }]}>
+    <View style={[styles.screen, { backgroundColor: tokens.groupedBg }]}>
       <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
         <ScreenHeader title={strings.usage.title} onBack={goBack} />
         <ScrollView
@@ -200,7 +200,6 @@ export function UsageScreen() {
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
-              tintColor={tokens.textTertiary}
               onRefresh={() => {
                 setRefreshing(true);
                 void load(windowId);

@@ -1,10 +1,9 @@
 import { StyleSheet, Switch, Text, View } from 'react-native';
-import { Check, ChevronRight, Minus, Plus } from 'lucide-react-native';
+import { Check, ChevronRight, Minus, Plus } from '@/platform/icons';
 import type { ReactNode } from 'react';
 
 import { IconButton } from '@/components/IconButton';
 import { PressableHighlight } from '@/components/PressableHighlight';
-import { GlassSurface } from '@/platform/glass';
 import {
   continuousCorners,
   layout,
@@ -44,13 +43,9 @@ export function SettingsSection({
           {title}
         </Text>
       ) : null}
-      <GlassSurface
-        glassStyle="regular"
-        style={styles.group}
-        fallbackStyle={{ backgroundColor: t.surface, borderColor: t.borderSubtle }}
-      >
+      <View style={[styles.group, { backgroundColor: t.surface, borderColor: t.borderSubtle }]}>
         {children}
-      </GlassSurface>
+      </View>
       {footer ? (
         <Text
           accessibilityLiveRegion={footerTone === 'danger' ? 'polite' : undefined}
@@ -152,8 +147,8 @@ export function SettingsRow({
           </Text>
         ) : null}
       </View>
-      {selected ? <Check size={20} strokeWidth={2.5} color={t.accent} /> : null}
-      {disclosure ? <ChevronRight size={18} color={t.textPlaceholder} /> : null}
+      {selected ? <Check size={17} strokeWidth={2.5} color={t.controlTint} /> : null}
+      {disclosure ? <ChevronRight size={14} strokeWidth={2.5} color={t.textTertiary} /> : null}
     </View>
   );
 
@@ -225,9 +220,9 @@ export function SettingsSwitchRow({
           accessibilityHint={subtitle}
           value={value}
           onValueChange={onValueChange}
-          trackColor={{ true: t.accent, false: t.overlayPressed }}
-          thumbColor={t.surfaceRaised}
-          ios_backgroundColor={t.overlayPressed}
+          trackColor={{ true: t.switchOn, false: t.fill }}
+          thumbColor={t.switchThumb}
+          ios_backgroundColor={t.fill}
           testID={testID ? `${testID}-switch` : undefined}
         />
       </View>

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { ChevronDown, ChevronRight } from 'lucide-react-native';
+import { ChevronDown, ChevronRight } from '@/platform/icons';
 
 import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
 import { PressableHighlight } from '@/components/PressableHighlight';
@@ -117,7 +117,7 @@ export function LicensesScreen() {
   };
 
   return (
-    <View style={[styles.screen, { backgroundColor: tokens.bg }]} testID="licenses">
+    <View style={[styles.screen, { backgroundColor: tokens.groupedBg }]} testID="licenses">
       <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
         <ScreenHeader title={strings.settings.licenses} onBack={goBack} />
         <ScrollView

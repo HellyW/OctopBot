@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
-import { CloudOff } from 'lucide-react-native';
+import { CloudOff } from '@/platform/icons';
 
 import { AgentAvatar } from '@/components/AgentAvatar';
 import { AgentRuntimeBanner } from '@/components/AgentRuntimeBanner';
@@ -110,7 +110,7 @@ export function ExpertDetailScreen() {
   const title = agent?.name ?? (passedName || strings.expertDetail.title);
 
   return (
-    <View style={[styles.screen, { backgroundColor: tokens.bg }]} testID="expert-detail">
+    <View style={[styles.screen, { backgroundColor: tokens.groupedBg }]} testID="expert-detail">
       <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
         <ScreenHeader title={title} onBack={goBack} />
         <ScrollView
@@ -121,7 +121,6 @@ export function ExpertDetailScreen() {
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
-              tintColor={tokens.textTertiary}
               onRefresh={() => {
                 setRefreshing(true);
                 void load();

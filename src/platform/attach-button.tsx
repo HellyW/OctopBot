@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
 import { IconButton } from '@/components/IconButton';
-import { IconPlus } from '@/components/icons';
+import { Plus } from '@/platform/icons';
 import { useI18n } from '@/i18n/I18nProvider';
 import { ActionSheet } from '@/platform/action-sheet';
 import { haptics } from '@/platform/haptics';
@@ -37,7 +37,7 @@ export function AttachButton({ onPick, settings, disabled }: AttachButtonProps) 
           setSourceOpen(true);
         }}
       >
-        <IconPlus width={22} height={22} color={t.textSecondary} />
+        <Plus size={22} color={t.textSecondary} />
       </IconButton>
       <ActionSheet
         visible={sourceOpen}

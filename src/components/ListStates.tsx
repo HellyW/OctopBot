@@ -1,6 +1,6 @@
 import { StyleSheet, Text, View } from 'react-native';
 import Animated, { useReducedMotion } from 'react-native-reanimated';
-import { CloudOff } from 'lucide-react-native';
+import { CloudOff } from '@/platform/icons';
 import type { ReactNode } from 'react';
 
 import { PressableScale } from '@/components/PressableScale';
@@ -30,9 +30,7 @@ export function EmptyState({
   const t = useTokens();
   return (
     <View style={[styles.empty, inline ? styles.emptyInline : null]}>
-      {icon ? (
-        <View style={[styles.emptyIcon, { backgroundColor: t.overlaySubtle }]}>{icon}</View>
-      ) : null}
+      {icon ? <View style={[styles.emptyIcon, { backgroundColor: t.fill }]}>{icon}</View> : null}
       <Text style={[styles.emptyTitle, { color: t.textPrimary }]}>{title}</Text>
       {hint ? <Text style={[styles.emptyHint, { color: t.textSecondary }]}>{hint}</Text> : null}
       {action ? (
@@ -40,7 +38,7 @@ export function EmptyState({
           accessibilityRole="button"
           testID={action.testID}
           onPress={action.onPress}
-          style={[styles.emptyAction, { backgroundColor: t.overlaySubtle }]}
+          style={[styles.emptyAction, { backgroundColor: t.fill }]}
         >
           <Text style={[styles.emptyActionLabel, { color: t.textPrimary }]}>{action.label}</Text>
         </PressableScale>
@@ -71,7 +69,7 @@ export function LoadErrorState({
   const { t: strings } = useI18n();
   return (
     <EmptyState
-      icon={<CloudOff size={26} color={t.textTertiary} />}
+      icon={<CloudOff size={34} color={t.textSecondary} />}
       title={title}
       hint={strings.loadError.reasons[error]}
       action={{ label: strings.loadError.retry, onPress: onRetry, testID: retryTestID }}
@@ -90,7 +88,7 @@ export function RefreshNotice({ onRetry, testID }: { onRetry: () => void; testID
   return (
     <View
       testID={testID}
-      style={[styles.notice, { backgroundColor: t.overlaySubtle }]}
+      style={[styles.notice, { backgroundColor: t.fill }]}
       accessibilityLiveRegion="polite"
     >
       <CloudOff size={16} color={t.textSecondary} />
@@ -103,7 +101,7 @@ export function RefreshNotice({ onRetry, testID }: { onRetry: () => void; testID
         onPress={onRetry}
         style={styles.noticeAction}
       >
-        <Text style={[styles.noticeActionLabel, { color: t.accent }]}>
+        <Text style={[styles.noticeActionLabel, { color: t.controlTint }]}>
           {strings.loadError.retry}
         </Text>
       </PressableScale>
@@ -141,16 +139,12 @@ export function SkeletonList({ rows = 4 }: { rows?: number }) {
     >
       {Array.from({ length: rows }, (_, index) => (
         <View key={index} style={[styles.skeletonRow, { backgroundColor: t.surface }]}>
-          <View style={[styles.skeletonAvatar, { backgroundColor: t.overlaySubtle }]} />
+          <View style={[styles.skeletonAvatar, { backgroundColor: t.fill }]} />
           <View style={styles.skeletonLines}>
             <View
-              style={[
-                styles.skeletonLine,
-                styles.skeletonLineShort,
-                { backgroundColor: t.overlaySubtle },
-              ]}
+              style={[styles.skeletonLine, styles.skeletonLineShort, { backgroundColor: t.fill }]}
             />
-            <View style={[styles.skeletonLine, { backgroundColor: t.overlaySubtle }]} />
+            <View style={[styles.skeletonLine, { backgroundColor: t.fill }]} />
           </View>
         </View>
       ))}
@@ -177,16 +171,12 @@ export function ChatSkeleton({ testID }: { testID?: string }) {
     >
       {[0, 1].map(index => (
         <View key={index} style={styles.chatSkeletonExchange}>
-          <View style={[styles.chatSkeletonBubble, { backgroundColor: t.overlaySubtle }]} />
+          <View style={[styles.chatSkeletonBubble, { backgroundColor: t.fill }]} />
           <View style={styles.chatSkeletonLines}>
-            <View style={[styles.skeletonLine, { backgroundColor: t.overlaySubtle }]} />
-            <View style={[styles.skeletonLine, { backgroundColor: t.overlaySubtle }]} />
+            <View style={[styles.skeletonLine, { backgroundColor: t.fill }]} />
+            <View style={[styles.skeletonLine, { backgroundColor: t.fill }]} />
             <View
-              style={[
-                styles.skeletonLine,
-                styles.skeletonLineShort,
-                { backgroundColor: t.overlaySubtle },
-              ]}
+              style={[styles.skeletonLine, styles.skeletonLineShort, { backgroundColor: t.fill }]}
             />
           </View>
         </View>

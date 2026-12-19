@@ -117,7 +117,7 @@ export function ExpertCreateSheet({
           accessibilityLabel={copy.nameLabel}
           placeholder={copy.namePlaceholder}
           placeholderTextColor={t.textPlaceholder}
-          selectionColor={t.accent}
+          selectionColor={t.controlTint}
           value={name}
           onChangeText={value => setName(value.replace(/[\r\n]+/g, ''))}
           editable={!creating}
@@ -135,7 +135,7 @@ export function ExpertCreateSheet({
           accessibilityLabel={copy.descriptionLabel}
           placeholder={copy.descriptionPlaceholder}
           placeholderTextColor={t.textPlaceholder}
-          selectionColor={t.accent}
+          selectionColor={t.controlTint}
           value={description}
           onChangeText={value => setDescription(value.replace(/[\r\n]+/g, ''))}
           editable={!creating}
@@ -157,7 +157,7 @@ export function ExpertCreateSheet({
           accessibilityHint={copy.roleHint}
           placeholder={copy.rolePlaceholder}
           placeholderTextColor={t.textPlaceholder}
-          selectionColor={t.accent}
+          selectionColor={t.controlTint}
           value={rolePrompt}
           onChangeText={setRolePrompt}
           editable={!creating}

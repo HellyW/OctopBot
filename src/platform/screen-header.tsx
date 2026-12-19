@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { Edge } from 'react-native-safe-area-context';
-import { CalendarPlus, MessageSquarePlus, type LucideIcon } from 'lucide-react-native';
+import { CalendarPlus, MessageSquarePlus, type LucideIcon } from '@/platform/icons';
 
 import { AppHeader, LargeTitle } from '@/components/AppHeader';
 import { useTokens } from '@/theme';

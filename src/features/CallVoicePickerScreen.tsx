@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Check, Play, Square, Undo2 } from 'lucide-react-native';
+import { Check, Play, Square, Undo2 } from '@/platform/icons';
 
 import { IconButton } from '@/components/IconButton';
 import { PressableHighlight } from '@/components/PressableHighlight';
@@ -185,7 +185,7 @@ export function CallVoicePickerScreen() {
   };
 
   return (
-    <View style={[styles.screen, { backgroundColor: t.bg }]}>
+    <View style={[styles.screen, { backgroundColor: t.groupedBg }]}>
       <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
         <ScreenHeader title={strings.call.voice} onBack={() => router.back()} />
         {settings.ready ? (

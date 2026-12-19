@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { ChevronDown, ShieldCheck } from 'lucide-react-native';
+import { ChevronDown, ShieldCheck } from '@/platform/icons';
 
 import { Collapsible } from '@/components/Collapsible';
 import { PressableScale } from '@/components/PressableScale';

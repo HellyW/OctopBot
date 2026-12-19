@@ -1,5 +1,5 @@
 import { StyleSheet, Text, View } from 'react-native';
-import { Camera, File, Images } from 'lucide-react-native';
+import { Camera, File, Images } from '@/platform/icons';
 import type { ReactNode } from 'react';
 
 import { PressableScale } from '@/components/PressableScale';

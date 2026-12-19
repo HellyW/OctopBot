@@ -25,7 +25,7 @@ export function MarkdownDocument({ text, format }: { text: string; format: 'mark
       paragraph: { marginTop: 0, marginBottom: 12 },
       strong: { color: tokens.textPrimary, fontWeight: '600' as const },
       em: { color: tokens.textBody },
-      link: { color: tokens.accent },
+      link: { color: tokens.controlTint },
       bullet_text_icon: { color: tokens.textSecondary },
       bullet_list: { marginTop: 0, marginBottom: 12 },
       ordered_list: { marginTop: 0, marginBottom: 12 },

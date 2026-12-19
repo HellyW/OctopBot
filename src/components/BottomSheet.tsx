@@ -19,7 +19,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 
 import { sheetWidth } from '@/core/adaptive-layout';
-import { GlassSurface } from '@/platform/glass';
+import { MaterialSurface } from '@/platform/material';
 import { haptics } from '@/platform/haptics';
 import { useKeyboardHeight, useKeyboardState } from '@/platform/keyboard';
 import { EASE_SHEET, continuousCorners, motion, radius, typeScale, useTokens } from '@/theme';
@@ -334,8 +334,7 @@ export function BottomSheet({
             },
           ]}
         >
-          <GlassSurface
-            glassStyle="regular"
+          <MaterialSurface
             style={[
               styles.sheet,
               continuousCorners,
@@ -345,7 +344,7 @@ export function BottomSheet({
               },
             ]}
             fallbackStyle={{
-              backgroundColor: t.bg,
+              backgroundColor: t.groupedBg,
               borderColor: t.borderSubtle,
             }}
           >
@@ -384,7 +383,7 @@ export function BottomSheet({
               </View>
             </GestureDetector>
             {body}
-          </GlassSurface>
+          </MaterialSurface>
         </Animated.View>
       </GestureHandlerRootView>
     </Modal>
@@ -400,6 +399,7 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: radius.sheet,
     borderTopRightRadius: radius.sheet,
     borderTopWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
   },
   headerBlock: {
     // Drag handle: the only part of the sheet that pans, so content keeps

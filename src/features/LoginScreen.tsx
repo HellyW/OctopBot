@@ -2,7 +2,7 @@ import { ActivityIndicator, Alert, Image, StyleSheet, Text, TextInput, View } fr
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
-import { ChevronLeft, Eye, EyeOff } from 'lucide-react-native';
+import { ChevronLeft, Eye, EyeOff } from '@/platform/icons';
 
 import { IconButton } from '@/components/IconButton';
 import { PressableHighlight } from '@/components/PressableHighlight';
@@ -539,7 +539,7 @@ export function LoginScreen({ storage }: { storage?: SecureStorage }) {
                   textContentType={mfaStep === 'totp' ? 'oneTimeCode' : 'none'}
                   returnKeyType="go"
                   onSubmitEditing={submitMfa}
-                  selectionColor={tokens.accent}
+                  selectionColor={tokens.controlTint}
                   style={[
                     styles.field,
                     {
@@ -671,7 +671,7 @@ export function LoginScreen({ storage }: { storage?: SecureStorage }) {
               submitBehavior="submit"
               onSubmitEditing={() => void next()}
               autoFocus
-              selectionColor={tokens.accent}
+              selectionColor={tokens.controlTint}
               style={[
                 styles.field,
                 {
@@ -818,7 +818,7 @@ export function LoginScreen({ storage }: { storage?: SecureStorage }) {
               returnKeyType="next"
               submitBehavior="submit"
               onSubmitEditing={() => passwordRef.current?.focus()}
-              selectionColor={tokens.accent}
+              selectionColor={tokens.controlTint}
               style={[
                 styles.field,
                 {
@@ -847,7 +847,7 @@ export function LoginScreen({ storage }: { storage?: SecureStorage }) {
                 textContentType="password"
                 returnKeyType="go"
                 onSubmitEditing={submit}
-                selectionColor={tokens.accent}
+                selectionColor={tokens.controlTint}
                 style={[
                   styles.field,
                   styles.fieldWithIcon,

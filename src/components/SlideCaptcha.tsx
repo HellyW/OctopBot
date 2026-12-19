@@ -8,7 +8,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
-import { Check, ChevronRight } from 'lucide-react-native';
+import { Check, ChevronRight } from '@/platform/icons';
 
 import { SLIDE_COMPLETE_RATIO } from '@/core/captcha/widget';
 import { haptics } from '@/platform/haptics';

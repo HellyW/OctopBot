@@ -8,7 +8,7 @@ import {
 import { Modal, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import WebView, { type WebViewMessageEvent } from 'react-native-webview';
-import { X } from 'lucide-react-native';
+import { X } from '@/platform/icons';
 
 import { IconButton } from '@/components/IconButton';
 import { typeScale, useTheme } from '@/theme';

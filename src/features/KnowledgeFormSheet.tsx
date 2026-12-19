@@ -123,7 +123,7 @@ export function KnowledgeFormSheet({
           accessibilityLabel={strings.knowledge.nameLabel}
           placeholder={namePlaceholder}
           placeholderTextColor={t.textPlaceholder}
-          selectionColor={t.accent}
+          selectionColor={t.controlTint}
           value={name}
           onChangeText={value => {
             setName(value.replace(/[\r\n]+/g, ''));
@@ -153,7 +153,7 @@ export function KnowledgeFormSheet({
               accessibilityLabel={body.label}
               placeholder={body.placeholder}
               placeholderTextColor={t.textPlaceholder}
-              selectionColor={t.accent}
+              selectionColor={t.controlTint}
               value={text}
               onChangeText={setText}
               editable={!busy}
