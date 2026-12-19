@@ -20,6 +20,7 @@ import {
   MAIN_CHAT_THREAD_TITLE,
   ROUTE_CANDIDATE_THREADS_PER_EXPERT,
   buildRouterPrompt,
+  confidentHeuristicRoute,
   heuristicRoute,
   parseMainChatTranscript,
   parseRouterDecision,
@@ -33,7 +34,7 @@ import { readDataCache, writeDataCache } from '@/platform/data-cache';
 const MAIN_THREAD_KEY = 'main-chat.thread';
 const TRANSCRIPT_KEY = 'main-chat.transcript';
 /** Classification is a short JSON reply; a slow router must not stall sends. */
-const ROUTER_TIMEOUT_MS = 60_000;
+const ROUTER_TIMEOUT_MS = 25_000;
 
 interface StoredMainThread {
   agentId: string;
@@ -61,7 +62,24 @@ export function resolveDefaultExpert(
  * Changing the default expert starts a fresh main thread under the new one;
  * the transcript (and every target conversation) is untouched.
  */
-export async function ensureMainChatThread(
+const ensureInFlight = new Map<string, Promise<string>>();
+
+export function ensureMainChatThread(
+  http: HttpClient,
+  scope: string | null,
+  agentId: string,
+): Promise<string> {
+  const key = `${scope ?? ''}:${agentId}`;
+  const pending = ensureInFlight.get(key);
+  if (pending) return pending;
+  const run = ensureMainChatThreadInner(http, scope, agentId).finally(() => {
+    ensureInFlight.delete(key);
+  });
+  ensureInFlight.set(key, run);
+  return run;
+}
+
+async function ensureMainChatThreadInner(
   http: HttpClient,
   scope: string | null,
   agentId: string,
@@ -78,6 +96,13 @@ export async function ensureMainChatThread(
         // Offline blip: trust the stored id rather than minting a second
         // main thread the user would then have to reconcile.
         return stored.threadId;
+      }
+      // Stored thread was deleted: adopt another 主聊 thread if one exists
+      // instead of minting duplicates in the drawer.
+      const adopted = existing.find(row => row.title?.trim() === MAIN_CHAT_THREAD_TITLE);
+      if (adopted) {
+        if (scope) void writeDataCache(scope, MAIN_THREAD_KEY, { agentId, threadId: adopted.thread_id });
+        return adopted.thread_id;
       }
     }
   }
@@ -99,10 +124,38 @@ export async function loadMainChatTranscript(scope: string | null): Promise<Main
   return parseMainChatTranscript(await readDataCache<unknown>(scope, TRANSCRIPT_KEY));
 }
 
+const transcriptWrites = new Map<string, Promise<void>>();
+
 export function saveMainChatTranscript(scope: string | null, entries: MainChatEntry[]): void {
-  if (scope) {
-    void writeDataCache(scope, TRANSCRIPT_KEY, entries);
-  }
+  if (!scope) return;
+  // Serialize writes: two exchanges finishing close together must not let
+  // the older snapshot land last and erase the newer one.
+  const next = (transcriptWrites.get(scope) ?? Promise.resolve()).then(() =>
+    writeDataCache(scope, TRANSCRIPT_KEY, entries),
+  );
+  transcriptWrites.set(scope, next);
+}
+
+const PENDING_ROUTED_KEY = 'main-chat.pending-routed';
+
+export interface PendingRouted {
+  agentId: string;
+  threadId: string;
+  entryId: string;
+}
+
+/** A HITL-paused routed turn, persisted so answering after a restart still
+ * resumes on the assigned expert instead of the main thread. */
+export async function loadPendingRouted(scope: string | null): Promise<PendingRouted | null> {
+  if (!scope) return null;
+  const raw = await readDataCache<Partial<PendingRouted>>(scope, PENDING_ROUTED_KEY);
+  return raw?.agentId && raw.threadId && raw.entryId
+    ? { agentId: raw.agentId, threadId: raw.threadId, entryId: raw.entryId }
+    : null;
+}
+
+export function savePendingRouted(scope: string | null, pending: PendingRouted | null): void {
+  if (scope) void writeDataCache(scope, PENDING_ROUTED_KEY, pending);
 }
 
 /**
@@ -117,7 +170,7 @@ export async function collectRouteCandidates(
 ): Promise<RouteCandidateExpert[]> {
   const threads = new ThreadsApi(http);
   return Promise.all(
-    agents.map(async agent => {
+    agents.slice(0, 24).map(async agent => {
       const rows = await threads.list(agent.agent_id).catch(() => []);
       return {
         agentId: agent.agent_id,
@@ -147,6 +200,7 @@ export interface ExpertTurnResult {
   /** The turn paused for approval / a question; answering resumes it. */
   hitlPaused: boolean;
   failed: boolean;
+  cancelled?: boolean;
   errorMessage: string | null;
 }
 
@@ -237,6 +291,11 @@ export function runExpertTurn(options: ExpertTurnOptions): Promise<ExpertTurnRes
 
     options.registerCancel?.(() => {
       socket.cancel(options.threadId);
+      // The server may never send a terminal frame for a cancelled turn;
+      // settle after a grace period so callers never hang busy forever.
+      setTimeout(() => {
+        finish({ hitlPaused: false, failed: false, cancelled: true, errorMessage: null });
+      }, 3000);
     });
     if (options.timeoutMs !== undefined) {
       timer = setTimeout(() => {
@@ -274,7 +333,13 @@ export function runExpertTurn(options: ExpertTurnOptions): Promise<ExpertTurnRes
  * the caller uses the local heuristic instead.
  */
 async function classifyWithDefaultExpert(
-  deps: { http: HttpClient; baseUrl: string; token: () => string | null },
+  deps: {
+    http: HttpClient;
+    baseUrl: string;
+    token: () => string | null;
+    registerCancel?: (cancel: () => void) => void;
+    isCancelled?: () => boolean;
+  },
   defaultAgentId: string,
   message: string,
   candidates: RouteCandidateExpert[],
@@ -296,6 +361,7 @@ async function classifyWithDefaultExpert(
       text: buildRouterPrompt(message, candidates, recentRouteContext(transcript)),
       turnFields: { conversation_mode: 'ask' },
       timeoutMs: ROUTER_TIMEOUT_MS,
+      registerCancel: deps.registerCancel,
     });
     if (result.failed || result.hitlPaused) {
       return null;
@@ -305,7 +371,9 @@ async function classifyWithDefaultExpert(
     return null;
   } finally {
     if (routerThreadId) {
-      void threads.removeQuietly(defaultAgentId, routerThreadId);
+      // Awaited (bounded by the http timeout) so router threads do not pile
+      // up when the app is killed right after routing.
+      await threads.removeQuietly(defaultAgentId, routerThreadId);
     }
   }
 }
@@ -326,7 +394,13 @@ export interface RoutedTarget {
  * default expert (its workspace paths would not resolve elsewhere).
  */
 export async function routeMainChatMessage(
-  deps: { http: HttpClient; baseUrl: string; token: () => string | null },
+  deps: {
+    http: HttpClient;
+    baseUrl: string;
+    token: () => string | null;
+    registerCancel?: (cancel: () => void) => void;
+    isCancelled?: () => boolean;
+  },
   input: {
     message: string;
     agents: AgentSummary[];
@@ -345,13 +419,16 @@ export async function routeMainChatMessage(
       input.defaultExpert.agent_id,
     );
   } else if (candidates.length > 1) {
-    decision = await classifyWithDefaultExpert(
+    // Strong local match skips the classification turn (latency + tokens).
+    decision =
+      confidentHeuristicRoute(input.message, candidates, input.defaultExpert.agent_id) ??
+      (await classifyWithDefaultExpert(
       deps,
       input.defaultExpert.agent_id,
       input.message,
-      candidates,
-      input.transcript,
-    );
+        candidates,
+        input.transcript,
+      ));
   }
   decision ??= heuristicRoute(input.message, candidates, input.defaultExpert.agent_id);
 
@@ -370,12 +447,26 @@ export async function routeMainChatMessage(
       reason: decision.reason,
     };
   }
-  const created = await new ThreadsApi(deps.http).create(expert.agent_id);
-  return {
-    expert,
-    threadId: created.thread_id,
-    threadTitle: '',
-    reused: false,
-    reason: decision.reason,
-  };
+  try {
+    const created = await new ThreadsApi(deps.http).create(expert.agent_id);
+    return {
+      expert,
+      threadId: created.thread_id,
+      threadTitle: '',
+      reused: false,
+      reason: decision.reason,
+    };
+  } catch (error) {
+    // Chosen expert deleted/disabled mid-route: fall back to the default
+    // expert with a fresh thread instead of failing the send outright.
+    if (expert.agent_id === input.defaultExpert.agent_id) throw error;
+    const created = await new ThreadsApi(deps.http).create(input.defaultExpert.agent_id);
+    return {
+      expert: input.defaultExpert,
+      threadId: created.thread_id,
+      threadTitle: '',
+      reused: false,
+      reason: decision.reason,
+    };
+  }
 }

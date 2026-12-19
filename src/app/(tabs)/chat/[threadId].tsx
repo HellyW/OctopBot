@@ -159,10 +159,12 @@ import { useDeviceTools } from '@/features/device-tools-context';
 import { markFreshChatRise } from '@/features/chat-entry';
 import {
   loadMainChatTranscript,
+  loadPendingRouted,
   resolveDefaultExpert,
   routeMainChatMessage,
   runExpertTurn,
   saveMainChatTranscript,
+  savePendingRouted,
 } from '@/features/main-chat';
 import { appendMainChatEntry, mainChatEntriesToTurns, type MainChatEntry } from '@/core/main-chat';
 import { takeChatHandoff } from '@/features/chat-handoff';
@@ -1228,6 +1230,7 @@ export default function ThreadScreen() {
           // The main chat's history is the local routed-exchange record;
           // read it before any history snapshot renders.
           mainTranscriptRef.current = await loadMainChatTranscript(historyScope);
+          routedRef.current = await loadPendingRouted(historyScope);
           if (disposed) {
             return null;
           }
@@ -1627,7 +1630,19 @@ export default function ThreadScreen() {
    * reply here, and record the exchange locally — the main thread's server
    * history never sees routed turns.
    */
-  const routeAndSend = async (
+  const routeChainRef = useRef<Promise<void>>(Promise.resolve());
+  const routeAndSend = (
+    text: string,
+    attachments?: TurnAttachment[],
+    at?: number,
+  ): Promise<void> => {
+    // Serialize: a retry/handoff path must never run two routed turns at
+    // once (they would overwrite each other's cancel/HITL refs).
+    const run = routeChainRef.current.then(() => routeAndSendInner(text, attachments, at ?? Date.now()));
+    routeChainRef.current = run.catch(() => undefined);
+    return run;
+  };
+  const routeAndSendInner = async (
     text: string,
     attachments?: TurnAttachment[],
     at: number = Date.now(),
@@ -1657,7 +1672,17 @@ export default function ThreadScreen() {
         throw new Error('no experts');
       }
       const target = await routeMainChatMessage(
-        { http: httpClientRef.current, baseUrl, token: () => tokenRef.current },
+        {
+          http: httpClientRef.current,
+          baseUrl,
+          token: () => tokenRef.current,
+          // Stop during classification cancels the router turn itself,
+          // not just the forwarding afterwards.
+          registerCancel: cancel => {
+            routedCancelRef.current = cancel;
+          },
+          isCancelled: () => routeCancelledRef.current,
+        },
         {
           message: text,
           agents,
@@ -1734,8 +1759,17 @@ export default function ThreadScreen() {
       };
       mainTranscriptRef.current = appendMainChatEntry(mainTranscriptRef.current, entry);
       saveMainChatTranscript(scope, mainTranscriptRef.current);
-      if (!result.hitlPaused) {
+      if (result.hitlPaused) {
+        savePendingRouted(scope, routedRef.current);
+      } else {
         routedRef.current = null;
+        savePendingRouted(scope, null);
+      }
+      if (result.cancelled) {
+        dispatch({
+          type: 'stopTimedOut',
+          message: stringsRef.current.chat.stopTimedOut,
+        });
       }
       if (result.failed && !sawError && !result.text) {
         dispatch({
@@ -2010,6 +2044,7 @@ export default function ThreadScreen() {
           saveMainChatTranscript(cacheScope(baseUrl, user.id), mainTranscriptRef.current);
           if (!chatRef.current.hitl) {
             routedRef.current = null;
+            savePendingRouted(cacheScope(baseUrl, user.id), null);
           }
         }
       } catch {
