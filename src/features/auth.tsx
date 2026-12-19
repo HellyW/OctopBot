@@ -10,13 +10,21 @@ import {
   checkSession,
   configureAuthStore,
   fetchAgents,
+  invalidateAgentsCache,
   LoginFlowError,
   MfaRequiredError,
   useAuth,
   useAuthStore,
 } from '@/store/auth-store';
 
-export { fetchAgents, LoginFlowError, MfaRequiredError, useAuth, useAuthStore };
+export {
+  fetchAgents,
+  invalidateAgentsCache,
+  LoginFlowError,
+  MfaRequiredError,
+  useAuth,
+  useAuthStore,
+};
 export type { AuthValue as AuthContextValue } from '@/store/auth-store';
 
 const SESSION_RETRY_MS = 30_000;

@@ -165,7 +165,7 @@ import {
   showPlanReady,
 } from '@/core/composer/conversation-mode';
 import { useAppShell } from '@/features/app-shell';
-import { fetchAgents, useAuth } from '@/features/auth';
+import { fetchAgents, invalidateAgentsCache, useAuth } from '@/features/auth';
 import { AgentsApi } from '@/core/api/agents';
 import { buildExpertCreateBody } from '@/core/expert-create';
 import { useChatPreferences } from '@/features/chat-preferences-context';
@@ -1006,6 +1006,8 @@ function ThreadScreenInner({
   // The first delta of a turn paints at once; structural frames flush the
   // remainder before they land, so a finished reply is complete at once.
   const tokenBufferRef = useRef(createTokenBuffer());
+  const reasoningBufferRef = useRef(createTokenBuffer());
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Tail of the current turn's assistant text, for a system notification
   // when the turn ends while the app is in the background.
   const replyTextRef = useRef('');
@@ -1014,19 +1016,49 @@ function ThreadScreenInner({
     replyTitleRef.current = typeof params.title === 'string' ? params.title : null;
   }, [params.title]);
   const flushTokens = useCallback(() => {
+    if (flushTimerRef.current !== null) {
+      clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
     const delta = tokenBufferRef.current.flush();
     if (delta) {
       dispatch({ type: 'flushTokens', delta, at: Date.now() });
     }
+    const reasoning = reasoningBufferRef.current.flush();
+    if (reasoning) {
+      dispatch({
+        type: 'frame',
+        frame: { type: 'reasoning', content: reasoning },
+        defaults: {
+          hitlTitle: stringsRef.current.chat.hitlTitle,
+          hitlQuestionTitle: stringsRef.current.chat.hitlQuestionTitle,
+          sendFailed: stringsRef.current.chat.sendFailed,
+        },
+        at: Date.now(),
+        receivedAt: Date.now(),
+      });
+    }
   }, [dispatch]);
 
-  // Flush cadence while the screen is mounted.
-  useEffect(() => {
-    const timer = setInterval(flushTokens, TOKEN_FLUSH_MS);
-    return () => {
-      clearInterval(timer);
-    };
+  // Deadline scheduling: the first pending delta arms one flush timer.
+  // A fixed-phase interval added half a cadence of average latency and
+  // woke the screen ten times a second while idle.
+  const armFlush = useCallback(() => {
+    if (flushTimerRef.current !== null) return;
+    flushTimerRef.current = setTimeout(() => {
+      flushTimerRef.current = null;
+      flushTokens();
+    }, TOKEN_FLUSH_MS);
   }, [flushTokens]);
+  useEffect(
+    () => () => {
+      if (flushTimerRef.current !== null) {
+        clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   // Unmount: drop the stop watchdog and abandon any in-flight HITL resume.
   useEffect(
@@ -1144,6 +1176,7 @@ function ThreadScreenInner({
       if (!foreign && frame.type === 'turn.started') {
         replyTextRef.current = '';
         tokenBufferRef.current.reset();
+        reasoningBufferRef.current.reset();
       }
       if (!foreign && frame.type === 'done') {
         const pending = pendingPlanFromDone(
@@ -1180,6 +1213,32 @@ function ThreadScreenInner({
           const immediate = tokenBufferRef.current.push(frame.content);
           if (immediate !== null) {
             dispatch({ type: 'flushTokens', delta: immediate, at: Date.now() });
+          } else {
+            armFlush();
+          }
+          streamingRef.current = true;
+        }
+        return;
+      }
+      if (frame.type === 'reasoning') {
+        if (!foreign && typeof frame.content === 'string' && frame.content) {
+          // Reasoning deltas arrive at frame rate; coalesce like tokens
+          // (first delta immediate) instead of re-rendering per frame.
+          const immediate = reasoningBufferRef.current.push(frame.content);
+          if (immediate !== null) {
+            dispatch({
+              type: 'frame',
+              frame: { type: 'reasoning', content: immediate },
+              defaults: {
+                hitlTitle: stringsRef.current.chat.hitlTitle,
+                hitlQuestionTitle: stringsRef.current.chat.hitlQuestionTitle,
+                sendFailed: stringsRef.current.chat.sendFailed,
+              },
+              at: Date.now(),
+              receivedAt: Date.now(),
+            });
+          } else {
+            armFlush();
           }
           streamingRef.current = true;
         }
@@ -1193,6 +1252,7 @@ function ThreadScreenInner({
         (frame.type === 'turn.ended' || frame.type === 'done' || frame.type === 'error')
       ) {
         tokenBufferRef.current.reset();
+        reasoningBufferRef.current.reset();
       }
       if (frame.type === 'error' && isAgentUnavailableCode(frame.error_code)) {
         // The expert went down since the screen opened: show the banner.
@@ -1223,6 +1283,7 @@ function ThreadScreenInner({
     },
     [
       flushTokens,
+      armFlush,
       notifyReply,
       notifyApproval,
       agentId,
@@ -2321,11 +2382,12 @@ function ThreadScreenInner({
     setMainRouting(true);
     const scope = cacheScope(baseUrl, user.id);
     try {
-      if (!mainStateReadyRef.current) {
-        const snapshot = await loadMainChatSnapshot(scope);
-        if (snapshot) applyMainSnapshotRef.current(snapshot, false);
-        mainStateReadyRef.current = true;
-      }
+      // Snapshot load and roster read are independent: run them together
+      // instead of serializing two waits ahead of routing.
+      const snapshotPromise = mainStateReadyRef.current
+        ? Promise.resolve(null)
+        : loadMainChatSnapshot(scope);
+      const agentsPromise = fetchAgents(httpClientRef.current, user);
       // Persist the exchange as waiting BEFORE classification: leaving the
       // screen (or the app) mid-route restores the message and resumes
       // routing instead of losing it.
@@ -2348,7 +2410,9 @@ function ThreadScreenInner({
           attachments,
         });
       }
-      const agents = await fetchAgents(httpClientRef.current, user);
+      const [snapshot, agents] = await Promise.all([snapshotPromise, agentsPromise]);
+      if (snapshot) applyMainSnapshotRef.current(snapshot, false);
+      mainStateReadyRef.current = true;
       const fallback =
         resolveDefaultExpert(agents, chatPreferences.mainChatExpertId) ??
         agents.find(agent => agent.agent_id === agentId) ??
@@ -3673,6 +3737,20 @@ function ThreadScreenInner({
       </View>
     ) : null;
 
+  // One pass: the route each answer belongs to. Per-row reverse scans
+  // plus a fresh expert object per row defeated AssistantTurnItem memo,
+  // re-rendering (and re-parsing markdown for) every visible answer on
+  // each streamed flush.
+  const routeByIndex = useMemo(() => {
+    const rows: (Extract<ChatTurn, { kind: 'route' }> | undefined)[] = [];
+    let current: Extract<ChatTurn, { kind: 'route' }> | undefined;
+    for (const turn of chat.turns) {
+      if (turn.kind === 'route') current = turn;
+      rows.push(current);
+    }
+    return rows;
+  }, [chat.turns]);
+
   const renderTurnBody = (item: ChatTurn, index: number) => {
     switch (item.kind) {
       case 'user':
@@ -3764,6 +3842,7 @@ function ThreadScreenInner({
                                 }),
                               );
                               await api.start(created.agent_id).catch(() => undefined);
+                              invalidateAgentsCache();
                               setCreatedSuggestions(prev => new Set(prev).add(suggestion.name));
                               Alert.alert(strings.mainChat.expertCreated(suggestion.name));
                             } catch {
@@ -3835,9 +3914,7 @@ function ThreadScreenInner({
       case 'assistant': {
         const isLast = index === chat.turns.length - 1;
         // In the main chat each answer is labelled with its expert.
-        const routedFrom = mainChat
-          ? [...chat.turns.slice(0, index)].reverse().find(turn => turn.kind === 'route')
-          : undefined;
+        const routedFrom = mainChat ? routeByIndex[index] : undefined;
         // Only the newest answer can be re-asked: the server appends a turn
         // rather than replacing one, so an older swap would read as a fork.
         const prompt = isLast ? promptBefore(chat.turns, index) : null;
@@ -3845,16 +3922,10 @@ function ThreadScreenInner({
           <AssistantTurnItem
             id={item.id}
             speaker={routedFrom?.kind === 'route' ? routedFrom.agentName : speakerName}
-            expert={
-              mainChat && routedFrom?.kind === 'route'
-                ? {
-                    name: routedFrom.agentName,
-                    iconName: routedFrom.iconName ?? null,
-                    iconUrl: routedFrom.iconUrl ?? null,
-                    color: routedFrom.color ?? null,
-                  }
-                : null
-            }
+            expertName={mainChat && routedFrom ? routedFrom.agentName : null}
+            expertIconName={mainChat && routedFrom ? (routedFrom.iconName ?? null) : null}
+            expertIconUrl={mainChat && routedFrom ? (routedFrom.iconUrl ?? null) : null}
+            expertColor={mainChat && routedFrom ? (routedFrom.color ?? null) : null}
             text={item.text}
             files={item.files}
             agentId={routedFrom?.kind === 'route' ? routedFrom.agentId : agentId}
@@ -4658,7 +4729,10 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   regeneratePrompt,
   onRegenerate,
   speaker,
-  expert,
+  expertName,
+  expertIconName,
+  expertIconUrl,
+  expertColor,
   onMenu,
   readAloud,
   readAloudPhase,
@@ -4687,8 +4761,12 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   /** Re-asks a prompt — a stable callback, so memo holds across flushes. */
   onRegenerate: (text: string, attachments?: TurnAttachment[]) => void;
   speaker: string;
-  /** Main chat: the expert who produced this answer, shown visibly. */
-  expert?: AvatarExpert | null;
+  /** Main chat: the expert who produced this answer, shown visibly.
+   * Primitive props only — an object literal here breaks memo. */
+  expertName?: string | null;
+  expertIconName?: string | null;
+  expertIconUrl?: string | null;
+  expertColor?: string | null;
   /** Long press on a finished reply: Copy, Share and, where allowed, Regenerate and Branch. */
   onMenu: (target: MessageMenuTarget) => void;
   /** Starts or stops reading a reply aloud; absent when the server has no TTS. */
@@ -4744,18 +4822,18 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   return (
     <View style={styles.assistantBlock}>
       <SpeakerLabel label={speaker} header />
-      {expert ? (
+      {expertName ? (
         <View style={styles.expertLabelRow} testID="main-chat-answer-expert">
           <AgentAvatar
-            name={expert.name}
-            iconName={expert.iconName}
-            iconUrl={expert.iconUrl}
-            color={expert.color}
+            name={expertName}
+            iconName={expertIconName ?? null}
+            iconUrl={expertIconUrl ?? null}
+            color={expertColor ?? null}
             size={20}
             fallbackTextSecondary={t.textSecondary}
           />
           <Text style={[styles.expertLabelText, { color: t.textSecondary }]} numberOfLines={1}>
-            {expert.name}
+            {expertName}
           </Text>
         </View>
       ) : null}

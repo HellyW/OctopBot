@@ -46,10 +46,16 @@ export async function probeClipboardAttachment(): Promise<ClipboardPasteKind | n
   }
 }
 
-/** Fires when the pasteboard changes; returns the unsubscribe. */
-export function onClipboardChange(callback: () => void): () => void {
+/**
+ * Fires when the pasteboard changes, with what it now holds; returns the
+ * unsubscribe. The event already carries the content types, so callers can
+ * offer/hide paste without a second async probe racing the change.
+ */
+export function onClipboardChange(callback: (kind: ClipboardPasteKind | null) => void): () => void {
   try {
-    const subscription = Clipboard.addClipboardListener(() => callback());
+    const subscription = Clipboard.addClipboardListener(event => {
+      callback(event.contentTypes.includes(Clipboard.ContentType.IMAGE) ? 'image' : null);
+    });
     return () => subscription.remove();
   } catch {
     return () => undefined;

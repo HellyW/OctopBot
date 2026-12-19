@@ -49,9 +49,14 @@ export function PasteAttachmentButton({
       displayMode="iconAndLabel"
       style={styles.systemButton}
       onPress={data => {
-        if (data.type === 'image') {
-          haptics.impact('light');
+        haptics.impact('light');
+        if (data.type === 'image' && data.data) {
           onPasteImage(data.data);
+        } else {
+          // Mixed clipboards can hand over text/URL first (or the image
+          // load can fail natively and emit nothing usable): fall back to
+          // the explicit pasteboard read instead of swallowing the tap.
+          onPaste();
         }
       }}
     />

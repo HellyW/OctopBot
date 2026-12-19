@@ -2,6 +2,7 @@ import * as Clipboard from 'expo-clipboard';
 
 import {
   materializePastedImage,
+  onClipboardChange,
   probeClipboardAttachment,
   readClipboardAttachment,
 } from '../clipboard-attachment';
@@ -9,6 +10,7 @@ import {
 const written: { uri: string; bytes: Uint8Array }[] = [];
 
 jest.mock('expo-clipboard', () => ({
+  ContentType: { IMAGE: 'image', PLAIN_TEXT: 'plain-text', URL: 'url', HTML: 'html' },
   hasImageAsync: jest.fn(),
   getImageAsync: jest.fn(),
   getUrlAsync: jest.fn(),
@@ -108,5 +110,32 @@ describe('materializePastedImage', () => {
   it('rejects malformed image data', () => {
     expect(materializePastedImage('data:text/plain;base64,aGk=')).toBeNull();
     expect(materializePastedImage('')).toBeNull();
+  });
+});
+
+describe('onClipboardChange', () => {
+  beforeEach(() => {
+    jest.resetAllMocks();
+  });
+
+  it('reports image vs non-image from the event without probing', () => {
+    let listener: ((event: { contentTypes: string[] }) => void) | null = null;
+    const remove = jest.fn();
+    (clipboard.addClipboardListener as jest.Mock).mockImplementation((next: typeof listener) => {
+      listener = next;
+      return { remove };
+    });
+    const seen: (string | null)[] = [];
+    const unsubscribe = onClipboardChange(kind => seen.push(kind));
+    (listener as ((event: { contentTypes: string[] }) => void) | null)?.({
+      contentTypes: ['image', 'plain-text'],
+    });
+    (listener as ((event: { contentTypes: string[] }) => void) | null)?.({
+      contentTypes: ['plain-text'],
+    });
+    expect(seen).toEqual(['image', null]);
+    expect(clipboard.hasImageAsync).not.toHaveBeenCalled();
+    unsubscribe();
+    expect(remove).toHaveBeenCalledTimes(1);
   });
 });

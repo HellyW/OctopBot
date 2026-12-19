@@ -42,7 +42,7 @@ describe('createTokenBuffer', () => {
   });
 
   it('keeps the cadence inside the smooth-rendering window', () => {
-    expect(TOKEN_FLUSH_MS).toBeGreaterThanOrEqual(80);
-    expect(TOKEN_FLUSH_MS).toBeLessThanOrEqual(120);
+    expect(TOKEN_FLUSH_MS).toBeGreaterThanOrEqual(40);
+    expect(TOKEN_FLUSH_MS).toBeLessThanOrEqual(80);
   });
 });

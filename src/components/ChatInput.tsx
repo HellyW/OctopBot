@@ -55,12 +55,12 @@ interface ChatInputProps {
    */
   onSend?: (text: string, attachments?: TurnAttachment[]) => boolean | void;
   /** Leading + opens a source chooser, then calls this. Omit to hide the button. */
-  onPickImages?: (source: AttachSource) => void;
+  onPickImages?: (source: AttachSource) => void | Promise<boolean>;
   /**
    * The system paste control handed over image data (iOS). Omit and the
    * paste affordance reads the clipboard through `onPickImages('paste')`.
    */
-  onPasteImage?: (dataUri: string) => void;
+  onPasteImage?: (dataUri: string) => boolean | void;
   /** Chips above the field; the screen owns upload state. */
   pendingAttachments?: PendingAttachment[];
   onRemovePending?: (id: string) => void;
@@ -299,12 +299,18 @@ export function ChatInput({
   // the offer until the clipboard changes again.
   const [pasteOffered, setPasteOffered] = useState(false);
   const pasteDismissed = useRef(false);
+  // Monotonic probe token: a slow probe must not resurrect an offer the
+  // user dismissed (or the clipboard replaced) while it was in flight.
+  const pasteProbeSeq = useRef(0);
   const probePaste = () => {
     if (!onPickImages || pasteDismissed.current) {
       return;
     }
+    const seq = (pasteProbeSeq.current += 1);
     void probeClipboardAttachment().then(kind => {
-      setPasteOffered(kind === 'image' && !pasteDismissed.current);
+      if (seq === pasteProbeSeq.current && !pasteDismissed.current) {
+        setPasteOffered(kind === 'image');
+      }
     });
   };
   const probePasteRef = useRef(probePaste);
@@ -315,14 +321,19 @@ export function ChatInput({
     if (!onPickImages) {
       return undefined;
     }
+    // Probe on mount / when attaching becomes available too: copying a
+    // screenshot and then opening the chat is the common path, and it
+    // previously showed no shortcut until the field was focused.
+    probePasteRef.current();
     const appState = AppState.addEventListener('change', state => {
       if (state === 'active') {
         probePasteRef.current();
       }
     });
-    const unsubscribe = onClipboardChange(() => {
+    const unsubscribe = onClipboardChange(kind => {
       pasteDismissed.current = false;
-      probePasteRef.current();
+      pasteProbeSeq.current += 1;
+      setPasteOffered(kind === 'image');
     });
     return () => {
       appState.remove();
@@ -332,6 +343,7 @@ export function ChatInput({
   const showPasteOffer = pasteOffered && !!onPickImages && !voice.busy;
   const dismissPasteOffer = () => {
     pasteDismissed.current = true;
+    pasteProbeSeq.current += 1;
     setPasteOffered(false);
   };
 
@@ -546,16 +558,22 @@ export function ChatInput({
           <PasteAttachmentButton
             label={strings.attachments.pasteImage}
             onPasteImage={dataUri => {
-              dismissPasteOffer();
+              // Dismiss only once the image actually landed; a failed
+              // materialize keeps the shortcut for another try.
               if (onPasteImage) {
-                onPasteImage(dataUri);
+                if (onPasteImage(dataUri) !== false) {
+                  dismissPasteOffer();
+                }
               } else {
-                onPickImages?.('paste');
+                void Promise.resolve(onPickImages?.('paste')).then(ok => {
+                  if (ok !== false) dismissPasteOffer();
+                });
               }
             }}
             onPaste={() => {
-              dismissPasteOffer();
-              onPickImages?.('paste');
+              void Promise.resolve(onPickImages?.('paste')).then(ok => {
+                if (ok !== false) dismissPasteOffer();
+              });
             }}
           />
           <IconButton
@@ -576,7 +594,11 @@ export function ChatInput({
       ) : null}
       <View style={styles.bar}>
         {onPickImages || (menuItems && menuItems.length > 0) ? (
-          <AttachButton onPick={onPickImages} settings={menuItems} disabled={voice.busy} />
+          <AttachButton
+            onPick={onPickImages ? source => void onPickImages(source) : undefined}
+            settings={menuItems}
+            disabled={voice.busy}
+          />
         ) : null}
         <View style={[styles.inputWrap, SYSTEM_CHROME ? styles.inputWrapSystem : null]}>
           <TextInput

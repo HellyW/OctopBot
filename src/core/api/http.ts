@@ -56,6 +56,11 @@ const GET_RETRY_DELAY_MS = 400;
 export class HttpClient {
   private readonly options: Required<Pick<HttpClientOptions, 'timeoutMs'>> & HttpClientOptions;
 
+  /** Canonical server base URL (cache identity for roster/index scopes). */
+  get baseUrl(): string {
+    return this.options.baseUrl;
+  }
+
   constructor(options: HttpClientOptions) {
     // "https://host/octop/" + "/api/…" would request "//api/…", which some
     // proxies and redirects reject — one canonical base for every caller.

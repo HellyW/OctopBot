@@ -13,7 +13,7 @@ import {
   expertCreateFailure,
   type ExpertCreateFailure,
 } from '@/core/expert-create';
-import { useAuth } from '@/features/auth';
+import { invalidateAgentsCache, useAuth } from '@/features/auth';
 import { useI18n } from '@/i18n/I18nProvider';
 import { INPUT_TEXT_METRICS } from '@/platform/font-metrics';
 import { haptics } from '@/platform/haptics';
@@ -80,6 +80,7 @@ export function ExpertCreateSheet({
       if (stale()) {
         return;
       }
+      invalidateAgentsCache();
       haptics.notify('success');
       onCreated(created);
       dismiss();

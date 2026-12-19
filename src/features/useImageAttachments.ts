@@ -223,14 +223,14 @@ export function useImageAttachments(agentId: string) {
   );
 
   const pickAsync = useCallback(
-    async (source: AttachSource) => {
+    async (source: AttachSource): Promise<boolean> => {
       let picked: PickedImage[];
       try {
         if (source === 'paste') {
           const pasted = await readClipboardAttachment();
           if (!pasted) {
             alertProblem(strings.attachments.pasteEmpty);
-            return;
+            return false;
           }
           picked = [pasted];
         } else {
@@ -242,18 +242,21 @@ export function useImageAttachments(agentId: string) {
         } else {
           alertProblem(strings.attachments.unavailable);
         }
-        return;
+        return false;
       }
       await enqueue(picked, source === 'files' ? 'file' : 'image');
+      return picked.length > 0;
     },
     [alertPermissionDenied, alertProblem, enqueue, strings.attachments],
   );
 
-  /** Fire-and-forget for UI callbacks; problems surface as alerts. */
+  /**
+   * UI callbacks may ignore the result; the paste shortcut awaits it so a
+   * failed read keeps the offer on screen instead of dismissing into
+   * nothing. Problems surface as alerts either way.
+   */
   const pick = useCallback(
-    (source: AttachSource) => {
-      void pickAsync(source);
-    },
+    (source: AttachSource): Promise<boolean> => pickAsync(source),
     [pickAsync],
   );
 
@@ -262,13 +265,14 @@ export function useImageAttachments(agentId: string) {
    * joins the same upload flow as a picked photo.
    */
   const pasteImage = useCallback(
-    (dataUri: string) => {
+    (dataUri: string): boolean => {
       const file = materializePastedImage(dataUri);
       if (!file) {
         alertProblem(strings.attachments.pasteEmpty);
-        return;
+        return false;
       }
       void enqueue([file], 'image');
+      return true;
     },
     [alertProblem, enqueue, strings.attachments.pasteEmpty],
   );

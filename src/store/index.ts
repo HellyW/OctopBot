@@ -2,7 +2,14 @@
  * Zustand stores for shared app state.
  * Feature bootstraps in `src/features/` configure storage and run side effects.
  */
-export { useAuth, useAuthStore, fetchAgents, LoginFlowError, MfaRequiredError } from './auth-store';
+export {
+  useAuth,
+  useAuthStore,
+  fetchAgents,
+  invalidateAgentsCache,
+  LoginFlowError,
+  MfaRequiredError,
+} from './auth-store';
 export { useAppShell, useAppShellStore } from './app-shell-store';
 export { useSessionSocket, useSessionSocketStore } from './session-socket-store';
 export { useNotifications, useNotificationsStore } from './notifications-store';

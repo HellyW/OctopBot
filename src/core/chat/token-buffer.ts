@@ -2,8 +2,8 @@
  * Streamed-token coalescing for the thread screen.
  *
  * A model emits tokens far faster than markdown can re-parse a long reply,
- * so deltas collect here and flush on a fixed cadence (about ten paints a
- * second — smooth to read, cheap to render). The first delta of a turn
+ * so deltas collect here and flush on a short cadence (about twenty
+ * paints a second — Muse-smooth to read, still cheap to render). The first delta of a turn
  * flushes immediately so the reply starts painting without waiting out a
  * cadence tick, and `flush()` before any structural frame (done, error,
  * approval) puts the complete text on screen at once: the finished reply
@@ -11,7 +11,7 @@
  */
 
 /** Cadence between coalesced paints while a reply streams. */
-export const TOKEN_FLUSH_MS = 100;
+export const TOKEN_FLUSH_MS = 50;
 
 export interface TokenBuffer {
   /**

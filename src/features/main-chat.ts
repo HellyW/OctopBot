@@ -56,6 +56,17 @@ import {
   type RoutingIndex,
 } from '@/core/main-chat-index';
 import { readDataCache, writeDataCache } from '@/platform/data-cache';
+import {
+  embedTexts,
+  embeddingLanguageFor,
+  warmSemanticEmbeddings,
+} from '@/platform/semantic-embedding';
+import {
+  narrowRouterCandidates,
+  rankSemanticExperts,
+  semanticRouteDecision,
+  type SemanticExpertScore,
+} from '@/core/semantic-routing';
 import { readDurable, writeDurable } from '@/platform/durable-store';
 
 const MAIN_THREAD_KEY = 'main-chat.thread';
@@ -239,7 +250,6 @@ export function savePendingRouted(scope: string | null, pending: PendingRouted |
 const ROUTING_INDEX_KEY = 'main-chat.routing-index';
 const ROUTING_INDEX_TTL_MS = 10 * 60_000;
 const indexMemory = new Map<string, RoutingIndex>();
-const indexInFlight = new Map<string, Promise<RoutingIndex>>();
 const indexWrites = new Map<string, Promise<void>>();
 
 async function mapLimit<T, R>(
@@ -457,9 +467,6 @@ export function ensureRoutingIndex(
   agents: AgentSummary[],
   mainThreadId: string | null,
 ): Promise<RoutingIndex> {
-  const key = scope ?? `memory:${agents.map(agent => agent.agent_id).join(',')}`;
-  const pending = indexInFlight.get(key);
-  if (pending) return pending;
   const run = (async (): Promise<RoutingIndex> => {
     let previous = scope ? (indexMemory.get(scope) ?? null) : null;
     if (!previous && scope) {
@@ -471,26 +478,82 @@ export function ensureRoutingIndex(
       previous !== null &&
       previous.experts.length === Math.min(agents.length, ROUTING_INDEX_MAX_EXPERTS) &&
       previous.experts.every(expert => rosterIds.has(expert.agentId));
-    if (
-      previous &&
+    const fresh =
+      previous !== null &&
       rosterMatches &&
       previous.complete &&
-      Date.now() - previous.refreshedAt < ROUTING_INDEX_TTL_MS
-    ) {
+      Date.now() - previous.refreshedAt < ROUTING_INDEX_TTL_MS;
+    if (previous && !fresh) {
+      // Stale-while-revalidate: a send must never wait on a full index
+      // refresh (per-expert list+welcome, up to 240 history reads) just
+      // because the TTL lapsed or one history read failed last time.
+      // Route on the previous index now; the refresh lands for the next
+      // message. Roster drift is patched synchronously below so a new
+      // expert is still routable and a deleted one is not.
+      refreshRoutingIndexInBackground(http, scope, agents, mainThreadId, previous);
+      return withRosterProfiles(previous, agents);
+    }
+    if (previous && fresh) {
       return previous;
     }
     return refreshRoutingIndex(http, scope, agents, mainThreadId, previous);
-  })().finally(() => {
-    indexInFlight.delete(key);
-  });
-  indexInFlight.set(key, run);
+  })();
   return run;
+}
+
+const indexRefreshInFlight = new Set<string>();
+
+function refreshRoutingIndexInBackground(
+  http: HttpClient,
+  scope: string | null,
+  agents: AgentSummary[],
+  mainThreadId: string | null,
+  previous: RoutingIndex,
+): void {
+  const key = scope ?? 'memory';
+  if (indexRefreshInFlight.has(key)) return;
+  indexRefreshInFlight.add(key);
+  void refreshRoutingIndex(http, scope, agents, mainThreadId, previous)
+    .catch(() => undefined)
+    .finally(() => {
+      indexRefreshInFlight.delete(key);
+    });
+}
+
+/** Previous index patched to the current roster without any network. */
+function withRosterProfiles(index: RoutingIndex, agents: AgentSummary[]): RoutingIndex {
+  const roster = new Map(agents.map(agent => [agent.agent_id, agent]));
+  const experts = index.experts
+    .filter(expert => roster.has(expert.agentId))
+    .map(expert => {
+      const agent = roster.get(expert.agentId) as AgentSummary;
+      return { ...expert, name: agent.name, description: agent.description, kind: agent.kind };
+    });
+  const known = new Set(experts.map(expert => expert.agentId));
+  for (const agent of agents.slice(0, ROUTING_INDEX_MAX_EXPERTS)) {
+    if (!known.has(agent.agent_id)) {
+      experts.push({
+        agentId: agent.agent_id,
+        name: agent.name,
+        description: agent.description,
+        kind: agent.kind,
+        capabilities: capabilitySignals(agent, null),
+        topics: [],
+        threadCount: 0,
+        lastActiveAt: 0,
+        threads: [],
+      });
+    }
+  }
+  return { ...index, experts };
 }
 
 /**
  * Fire-and-forget initialization: entering the main chat梳理 all experts
  * and conversations in the background so the first send already routes on
- * the full index instead of paying the build inline.
+ * the full index instead of paying the build inline. Also pre-embeds the
+ * expert profiles (and triggers the one-time system asset download) so
+ * semantic recall on the send path only embeds the message itself.
  */
 export function warmMainChatRoutingIndex(
   http: HttpClient,
@@ -498,7 +561,71 @@ export function warmMainChatRoutingIndex(
   agents: AgentSummary[],
   mainThreadId: string | null,
 ): void {
-  void ensureRoutingIndex(http, scope, agents, mainThreadId).catch(() => undefined);
+  void ensureRoutingIndex(http, scope, agents, mainThreadId)
+    .then(index => {
+      const profiles = index.experts.map(expertProfileText);
+      warmSemanticEmbeddings(profiles, 'zh');
+      warmSemanticEmbeddings(profiles, 'en');
+    })
+    .catch(() => undefined);
+}
+
+function expertProfileText(expert: IndexedExpert): string {
+  return [
+    expert.name,
+    expert.description ?? '',
+    ...expert.capabilities.slice(0, 6),
+    expert.topics.join(' '),
+  ]
+    .join(' ')
+    .slice(0, 512);
+}
+
+function threadProfileText(thread: IndexedThread): string {
+  return `${thread.title} ${thread.summary} ${thread.keywords.join(' ')}`.slice(0, 512);
+}
+
+/**
+ * Semantic recall over the local index. Returns null when embeddings are
+ * unavailable (non-iOS, assets pending, timeout) — routing then behaves
+ * exactly as before. Profile/thread vectors come from the in-memory
+ * cache after warm-up, so the only fresh embedding is the message.
+ */
+async function semanticRecall(
+  message: string,
+  index: RoutingIndex,
+): Promise<SemanticExpertScore[] | null> {
+  const language = embeddingLanguageFor(message);
+  const experts = index.experts.slice(0, ROUTING_INDEX_MAX_EXPERTS);
+  const threadRows = experts.map(expert =>
+    expert.threads
+      .filter(thread => thread.hasMessages && (thread.title || thread.summary))
+      .slice(0, 6),
+  );
+  const texts = [
+    message.slice(0, 512),
+    ...experts.map(expertProfileText),
+    ...threadRows.flat().map(threadProfileText),
+  ];
+  const vectors = await embedTexts(texts, language).catch(() => null);
+  if (!vectors || vectors.length !== texts.length) return null;
+  const messageVector = vectors[0];
+  let at = 1 + experts.length;
+  return rankSemanticExperts(
+    messageVector,
+    experts.map((expert, expertAt) => {
+      const threads = threadRows[expertAt].map(thread => {
+        const vector = vectors[at];
+        at += 1;
+        return { threadId: thread.threadId, title: thread.title, vector };
+      });
+      return {
+        agentId: expert.agentId,
+        profileVector: vectors[1 + expertAt],
+        threads,
+      };
+    }),
+  );
 }
 
 /**
@@ -601,6 +728,13 @@ export interface ExpertTurnOptions {
   registerCancel?: (cancel: () => void) => void;
   /** Give up after this long (router turns); unset = wait for the turn. */
   timeoutMs?: number;
+  /**
+   * Router turns only: once the accumulated text satisfies this predicate
+   * (the classification JSON object has closed), finish immediately and
+   * cancel the turn instead of waiting for the model's wind-down and the
+   * terminal frame — the parse result is identical either way.
+   */
+  earlyFinish?: (text: string) => boolean;
 }
 
 /**
@@ -642,6 +776,10 @@ function expertTurn(options: ExpertTurnOptions, send: boolean): Promise<ExpertTu
         options.onFrame?.(frame);
         if (frame.type === 'token' && typeof frame.content === 'string') {
           text += frame.content;
+          if (options.earlyFinish?.(text)) {
+            socket.cancel(options.threadId);
+            finish({ hitlPaused: false, failed: false, errorMessage: null });
+          }
         } else if (frame.type === 'thread_title' && typeof frame.title === 'string') {
           threadTitle = frame.title;
         } else if (frame.type === 'hitl_required') {
@@ -709,23 +847,32 @@ function expertTurn(options: ExpertTurnOptions, send: boolean): Promise<ExpertTu
     }
 
     socket.subscribe(options.threadId);
+    const sendTurn = (): boolean =>
+      !send ||
+      settled ||
+      socket.sendUserTurn({
+        ...options.turnFields,
+        text: options.text,
+        thread_id: options.threadId,
+        attachments: options.attachments,
+      });
     void socket
       .connect()
-      .then(() => {
-        if (
-          send &&
-          !settled &&
-          !socket.sendUserTurn({
-            ...options.turnFields,
-            text: options.text,
-            thread_id: options.threadId,
-            attachments: options.attachments,
-          })
-        ) {
-          finish({ hitlPaused: false, failed: true, errorMessage: null });
+      .then(async () => {
+        if (sendTurn()) return;
+        // The frame never left the phone, so riding out a brief reconnect
+        // and sending once more cannot duplicate the turn.
+        if (await socket.waitUntilOpen(5_000)) {
+          if (sendTurn()) return;
         }
+        finish({ hitlPaused: false, failed: true, errorMessage: null });
       })
-      .catch(() => {
+      .catch(async () => {
+        // ChatSocket keeps retrying in the background after a refused
+        // first handshake; give it a short window before failing the turn.
+        if (!settled && (await socket.waitUntilOpen(5_000)) && sendTurn()) {
+          return;
+        }
         finish({ hitlPaused: false, failed: true, errorMessage: null });
       });
   });
@@ -752,11 +899,15 @@ async function classifyWithDefaultExpert(
 ): Promise<MainChatRouteDecision | null> {
   const threads = new ThreadsApi(deps.http);
   let routerThreadId: string | null = null;
+  let titleUpdate: Promise<void> = Promise.resolve();
   try {
     const created = await threads.create(defaultAgentId);
     routerThreadId = created.thread_id;
-    await threads
+    // Title is only a machinery marker for drawer/index filtering; it
+    // must not serialize ahead of the classification turn.
+    titleUpdate = threads
       .update(defaultAgentId, routerThreadId, { title: MAIN_CHAT_ROUTER_THREAD_TITLE })
+      .then(() => undefined)
       .catch(() => undefined);
     const result = await runExpertTurn({
       baseUrl: deps.baseUrl,
@@ -772,6 +923,9 @@ async function classifyWithDefaultExpert(
       turnFields: { conversation_mode: 'ask' },
       timeoutMs: ROUTER_TIMEOUT_MS,
       registerCancel: deps.registerCancel,
+      // The decision is complete the moment the JSON object closes;
+      // waiting for done/title frames is pure first-token latency.
+      earlyFinish: text => parseRouterDecision(text, candidates) !== null,
     });
     if (result.failed || result.hitlPaused) {
       return null;
@@ -784,11 +938,40 @@ async function classifyWithDefaultExpert(
     return null;
   } finally {
     if (routerThreadId) {
-      // Awaited (bounded by the http timeout) so router threads do not pile
-      // up when the app is killed right after routing.
-      await threads.removeQuietly(defaultAgentId, routerThreadId);
+      // Cleanup leaves the critical path: forwarding to the chosen expert
+      // starts now, deletion settles in the background. Router threads
+      // are filtered from drawer/index, and the next classification
+      // sweeps any that a killed app left behind.
+      const threadId = routerThreadId;
+      void titleUpdate.then(() => threads.removeQuietly(defaultAgentId, threadId));
+      sweepRouterThreads(deps.http, defaultAgentId, threadId);
     }
   }
+}
+
+const routerSweeps = new Set<string>();
+
+/** Deletes leftover router threads (killed app, failed delete) off-path. */
+function sweepRouterThreads(http: HttpClient, agentId: string, keepThreadId: string): void {
+  if (routerSweeps.has(agentId)) return;
+  routerSweeps.add(agentId);
+  const threads = new ThreadsApi(http);
+  void threads
+    .list(agentId, 50)
+    .then(rows =>
+      Promise.all(
+        rows
+          .filter(
+            row =>
+              row.thread_id !== keepThreadId && row.title?.trim() === MAIN_CHAT_ROUTER_THREAD_TITLE,
+          )
+          .map(row => threads.removeQuietly(agentId, row.thread_id)),
+      ),
+    )
+    .catch(() => undefined)
+    .finally(() => {
+      routerSweeps.delete(agentId);
+    });
 }
 
 export interface RoutedTarget {
@@ -913,15 +1096,58 @@ export async function routeMainChatMessage(
     );
   } else if (candidates.length > 1) {
     // Strong local match skips the classification turn (latency + tokens).
-    decision =
-      confidentHeuristicRoute(input.message, candidates, input.defaultExpert.agent_id) ??
-      (await classifyWithDefaultExpert(
-        deps,
-        input.defaultExpert.agent_id,
-        input.message,
-        candidates,
-        input.transcript,
-      ));
+    decision = confidentHeuristicRoute(input.message, candidates, input.defaultExpert.agent_id);
+    if (!decision) {
+      // Semantic recall (iOS system embeddings) understands synonyms the
+      // keyword index misses. A strict-gated match skips classification;
+      // otherwise it only narrows the roster the classifier must read —
+      // shorter prompt, faster first token, fewer distractors.
+      const semantic = await semanticRecall(input.message, index).catch(() => null);
+      if (semantic) {
+        // Offer each expert's best semantic conversations as reuse
+        // candidates too: keyword filtering alone would hide a synonym
+        // continuation the embeddings just found.
+        for (const row of semantic) {
+          const candidate = candidates.find(item => item.agentId === row.agentId);
+          const expert = index.experts.find(item => item.agentId === row.agentId);
+          if (!candidate || !expert) continue;
+          for (const threadScore of row.threads.slice(0, 2)) {
+            if (candidate.threads.some(thread => thread.threadId === threadScore.threadId)) {
+              continue;
+            }
+            const thread = expert.threads.find(item => item.threadId === threadScore.threadId);
+            if (thread) {
+              candidate.threads.push({
+                threadId: thread.threadId,
+                title: thread.title || thread.summary.slice(0, 40),
+                summary: thread.summary || undefined,
+                keywords: thread.keywords,
+                lastActiveAt: thread.lastActiveAt || undefined,
+                pinned: thread.pinned || undefined,
+              });
+            }
+          }
+        }
+        decision = semanticRouteDecision(
+          semantic,
+          candidates,
+          input.defaultExpert.agent_id,
+          heuristicRoute(input.message, candidates, input.defaultExpert.agent_id),
+        );
+      }
+      if (!decision) {
+        const narrowed = semantic
+          ? narrowRouterCandidates(candidates, semantic, input.defaultExpert.agent_id)
+          : candidates;
+        decision = await classifyWithDefaultExpert(
+          deps,
+          input.defaultExpert.agent_id,
+          input.message,
+          narrowed,
+          input.transcript,
+        );
+      }
+    }
   }
   decision ??= heuristicRoute(input.message, candidates, input.defaultExpert.agent_id);
   // Explainable label even when the classifier/heuristic gave no reason:

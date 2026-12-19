@@ -375,15 +375,57 @@ export function useAuth(): AuthValue {
 
 /**
  * Agents fetch helper shared by the shell (drawer groups, home, experts).
+ *
+ * Roster reads sit on the main-chat send path, where a network round-trip
+ * before routing is pure first-token latency. Reads are therefore
+ * stale-while-revalidate: a cached roster younger than `freshMs` returns
+ * as-is, an older one returns immediately while one background refresh
+ * updates it, and concurrent callers share a single in-flight request.
+ * Callers that must see a just-created expert pass `force: true`.
  */
+const agentsCache = new Map<string, { at: number; agents: AgentSummary[] }>();
+const agentsInFlight = new Map<string, Promise<AgentSummary[]>>();
+export const AGENTS_FRESH_MS = 30_000;
+export const AGENTS_STALE_MS = 10 * 60_000;
+
+export function invalidateAgentsCache(): void {
+  agentsCache.clear();
+}
+
 export async function fetchAgents(
   httpClient: HttpClient,
-  user?: Pick<OctopUser, 'role' | 'permissions'> | null,
+  user?: Pick<OctopUser, 'id' | 'role' | 'permissions'> | null,
+  options: { force?: boolean; freshMs?: number } = {},
 ): Promise<AgentSummary[]> {
-  const local = await new AgentsApi(httpClient).list();
-  if (!canListBridgeExperts(user)) {
-    return local;
+  const key = `${httpClient.baseUrl}|${user?.id ?? ''}|${user?.role ?? ''}|${(user?.permissions ?? []).join(',')}`;
+  const load = (): Promise<AgentSummary[]> => {
+    const pending = agentsInFlight.get(key);
+    if (pending) return pending;
+    const run = (async (): Promise<AgentSummary[]> => {
+      const local = await new AgentsApi(httpClient).list();
+      const agents = canListBridgeExperts(user)
+        ? mergeAgentRosters(local, await fetchBridgeRoster(httpClient))
+        : local;
+      agentsCache.set(key, { at: Date.now(), agents });
+      return agents;
+    })().finally(() => {
+      agentsInFlight.delete(key);
+    });
+    agentsInFlight.set(key, run);
+    return run;
+  };
+  if (!options.force) {
+    const cached = agentsCache.get(key);
+    if (cached) {
+      const age = Date.now() - cached.at;
+      if (age < (options.freshMs ?? AGENTS_FRESH_MS)) {
+        return cached.agents;
+      }
+      if (age < AGENTS_STALE_MS) {
+        void load().catch(() => undefined);
+        return cached.agents;
+      }
+    }
   }
-  const remote = await fetchBridgeRoster(httpClient);
-  return mergeAgentRosters(local, remote);
+  return load();
 }
