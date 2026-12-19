@@ -86,6 +86,21 @@ export type ChatTurn =
       citations?: KnowledgeCitation[];
     }
   | {
+      /** Main-chat routing notice: which expert/conversation took the message. */
+      kind: 'route';
+      id: string;
+      agentId: string;
+      agentName: string;
+      iconName?: string | null;
+      iconUrl?: string | null;
+      color?: string | null;
+      threadId: string;
+      threadTitle: string;
+      /** True when an existing conversation was reused, false for a new one. */
+      reused: boolean;
+      at?: number;
+    }
+  | {
       kind: 'error';
       id: string;
       text: string;
@@ -203,6 +218,19 @@ export type ChatTurnAction =
       retryAttachments?: TurnAttachment[];
     }
   | { type: 'clearRetry'; retryText: string }
+  | {
+      /** Main chat assigned the message; the reply streams in after this row. */
+      type: 'routeNotice';
+      agentId: string;
+      agentName: string;
+      iconName?: string | null;
+      iconUrl?: string | null;
+      color?: string | null;
+      threadId: string;
+      threadTitle: string;
+      reused: boolean;
+      at?: number;
+    }
   | { type: 'stopRequested' }
   | { type: 'stopTimedOut'; message: string }
   | { type: 'flushTokens'; delta: string; at?: number }
@@ -597,6 +625,9 @@ function turnContentKey(turn: ChatTurn): string {
   if (turn.kind === 'hitl') {
     return `hitl:${turn.pendingId}`;
   }
+  if (turn.kind === 'route') {
+    return `route:${turn.agentId}:${turn.threadId}:${turn.at ?? ''}`;
+  }
   if (turn.kind === 'user') {
     const files = (turn.attachments ?? []).map(a => a.workspace_path).join(',');
     return `user:${turn.text}:${files}`;
@@ -772,6 +803,32 @@ export function reduceChatTurn(state: ChatTurnState, action: ChatTurnAction): Ch
         streaming: liveBusy ? state.streaming || remoteStreaming : remoteStreaming,
         busy: liveBusy || remoteStreaming || hitl !== null,
         stopRequested: liveBusy ? state.stopRequested : false,
+      };
+    }
+
+    case 'routeNotice': {
+      const { id, idSeq } = nextId(state, 'r');
+      return {
+        ...state,
+        idSeq,
+        busy: true,
+        streaming: true,
+        turns: [
+          ...state.turns,
+          {
+            kind: 'route',
+            id,
+            agentId: action.agentId,
+            agentName: action.agentName,
+            iconName: action.iconName ?? null,
+            iconUrl: action.iconUrl ?? null,
+            color: action.color ?? null,
+            threadId: action.threadId,
+            threadTitle: action.threadTitle,
+            reused: action.reused,
+            at: action.at,
+          },
+        ],
       };
     }
 

@@ -16,8 +16,8 @@ import {
   type ChatTextSize,
   type SpeechSpeed,
 } from '@/core/chat-preferences';
-import type { ActiveVoice, VoiceProvider } from '@/core/api/types';
-import { useAuth } from '@/features/auth';
+import type { ActiveVoice, AgentSummary, VoiceProvider } from '@/core/api/types';
+import { fetchAgents, useAuth } from '@/features/auth';
 import { useAppLock } from '@/features/app-lock-context';
 import type { AppRelease } from '@/core/update-check';
 import { checkForUpdate, downloadUrlFor } from '@/platform/app-update';
@@ -82,6 +82,24 @@ export function SettingsScreen() {
   const { waitSettled } = useTransitionGate(navigation);
 
   const [voiceProviders, setVoiceProviders] = useState<VoiceProvider[]>([]);
+  // Roster for the default main-chat expert picker.
+  const [agents, setAgents] = useState<AgentSummary[]>([]);
+  useEffect(() => {
+    if (!user) {
+      return;
+    }
+    let cancelled = false;
+    void fetchAgents(httpClient, user)
+      .then(rows => {
+        if (!cancelled) {
+          setAgents(rows);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [httpClient, user]);
   const [activeVoice, setActiveVoice] = useState<ActiveVoice>({
     stt: BROWSER_STT,
     tts: BROWSER_STT,
@@ -388,6 +406,48 @@ export function SettingsScreen() {
               last
               testID="settings-expand-thinking"
             />
+          </SettingsSection>
+
+          <SettingsSection
+            title={strings.settings.mainChatTitle}
+            footer={`${strings.settings.mainChatFooter}\n${strings.settings.mainChatExpert}：${strings.settings.mainChatExpertHint}`}
+          >
+            <SettingsSwitchRow
+              title={strings.settings.mainChatEnabled}
+              value={chatPreferences.mainChatEnabled}
+              onValueChange={next => {
+                haptics.selection();
+                chatPreferences.update({ mainChatEnabled: next });
+              }}
+              last={!chatPreferences.mainChatEnabled}
+              testID="settings-main-chat-enabled"
+            />
+            {chatPreferences.mainChatEnabled ? (
+              <>
+                <SettingsRow
+                  title={strings.settings.mainChatExpertAuto}
+                  selected={chatPreferences.mainChatExpertId === null}
+                  testID="settings-main-chat-expert-auto"
+                  onPress={() => {
+                    haptics.selection();
+                    chatPreferences.update({ mainChatExpertId: null });
+                  }}
+                />
+                {agents.map((agent, index) => (
+                  <SettingsRow
+                    key={agent.agent_id}
+                    title={agent.name}
+                    selected={chatPreferences.mainChatExpertId === agent.agent_id}
+                    last={index === agents.length - 1}
+                    testID={`settings-main-chat-expert-${agent.agent_id}`}
+                    onPress={() => {
+                      haptics.selection();
+                      chatPreferences.update({ mainChatExpertId: agent.agent_id });
+                    }}
+                  />
+                ))}
+              </>
+            ) : null}
           </SettingsSection>
 
           <SettingsSection

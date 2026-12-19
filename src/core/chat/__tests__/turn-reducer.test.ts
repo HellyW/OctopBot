@@ -94,12 +94,9 @@ describe('reduceChatTurn', () => {
       threadId: 't-1',
       turns: history,
     });
-    expect(state.turns.map(t => (t.kind === 'hitl' ? t.summary : t.text))).toEqual([
-      'older',
-      'reply',
-      'live',
-      'partial',
-    ]);
+    expect(
+      state.turns.map(t => (t.kind === 'hitl' ? t.summary : 'text' in t ? t.text : '')),
+    ).toEqual(['older', 'reply', 'live', 'partial']);
   });
 
   it('ignores stale history for another thread', () => {
@@ -200,7 +197,9 @@ describe('mergeHistoryTurns', () => {
       { kind: 'assistant', id: '2', text: 'b' },
     ];
     expect(
-      mergeHistoryTurns(live, history).map(t => (t.kind === 'hitl' ? t.summary : t.text)),
+      mergeHistoryTurns(live, history).map(t =>
+        t.kind === 'hitl' ? t.summary : 'text' in t ? t.text : '',
+      ),
     ).toEqual(['a', 'b']);
   });
 });

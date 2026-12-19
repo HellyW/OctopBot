@@ -78,6 +78,16 @@ const zh = {
     chooseExpert: '选择专家',
     chooseExpertHint: '选择后，新对话由这位专家来回答',
   },
+  mainChat: {
+    title: '主聊',
+    greeting: '有什么需要帮忙的？',
+    hint: '直接发消息，会自动分配给合适的专家',
+    routing: '正在分配专家…',
+    routedTo: (expert: string, thread: string, reused: boolean) =>
+      reused ? `已分配给 ${expert} · 继续「${thread}」` : `已分配给 ${expert} · 新对话`,
+    openThread: '打开这条对话',
+    routeFailed: '分配失败，请重试',
+  },
   chat: {
     agentName: '通用助手',
     speakerYou: '你',
@@ -323,6 +333,13 @@ const zh = {
     textSize: '文字大小',
     textSizeNames: { standard: '标准', large: '较大', larger: '更大' },
     chatFooter: '回复开始、完成或需要你确认时轻微震动，仅在对话页面打开时生效。',
+    mainChatTitle: '主聊',
+    mainChatEnabled: '只有一个主聊',
+    mainChatFooter:
+      '开启后，对话入口只有一个主聊：消息由默认专家判断后自动分配给合适的专家，有类似对话就继续那条对话，没有就新开。关闭后恢复为每条对话先选专家。',
+    mainChatExpert: '默认主聊专家',
+    mainChatExpertHint: '负责判断消息该分配给谁，并回答没有更合适专家的问题。',
+    mainChatExpertAuto: '自动（通用助手）',
     textSizeFooter: '调整对话消息的文字大小，会叠加系统字号设置。',
     readAloudTitle: '朗读',
     readRepliesAloud: '自动朗读回复',
@@ -1339,6 +1356,18 @@ const en: Dict = {
     chooseExpert: 'Choose an expert',
     chooseExpertHint: 'New conversations are answered by the expert you pick',
   },
+  mainChat: {
+    title: 'Main chat',
+    greeting: 'How can I help?',
+    hint: 'Just send a message — it goes to the right expert automatically',
+    routing: 'Assigning an expert…',
+    routedTo: (expert: string, thread: string, reused: boolean) =>
+      reused
+        ? `Assigned to ${expert} · continuing “${thread}”`
+        : `Assigned to ${expert} · new conversation`,
+    openThread: 'Open this conversation',
+    routeFailed: 'Could not assign an expert — try again',
+  },
   chat: {
     agentName: 'General assistant',
     speakerYou: 'You',
@@ -1595,6 +1624,14 @@ const en: Dict = {
     textSizeNames: { standard: 'Standard', large: 'Large', larger: 'Larger' },
     chatFooter:
       'A light haptic when a reply starts, finishes or needs your decision, only while the conversation is on screen.',
+    mainChatTitle: 'Main chat',
+    mainChatEnabled: 'One main chat',
+    mainChatFooter:
+      'With this on, there is a single main chat: the default expert assigns each message to the right expert, continuing a similar conversation when one exists and opening a new one otherwise. Off restores picking an expert per conversation.',
+    mainChatExpert: 'Default main-chat expert',
+    mainChatExpertHint:
+      'Decides who each message goes to, and answers whatever no other expert fits.',
+    mainChatExpertAuto: 'Automatic (general assistant)',
     textSizeFooter: 'Sets the size of message text, on top of the system text size.',
     readAloudTitle: 'Read aloud',
     readRepliesAloud: 'Read replies aloud',

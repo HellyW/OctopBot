@@ -42,6 +42,7 @@ import Markdown from 'react-native-markdown-display';
 import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
 import { useTabBarFootprint } from '@/platform/tab-bar';
 import { ChatInput, type ChatInputHandle } from '@/components/ChatInput';
+import { AgentAvatar } from '@/components/AgentAvatar';
 import { AgentRuntimeBanner } from '@/components/AgentRuntimeBanner';
 import { ChatSkeleton, EmptyState } from '@/components/ListStates';
 import {
@@ -148,7 +149,7 @@ import {
   showPlanReady,
 } from '@/core/composer/conversation-mode';
 import { useAppShell } from '@/features/app-shell';
-import { useAuth } from '@/features/auth';
+import { fetchAgents, useAuth } from '@/features/auth';
 import { useChatPreferences } from '@/features/chat-preferences-context';
 import { useAgentRuntime } from '@/features/useAgentRuntime';
 import { HitlCallSummary, HitlPolicyNotice, HitlSessionChoices } from '@/features/chat-hitl';
@@ -156,6 +157,14 @@ import { HitlQuestionStepper } from '@/features/chat-question-card';
 import { useNotifications } from '@/features/notifications-context';
 import { useDeviceTools } from '@/features/device-tools-context';
 import { markFreshChatRise } from '@/features/chat-entry';
+import {
+  loadMainChatTranscript,
+  resolveDefaultExpert,
+  routeMainChatMessage,
+  runExpertTurn,
+  saveMainChatTranscript,
+} from '@/features/main-chat';
+import { appendMainChatEntry, mainChatEntriesToTurns, type MainChatEntry } from '@/core/main-chat';
 import { takeChatHandoff } from '@/features/chat-handoff';
 import { useImageAttachments } from '@/features/useImageAttachments';
 import { useThreadShare } from '@/features/useThreadShare';
@@ -312,7 +321,10 @@ export default function ThreadScreen() {
     prompt?: string;
     handoff?: string;
     call?: string;
+    /** `1` = the one main chat: messages route to experts per message. */
+    main?: string;
   }>();
+  const mainChat = params.main === '1';
   const internalPrompt =
     typeof params.prompt === 'string' && params.prompt.trim().length > 0 ? params.prompt : null;
   // Consume once so remount / StrictMode cannot re-send the home handoff.
@@ -530,6 +542,16 @@ export default function ThreadScreen() {
   const [now, setNow] = useState(Date.now);
   const socketRef = useRef<ChatSocket | null>(null);
   const threadRef = useRef<string | null>(null);
+  // Main chat: the locally recorded routed exchanges (its history), the
+  // expert/thread the current message was assigned to, and its stop switch.
+  const mainTranscriptRef = useRef<MainChatEntry[]>([]);
+  const routedRef = useRef<{ agentId: string; threadId: string; entryId: string } | null>(null);
+  const routedCancelRef = useRef<(() => void) | null>(null);
+  const routeCancelledRef = useRef(false);
+  const [mainRouting, setMainRouting] = useState(false);
+  const routeAndSendRef = useRef<
+    ((text: string, attachments?: TurnAttachment[], at?: number) => void) | null
+  >(null);
   // Model + thinking for this conversation: the chat home's pick for a new
   // one, the thread's sticky choice for an existing one.
   const composerContext = useComposerContext({
@@ -1106,7 +1128,12 @@ export default function ThreadScreen() {
     // newest page, which carries the server state and the latest trace.
     const applyHistory = (threadId: string, page: HistorySnapshot, rows: HistoryMessage[]) => {
       historyRowsRef.current = rows;
-      const replay = replayTurnsFromHistory(agentId, rows);
+      const replay = mainChat
+        ? [
+            ...replayTurnsFromHistory(agentId, rows),
+            ...mainChatEntriesToTurns(mainTranscriptRef.current),
+          ]
+        : replayTurnsFromHistory(agentId, rows);
       // A refresh identical to what is on screen (the cache was current)
       // keeps the current turn objects: nothing re-renders or moves.
       const turns =
@@ -1197,6 +1224,14 @@ export default function ThreadScreen() {
         const cacheRead = historyScope
           ? readDataCache<unknown>(historyScope, historyCacheKey(agentId, threadId))
           : Promise.resolve(null);
+        if (mainChat) {
+          // The main chat's history is the local routed-exchange record;
+          // read it before any history snapshot renders.
+          mainTranscriptRef.current = await loadMainChatTranscript(historyScope);
+          if (disposed) {
+            return null;
+          }
+        }
         // The snapshot must be taken at (or after) settle: subscribing
         // happens right after the fetch below, so history then covers
         // everything streamed during the push. waitSettled resolves
@@ -1392,6 +1427,12 @@ export default function ThreadScreen() {
       text: string,
       attachments: TurnAttachment[] | undefined,
     ): Promise<void> => {
+      if (mainChat) {
+        // Main chat: never send on this thread — route to an expert instead.
+        await ensureThread();
+        routeAndSendRef.current?.(text, attachments);
+        return;
+      }
       const threadId = await ensureThread();
       if (disposed) {
         return;
@@ -1580,11 +1621,158 @@ export default function ThreadScreen() {
     return at;
   }, []);
 
+  /**
+   * Main chat send: classify with the default expert, show who took the
+   * message (avatar + name + conversation, tappable), stream that expert's
+   * reply here, and record the exchange locally — the main thread's server
+   * history never sees routed turns.
+   */
+  const routeAndSend = async (
+    text: string,
+    attachments?: TurnAttachment[],
+    at: number = Date.now(),
+  ): Promise<void> => {
+    if (!baseUrl || !user) {
+      dispatch({
+        type: 'sendFailed',
+        message: stringsRef.current.mainChat.routeFailed,
+        retryText: text,
+        retryAttachments: attachments,
+      });
+      return;
+    }
+    routeCancelledRef.current = false;
+    setMainRouting(true);
+    const scope = cacheScope(baseUrl, user.id);
+    try {
+      if (mainTranscriptRef.current.length === 0) {
+        mainTranscriptRef.current = await loadMainChatTranscript(scope);
+      }
+      const agents = await fetchAgents(httpClientRef.current, user);
+      const fallback =
+        resolveDefaultExpert(agents, chatPreferences.mainChatExpertId) ??
+        agents.find(agent => agent.agent_id === agentId) ??
+        null;
+      if (!fallback) {
+        throw new Error('no experts');
+      }
+      const target = await routeMainChatMessage(
+        { http: httpClientRef.current, baseUrl, token: () => tokenRef.current },
+        {
+          message: text,
+          agents,
+          defaultExpert: fallback,
+          mainThreadId: threadRef.current ?? existingThreadId,
+          transcript: mainTranscriptRef.current,
+          hasAttachments: (attachments?.length ?? 0) > 0,
+        },
+      );
+      if (routeCancelledRef.current) {
+        dispatch({
+          type: 'sendFailed',
+          message: stringsRef.current.chat.stopTimedOut,
+          retryText: text,
+          retryAttachments: attachments,
+        });
+        return;
+      }
+      const entryId = `mc-${at}-${Math.random().toString(36).slice(2, 8)}`;
+      routedRef.current = { agentId: target.expert.agent_id, threadId: target.threadId, entryId };
+      dispatch({
+        type: 'routeNotice',
+        agentId: target.expert.agent_id,
+        agentName: target.expert.name,
+        iconName: target.expert.icon_name,
+        iconUrl: target.expert.icon_url,
+        color: target.expert.color,
+        threadId: target.threadId,
+        threadTitle: target.threadTitle,
+        reused: target.reused,
+        at,
+      });
+      setMainRouting(false);
+      const mainThreadId = threadRef.current ?? existingThreadId ?? undefined;
+      let sawError = false;
+      const result = await runExpertTurn({
+        baseUrl,
+        token: () => tokenRef.current,
+        agentId: target.expert.agent_id,
+        threadId: target.threadId,
+        text,
+        attachments,
+        turnFields: { ...turnOptionsRef.current },
+        registerCancel: cancel => {
+          routedCancelRef.current = cancel;
+        },
+        onFrame: frame => {
+          // The user bubble is already on screen and the main thread keeps
+          // its own title; everything else streams in as this chat's reply.
+          if (frame.type === 'user' || frame.type === 'thread_title') {
+            return;
+          }
+          if (frame.type === 'error') {
+            sawError = true;
+          }
+          handleFrame(mainThreadId ? { ...frame, thread_id: mainThreadId } : frame);
+        },
+      });
+      routedCancelRef.current = null;
+      const entry: MainChatEntry = {
+        id: entryId,
+        at,
+        userText: text,
+        agentId: target.expert.agent_id,
+        agentName: target.expert.name,
+        iconName: target.expert.icon_name,
+        iconUrl: target.expert.icon_url,
+        color: target.expert.color,
+        threadId: target.threadId,
+        threadTitle: result.threadTitle?.trim() || target.threadTitle || text.slice(0, 40),
+        reused: target.reused,
+        assistantText: result.text,
+        status: result.failed && !result.text ? 'failed' : 'done',
+      };
+      mainTranscriptRef.current = appendMainChatEntry(mainTranscriptRef.current, entry);
+      saveMainChatTranscript(scope, mainTranscriptRef.current);
+      if (!result.hitlPaused) {
+        routedRef.current = null;
+      }
+      if (result.failed && !sawError && !result.text) {
+        dispatch({
+          type: 'sendFailed',
+          message: stringsRef.current.mainChat.routeFailed,
+          retryText: text,
+          retryAttachments: attachments,
+        });
+      }
+    } catch {
+      dispatch({
+        type: 'sendFailed',
+        message: stringsRef.current.mainChat.routeFailed,
+        retryText: text,
+        retryAttachments: attachments,
+      });
+    } finally {
+      setMainRouting(false);
+    }
+  };
+  useEffect(() => {
+    routeAndSendRef.current = (text, attachments, at) => {
+      void routeAndSend(text, attachments, at);
+    };
+  });
+
   const sendNow = (text: string, attachments?: TurnAttachment[]) => {
     instantScrollRef.current = false;
     nearBottomRef.current = true;
     setAtBottom(true);
-    dispatch({ type: 'userSend', text, attachments, at: stampSend() });
+    const at = stampSend();
+    dispatch({ type: 'userSend', text, attachments, at });
+    if (mainChat) {
+      askPermissionInContext();
+      void routeAndSend(text, attachments, at);
+      return;
+    }
     // The user now has a reason to want notifications (an answer is coming)
     // — the one-shot permission ask belongs here, not at launch.
     askPermissionInContext();
@@ -1649,7 +1837,18 @@ export default function ThreadScreen() {
     // A stopped reply did not succeed; its terminal frame stays silent.
     replyHapticsRef.current.cancel();
     const threadId = threadRef.current;
-    if (threadId) {
+    if (mainChat) {
+      // Stop the assigned expert's turn (or the routing itself), not the
+      // main thread, which never runs a turn of its own.
+      routeCancelledRef.current = true;
+      routedCancelRef.current?.();
+      const routed = routedRef.current;
+      if (routed) {
+        void new ThreadsApi(httpClientRef.current)
+          .cancel(routed.agentId, routed.threadId)
+          .catch(() => undefined);
+      }
+    } else if (threadId) {
       socketRef.current?.cancel(threadId);
       void new ThreadsApi(httpClientRef.current).cancel(agentId, threadId).catch(() => undefined);
     }
@@ -1705,7 +1904,9 @@ export default function ThreadScreen() {
       return;
     }
     const pendingId = pending?.pendingId;
-    const threadId = threadRef.current;
+    // A routed main-chat pause resumes on the assigned expert's thread.
+    const routed = mainChat ? routedRef.current : null;
+    const threadId = routed?.threadId ?? threadRef.current;
     // No real pending id → nothing actionable (fail closed).
     if (!pendingId || !threadId || decidingRef.current) {
       return;
@@ -1767,7 +1968,7 @@ export default function ThreadScreen() {
     void (async () => {
       try {
         await new ChatApi(httpClientRef.current).resumeHitl(
-          agentId,
+          routed?.agentId ?? agentId,
           { thread_id: threadId, pending_id: pendingId, decisions, hitl_policy: nextPolicy },
           frame => {
             // Late frames after abort / unmount are ignored.
@@ -1781,7 +1982,9 @@ export default function ThreadScreen() {
             ) {
               run.sawTerminal = true;
             }
-            handleFrame(frame);
+            handleFrame(
+              routed && threadRef.current ? { ...frame, thread_id: threadRef.current } : frame,
+            );
           },
           { signal: controller.signal },
         );
@@ -1790,7 +1993,24 @@ export default function ThreadScreen() {
         }
         if (!run.sawTerminal) {
           // Stream closed without a terminal frame — release the busy state.
-          handleFrame({ type: 'turn_status', thread_id: threadId, active: false });
+          handleFrame({
+            type: 'turn_status',
+            thread_id: routed ? (threadRef.current ?? threadId) : threadId,
+            active: false,
+          });
+        }
+        if (routed && baseUrl && user) {
+          // The resumed answer completes the recorded main-chat exchange.
+          const reply = latestReply(chatRef.current.turns);
+          mainTranscriptRef.current = mainTranscriptRef.current.map(entry =>
+            entry.id === routed.entryId && reply
+              ? { ...entry, assistantText: reply.text, status: 'done' as const }
+              : entry,
+          );
+          saveMainChatTranscript(cacheScope(baseUrl, user.id), mainTranscriptRef.current);
+          if (!chatRef.current.hitl) {
+            routedRef.current = null;
+          }
         }
       } catch {
         // Unmount aborts silently; a timeout or network error surfaces.
@@ -2143,7 +2363,7 @@ export default function ThreadScreen() {
     active: shareActive,
     ensureUrl: ensureShareUrl,
     revoke: revokeShare,
-  } = useThreadShare(agentId, chat.threadId, connection === 'open');
+  } = useThreadShare(agentId, chat.threadId, !mainChat && connection === 'open');
 
   useEffect(() => {
     if (notice === null) {
@@ -2221,7 +2441,11 @@ export default function ThreadScreen() {
   const messageMenuItems = (target: MessageMenuTarget): ActionSheetItem[] => {
     // A paused approval keeps the turn open on the server, so no branch then.
     const fork =
-      forkSupported && target.turnId !== undefined && chat.threadId !== null && !chat.busy
+      !mainChat &&
+      forkSupported &&
+      target.turnId !== undefined &&
+      chat.threadId !== null &&
+      !chat.busy
         ? forkRequest(chat.turns, target.turnId)
         : null;
     return messageActions(target.kind, target.text, {
@@ -2372,11 +2596,13 @@ export default function ThreadScreen() {
   const processVisible = processCounts.tools + processCounts.thinking > 0;
   // A reply resumed on reopen starts as an empty answer until its first token.
   const showTyping =
-    chat.streaming &&
-    (lastTurn === null ||
-      lastTurn.kind === 'user' ||
-      lastTurn.kind === 'hitl' ||
-      (lastTurn.kind === 'assistant' && !lastTurn.text));
+    mainRouting ||
+    (chat.streaming &&
+      (lastTurn === null ||
+        lastTurn.kind === 'user' ||
+        lastTurn.kind === 'hitl' ||
+        lastTurn.kind === 'route' ||
+        (lastTurn.kind === 'assistant' && !lastTurn.text)));
   // Once an answer or HITL card exists, the process row belongs at the start
   // of that turn; while still streaming before text arrives, the footer shows it.
   const processInFooter =
@@ -2398,7 +2624,9 @@ export default function ThreadScreen() {
             labelTool={toolLabel}
           />
         ) : null}
-        {showTyping ? <TypingDots label={strings.chat.replying} /> : null}
+        {showTyping ? (
+          <TypingDots label={mainRouting ? strings.mainChat.routing : strings.chat.replying} />
+        ) : null}
         {showAiCaption ? (
           <Text style={[styles.aiCaption, { color: tokens.textTertiary }]}>
             {strings.chat.aiGenerated}
@@ -2424,6 +2652,47 @@ export default function ThreadScreen() {
             onPressImage={setViewerImage}
           />
         );
+      case 'route': {
+        // Who took this message: avatar + expert name + conversation.
+        // Tapping opens that expert's conversation itself.
+        return (
+          <PressableScale
+            accessibilityRole="button"
+            accessibilityLabel={`${strings.mainChat.routedTo(item.agentName, item.threadTitle, item.reused)}，${strings.mainChat.openThread}`}
+            testID={`main-chat-route-${item.agentId}`}
+            style={[styles.routeRow, { backgroundColor: tokens.surface }]}
+            onPress={() => {
+              haptics.selection();
+              router.push({
+                pathname: '/chat/[threadId]',
+                params: {
+                  threadId: 'open',
+                  agent: item.agentId,
+                  thread: item.threadId,
+                  title: item.threadTitle || item.agentName,
+                },
+              });
+            }}
+          >
+            <AgentAvatar
+              name={item.agentName}
+              iconName={item.iconName ?? null}
+              iconUrl={item.iconUrl ?? null}
+              color={item.color ?? null}
+              size={24}
+              fallbackTextSecondary={tokens.textSecondary}
+            />
+            <Text style={[styles.routeText, { color: tokens.textSecondary }]} numberOfLines={1}>
+              {strings.mainChat.routedTo(item.agentName, item.threadTitle, item.reused)}
+            </Text>
+            <ChevronDown
+              size={16}
+              color={tokens.textTertiary}
+              style={{ transform: [{ rotate: '-90deg' }] }}
+            />
+          </PressableScale>
+        );
+      }
       case 'error': {
         return (
           <ErrorTurnItem
@@ -2473,13 +2742,17 @@ export default function ThreadScreen() {
       }
       case 'assistant': {
         const isLast = index === chat.turns.length - 1;
+        // In the main chat each answer is labelled with its expert.
+        const routedFrom = mainChat
+          ? [...chat.turns.slice(0, index)].reverse().find(turn => turn.kind === 'route')
+          : undefined;
         // Only the newest answer can be re-asked: the server appends a turn
         // rather than replacing one, so an older swap would read as a fork.
         const prompt = isLast ? promptBefore(chat.turns, index) : null;
         return (
           <AssistantTurnItem
             id={item.id}
-            speaker={speakerName}
+            speaker={routedFrom?.kind === 'route' ? routedFrom.agentName : speakerName}
             text={item.text}
             files={item.files}
             agentId={agentId}
@@ -3815,6 +4088,23 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
   },
   olderLabel: { ...typeScale.footnote, fontWeight: '600' },
+  routeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    alignSelf: 'flex-start',
+    minHeight: layout.hitTarget,
+    borderRadius: layout.hitTarget / 2,
+    ...continuousCorners,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    marginVertical: 4,
+    maxWidth: '100%',
+  },
+  routeText: {
+    ...typeScale.footnote,
+    flexShrink: 1,
+  },
   footer: { gap: 20, marginTop: 20 },
   aiCaption: { ...typeScale.caption2, textAlign: 'center', paddingTop: 2 },
   assistantBlock: {

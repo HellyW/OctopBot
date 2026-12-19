@@ -15,6 +15,8 @@ describe('parseChatPreferences', () => {
       textSize: 'standard',
       readRepliesAloud: false,
       speechSpeed: 'normal',
+      mainChatEnabled: true,
+      mainChatExpertId: null,
     });
     expect(parseChatPreferences(null)).toEqual(DEFAULT_CHAT_PREFERENCES);
     expect(parseChatPreferences('')).toEqual(DEFAULT_CHAT_PREFERENCES);
@@ -27,6 +29,8 @@ describe('parseChatPreferences', () => {
       textSize: 'larger' as const,
       readRepliesAloud: true,
       speechSpeed: 'fast' as const,
+      mainChatEnabled: false,
+      mainChatExpertId: 'coder',
     };
     expect(parseChatPreferences(serializeChatPreferences(prefs))).toEqual(prefs);
   });

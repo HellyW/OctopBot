@@ -40,6 +40,8 @@ import { useComposerOptions } from '@/features/useComposerOptions';
 import { CALL_ON_OPEN_PARAM } from '@/features/useVoiceCall';
 import { voiceCallAudioSupported } from '@/platform/voice-call-audio';
 import { readLastAgentId, writeLastAgentId } from '@/features/last-agent-store';
+import { useChatPreferences } from '@/features/chat-preferences-context';
+import { ensureMainChatThread, resolveDefaultExpert } from '@/features/main-chat';
 import { useAgentRuntime } from '@/features/useAgentRuntime';
 import { useImageAttachments } from '@/features/useImageAttachments';
 import { useComposerContext } from '@/features/useComposerContext';
@@ -70,6 +72,8 @@ export default function ChatHomeScreen() {
   const { t: strings, locale } = useI18n();
   const { openDrawer } = useAppShell();
   const { httpClient, user, ready, baseUrl } = useAuth();
+  const chatPreferences = useChatPreferences();
+  const mainChatEnabled = chatPreferences.mainChatEnabled;
   const router = useRouter();
   const tabBarFootprint = useTabBarFootprint();
   const gutters = useReadableGutters();
@@ -171,6 +175,38 @@ export default function ChatHomeScreen() {
           if (cancelled || wantsBlankChat() || gen !== resumeGen.current) {
             return;
           }
+          // One main chat: the entry point is always the main conversation;
+          // routing to experts happens per message inside it. An expert
+          // explicitly opened from the Experts tab still goes direct.
+          if (mainChatEnabled && !requestedAgent) {
+            const fallback = resolveDefaultExpert(roster, chatPreferences.mainChatExpertId);
+            if (!fallback) {
+              setHoldForResume(false);
+              return;
+            }
+            setAgents(roster);
+            setSelected(fallback);
+            const mainThreadId = await ensureMainChatThread(
+              httpClient,
+              cacheScope(baseUrl, user.id),
+              fallback.agent_id,
+            );
+            if (cancelled || wantsBlankChat() || gen !== resumeGen.current) {
+              return;
+            }
+            router.replace({
+              pathname: '/chat/[threadId]',
+              params: {
+                threadId: 'open',
+                agent: fallback.agent_id,
+                thread: mainThreadId,
+                main: '1',
+                title: strings.mainChat.title,
+                [CHAT_ENTER_PARAM]: CHAT_ENTER_INSTANT,
+              },
+            });
+            return;
+          }
           const last = requestedAgent?.agent_id ?? (await readLastAgentId());
           const pick =
             requestedAgent ??
@@ -218,7 +254,18 @@ export default function ChatHomeScreen() {
       return () => {
         cancelled = true;
       };
-    }, [clearAttachments, discardDraft, ready, user, httpClient, router]),
+    }, [
+      clearAttachments,
+      discardDraft,
+      ready,
+      user,
+      httpClient,
+      router,
+      mainChatEnabled,
+      chatPreferences.mainChatExpertId,
+      baseUrl,
+      strings.mainChat.title,
+    ]),
   );
 
   // Load roster, restore the last-used expert (falls back to `main`).
@@ -248,11 +295,12 @@ export default function ChatHomeScreen() {
           return;
         }
         const last = await readLastAgentId();
-        const pick =
-          agents.find(a => a.agent_id === last) ??
-          agents.find(a => a.agent_id === 'main') ??
-          agents[0] ??
-          null;
+        const pick = mainChatEnabled
+          ? resolveDefaultExpert(agents, chatPreferences.mainChatExpertId)
+          : (agents.find(a => a.agent_id === last) ??
+            agents.find(a => a.agent_id === 'main') ??
+            agents[0] ??
+            null);
         // An empty roster is loaded too: the sheet shows "no experts" instead
         // of skeletons that never resolve.
         setRosterLoaded(true);
@@ -270,7 +318,15 @@ export default function ChatHomeScreen() {
     return () => {
       cancelled = true;
     };
-  }, [ready, user, httpClient, rosterAttempt, baseUrl]);
+  }, [
+    ready,
+    user,
+    httpClient,
+    rosterAttempt,
+    baseUrl,
+    mainChatEnabled,
+    chatPreferences.mainChatExpertId,
+  ]);
 
   const grouped = useMemo(
     () => groupExpertsByConnection(agents, strings.experts.localGroup),
@@ -410,6 +466,30 @@ export default function ChatHomeScreen() {
         ? putChatHandoff(promptText, attachments ?? [], mode, composer)
         : null;
     handedOffIds?.forEach(id => attachmentFlow.remove(id));
+    if (mainChatEnabled) {
+      // Send into the one main chat; it routes the message from there.
+      const fallback = selected;
+      void (async () => {
+        const mainThreadId = await ensureMainChatThread(
+          httpClient,
+          cacheScope(baseUrl, user?.id ?? null),
+          fallback.agent_id,
+        ).catch(() => null);
+        router.push({
+          pathname: '/chat/[threadId]',
+          params: {
+            threadId: 'open',
+            agent: fallback.agent_id,
+            ...(mainThreadId ? { thread: mainThreadId } : {}),
+            main: '1',
+            title: strings.mainChat.title,
+            [CHAT_ENTER_PARAM]: CHAT_ENTER_INSTANT,
+            ...(handoff ? { handoff } : { prompt: promptText }),
+          },
+        });
+      })();
+      return true;
+    }
     router.push({
       pathname: '/chat/[threadId]',
       params: {
@@ -500,7 +580,7 @@ export default function ChatHomeScreen() {
                   accessibilityRole="header"
                   style={[styles.greeting, { color: tokens.textPrimary }]}
                 >
-                  {strings.chatHome.greeting}
+                  {mainChatEnabled ? strings.mainChat.greeting : strings.chatHome.greeting}
                 </Text>
                 {welcome ? (
                   <Text
@@ -511,57 +591,68 @@ export default function ChatHomeScreen() {
                   </Text>
                 ) : null}
 
+                {mainChatEnabled ? (
+                  <Text
+                    testID="main-chat-hint"
+                    style={[styles.welcome, { color: tokens.textSecondary }]}
+                  >
+                    {strings.mainChat.hint}
+                  </Text>
+                ) : null}
                 {/* Expert selector — opens a sheet, so the pick never reflows the
-                home screen behind it. */}
-                <PressableScale
-                  accessibilityRole="button"
-                  accessibilityLabel={[strings.a11y.selectExpert, selected?.name, selectedTag]
-                    .filter(Boolean)
-                    .join(', ')}
-                  testID="select-expert"
-                  style={[
-                    styles.selector,
-                    { backgroundColor: tokens.surface, shadowColor: tokens.shadowSoft },
-                  ]}
-                  onPress={() => setPickerOpen(true)}
-                >
-                  {selected ? (
-                    <>
-                      <AgentAvatar
-                        name={selected.name}
-                        iconName={selected.icon_name}
-                        iconUrl={selected.icon_url}
-                        color={selected.color}
-                        size={24}
-                        fallbackTextSecondary={tokens.textSecondary}
-                      />
-                      <Text
-                        style={[styles.selectorName, { color: tokens.textPrimary }]}
-                        numberOfLines={1}
-                        ellipsizeMode="tail"
-                      >
-                        {selected.name}
-                      </Text>
-                      {selectedTag ? (
+                home screen behind it. In main-chat mode there is no pick:
+                messages route themselves. */}
+                {mainChatEnabled ? null : (
+                  <PressableScale
+                    accessibilityRole="button"
+                    accessibilityLabel={[strings.a11y.selectExpert, selected?.name, selectedTag]
+                      .filter(Boolean)
+                      .join(', ')}
+                    testID="select-expert"
+                    style={[
+                      styles.selector,
+                      { backgroundColor: tokens.surface, shadowColor: tokens.shadowSoft },
+                    ]}
+                    onPress={() => setPickerOpen(true)}
+                  >
+                    {selected ? (
+                      <>
+                        <AgentAvatar
+                          name={selected.name}
+                          iconName={selected.icon_name}
+                          iconUrl={selected.icon_url}
+                          color={selected.color}
+                          size={24}
+                          fallbackTextSecondary={tokens.textSecondary}
+                        />
                         <Text
-                          style={[styles.selectorTag, { color: tokens.textTertiary }]}
+                          style={[styles.selectorName, { color: tokens.textPrimary }]}
                           numberOfLines={1}
                           ellipsizeMode="tail"
                         >
-                          {selectedTag}
+                          {selected.name}
                         </Text>
-                      ) : null}
-                    </>
-                  ) : (
-                    <Text
-                      style={[styles.selectorName, { color: tokens.textTertiary }]}
-                      numberOfLines={1}
-                    >
-                      {strings.chatHome.pickExpert}
-                    </Text>
-                  )}
-                  <ChevronDown size={18} color={tokens.textTertiary} />
-                </PressableScale>
+                        {selectedTag ? (
+                          <Text
+                            style={[styles.selectorTag, { color: tokens.textTertiary }]}
+                            numberOfLines={1}
+                            ellipsizeMode="tail"
+                          >
+                            {selectedTag}
+                          </Text>
+                        ) : null}
+                      </>
+                    ) : (
+                      <Text
+                        style={[styles.selectorName, { color: tokens.textTertiary }]}
+                        numberOfLines={1}
+                      >
+                        {strings.chatHome.pickExpert}
+                      </Text>
+                    )}
+                    <ChevronDown size={18} color={tokens.textTertiary} />
+                  </PressableScale>
+                )}
 
                 <View style={styles.pills}>
                   {choices.map((choice, index) => (

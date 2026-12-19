@@ -16,6 +16,8 @@ import {
 import { createRequestSequence, type RequestTicket } from '@/core/request-sequence';
 import { fetchAgents, useAuthStore } from '@/store/auth-store';
 import { planThreadOpen, readChatStack } from '@/features/chat-stack';
+import { MAIN_CHAT_THREAD_TITLE } from '@/core/main-chat';
+import { useChatPreferencesStore } from '@/store/chat-preferences-store';
 import { threadActivityTime } from '@/utils/drawer-threads';
 
 export type ActiveChat = { agentId: string; threadId: string };
@@ -331,7 +333,17 @@ export const useAppShellStore = create<AppShellStoreState>((set, get) => ({
     }
     const href = {
       pathname: '/chat/[threadId]',
-      params: { threadId: 'open', agent: agentId, thread: threadId, ...(title ? { title } : {}) },
+      params: {
+        threadId: 'open',
+        agent: agentId,
+        thread: threadId,
+        ...(title ? { title } : {}),
+        // The main-chat thread always opens as the main chat, never as a
+        // direct conversation with the default expert.
+        ...(title === MAIN_CHAT_THREAD_TITLE && useChatPreferencesStore.getState().mainChatEnabled
+          ? { main: '1' }
+          : {}),
+      },
     } as const;
     if (plan === 'replace') {
       router.replace(href);

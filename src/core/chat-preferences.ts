@@ -25,6 +25,16 @@ export interface ChatPreferences {
   readRepliesAloud: boolean;
   /** How fast the server voice reads replies. */
   speechSpeed: SpeechSpeed;
+  /**
+   * One main chat (主聊) as the entry point: messages are routed to experts
+   * automatically. Off restores picking an expert per conversation.
+   */
+  mainChatEnabled: boolean;
+  /**
+   * Default main-chat expert: it classifies and routes main-chat messages and
+   * answers whatever no other expert fits. Null = the server's `main`.
+   */
+  mainChatExpertId: string | null;
 }
 
 export const DEFAULT_CHAT_PREFERENCES: ChatPreferences = {
@@ -33,6 +43,8 @@ export const DEFAULT_CHAT_PREFERENCES: ChatPreferences = {
   textSize: 'standard',
   readRepliesAloud: false,
   speechSpeed: 'normal',
+  mainChatEnabled: true,
+  mainChatExpertId: null,
 };
 
 /** Storage key for the serialized preferences. */
@@ -107,6 +119,14 @@ export function parseChatPreferences(raw: string | null | undefined): ChatPrefer
     speechSpeed: isSpeechSpeed(stored.speechSpeed)
       ? stored.speechSpeed
       : DEFAULT_CHAT_PREFERENCES.speechSpeed,
+    mainChatEnabled:
+      typeof stored.mainChatEnabled === 'boolean'
+        ? stored.mainChatEnabled
+        : DEFAULT_CHAT_PREFERENCES.mainChatEnabled,
+    mainChatExpertId:
+      typeof stored.mainChatExpertId === 'string' && stored.mainChatExpertId
+        ? stored.mainChatExpertId
+        : null,
   };
 }
 

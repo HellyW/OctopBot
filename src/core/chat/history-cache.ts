@@ -109,7 +109,12 @@ export function historyTurnsUnchanged(current: ChatTurn[], replay: ChatTurn[]): 
     if (turn.id !== next.id || turn.kind !== next.kind) {
       return false;
     }
-    if (turn.kind === 'hitl' || next.kind === 'hitl') {
+    if (
+      turn.kind === 'hitl' ||
+      next.kind === 'hitl' ||
+      turn.kind === 'route' ||
+      next.kind === 'route'
+    ) {
       // Same id and kind: the same card. A replay never carries one, so in
       // practice this only holds when both lists are the live transcript.
       return true;
