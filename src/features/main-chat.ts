@@ -163,13 +163,21 @@ export function savePendingRouted(scope: string | null, pending: PendingRouted |
  * and router threads are never candidates; untitled/empty threads carry no
  * topic to match, so they are not offered either.
  */
+const candidatesCache = new Map<string, { at: number; rows: RouteCandidateExpert[] }>();
+const CANDIDATES_TTL_MS = 30_000;
+
 export async function collectRouteCandidates(
   http: HttpClient,
   agents: AgentSummary[],
   mainThreadId: string | null,
+  cacheKey?: string,
 ): Promise<RouteCandidateExpert[]> {
+  if (cacheKey) {
+    const hit = candidatesCache.get(cacheKey);
+    if (hit && Date.now() - hit.at < CANDIDATES_TTL_MS) return hit.rows;
+  }
   const threads = new ThreadsApi(http);
-  return Promise.all(
+  const rows = await Promise.all(
     agents.slice(0, 24).map(async agent => {
       const rows = await threads.list(agent.agent_id).catch(() => []);
       return {
@@ -190,6 +198,8 @@ export async function collectRouteCandidates(
       };
     }),
   );
+  if (cacheKey) candidatesCache.set(cacheKey, { at: Date.now(), rows });
+  return rows;
 }
 
 export interface ExpertTurnResult {
@@ -411,7 +421,7 @@ export async function routeMainChatMessage(
     hasAttachments: boolean;
   },
 ): Promise<RoutedTarget> {
-  const candidates = await collectRouteCandidates(deps.http, input.agents, input.mainThreadId);
+  const candidates = await collectRouteCandidates(deps.http, input.agents, input.mainThreadId, deps.baseUrl);
   let decision: MainChatRouteDecision | null = null;
   if (input.hasAttachments) {
     decision = heuristicRoute(

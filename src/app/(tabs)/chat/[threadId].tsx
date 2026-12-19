@@ -553,6 +553,7 @@ export default function ThreadScreen() {
   const routedCancelRef = useRef<(() => void) | null>(null);
   const routeCancelledRef = useRef(false);
   const [mainRouting, setMainRouting] = useState(false);
+  const [createdSuggestions, setCreatedSuggestions] = useState<ReadonlySet<string>>(new Set());
   const [mainExecutor, setMainExecutor] = useState<{
     name: string;
     iconName: string | null;
@@ -1807,6 +1808,25 @@ export default function ThreadScreen() {
     }
   };
   useEffect(() => {
+    if (!mainChat || !user || mainExecutor) return;
+    let live = true;
+    void fetchAgents(httpClientRef.current, user)
+      .then(agents => {
+        const fallback = resolveDefaultExpert(agents, chatPreferences.mainChatExpertId);
+        if (live && fallback) {
+          setMainExecutor(prev => prev ?? {
+            name: fallback.name,
+            iconName: fallback.icon_name,
+            iconUrl: fallback.icon_url,
+            color: fallback.color,
+          });
+        }
+      })
+      .catch(() => undefined);
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mainChat, user]);
+  useEffect(() => {
     routeAndSendRef.current = (text, attachments, at) => {
       void routeAndSend(text, attachments, at);
     };
@@ -2708,7 +2728,7 @@ export default function ThreadScreen() {
         // Tapping opens that expert's conversation itself. When no expert
         // fit, a create-expert suggestion follows — creation is a persistent
         // server resource, so it only ever happens on this explicit tap.
-        const suggestion = item.suggestedExpert;
+        const suggestion = item.suggestedExpert && !createdSuggestions.has(item.suggestedExpert.name) ? item.suggestedExpert : null;
         return (
           <View>
           <PressableScale
@@ -2772,6 +2792,7 @@ export default function ThreadScreen() {
                               }),
                             );
                             await api.start(created.agent_id).catch(() => undefined);
+                            setCreatedSuggestions(prev => new Set(prev).add(suggestion.name));
                             Alert.alert(strings.mainChat.expertCreated(suggestion.name));
                           } catch {
                             Alert.alert(strings.mainChat.expertCreateFailed);
