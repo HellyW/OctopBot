@@ -23,6 +23,7 @@ import {
   distinctiveTokens,
   isStrongToken,
   matchedDistinctiveTokens,
+  messageCoverage,
   textSimilarity,
   type RouteCandidateExpert,
 } from './main-chat';
@@ -207,8 +208,22 @@ const STOP_TOKENS = new Set([
   'help',
 ]);
 
-/** Topic keywords for a text: frequent similarity tokens, stopwords out. */
+/** Topic keywords for a text: readable phrases first, then frequent tokens. */
 export function extractKeywords(text: string, limit = 12): string[] {
+  // Phrase segments (split on punctuation/space, 2-8 CJK chars) read as
+  // topics a classifier can judge ("存储池告警", "提交记录"); bare
+  // bigrams ("储池", "交记") are noise in a prompt and in topic lists.
+  const phrases: string[] = [];
+  for (const segment of text.split(/[\s,，。；;：:、/|()（）【】\[\]{}<>《》"'“”‘’·—-]+/)) {
+    const trimmed = segment.trim();
+    if (
+      /^[\u3400-\u9fff\uf900-\ufaff]{2,8}$/.test(trimmed) &&
+      !STOP_TOKENS.has(trimmed) &&
+      !phrases.includes(trimmed)
+    ) {
+      phrases.push(trimmed);
+    }
+  }
   const counts = new Map<string, number>();
   for (const token of distinctiveTokens(text)) {
     if (STOP_TOKENS.has(token)) continue;
@@ -225,10 +240,15 @@ export function extractKeywords(text: string, limit = 12): string[] {
     }
     counts.set(token, Math.max(1, occurrences));
   }
-  return [...counts.entries()]
-    .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
-    .slice(0, limit)
+  const tokens = [...counts.entries()]
+    .sort(
+      (a, b) =>
+        Number(isStrongToken(b[0])) - Number(isStrongToken(a[0])) ||
+        b[1] - a[1] ||
+        b[0].length - a[0].length,
+    )
     .map(([token]) => token);
+  return [...new Set([...phrases.slice(0, 6), ...tokens])].slice(0, limit);
 }
 
 /**
@@ -352,17 +372,24 @@ export function rankIndexedExperts(
   return index.experts
     .map(expert => {
       const profileText = [expert.name, expert.description ?? '', ...expert.capabilities].join(' ');
+      const profileRows = [expert.description ?? '', ...expert.capabilities].filter(Boolean);
       const profileScore = Math.max(
         textSimilarity(message, expert.name),
-        expert.description ? textSimilarity(message, expert.description) : 0,
-        expert.capabilities.reduce(
-          (max, capability) => Math.max(max, textSimilarity(message, capability)),
-          0,
+        ...profileRows.map(row =>
+          Math.max(textSimilarity(message, row), messageCoverage(message, row) * 0.85),
         ),
       );
       const topicScore = expert.topics.length
-        ? textSimilarity(message, expert.topics.join(' '))
+        ? Math.max(
+            textSimilarity(message, expert.topics.join(' ')),
+            messageCoverage(message, expert.topics.join(' ')) * 0.8,
+          )
         : 0;
+      const nameMention =
+        expert.name.trim().length >= 2 &&
+        message.toLowerCase().includes(expert.name.trim().toLowerCase())
+          ? 0.55
+          : 0;
       const threads = expert.threads
         .filter(thread => thread.hasMessages && (thread.title || thread.summary))
         .map(thread => scoreIndexedThread(message, thread, now))
@@ -378,7 +405,8 @@ export function rankIndexedExperts(
       ].slice(0, 4);
       return {
         expert,
-        score: profileScore + topicScore * 0.35 + bestThread * 0.9 + secondThread * 0.1,
+        score:
+          profileScore + topicScore * 0.35 + bestThread * 0.9 + secondThread * 0.1 + nameMention,
         matched,
         threads,
       };
@@ -409,7 +437,7 @@ export function routingCandidatesFromIndex(
       .filter(
         row =>
           include.has(row.thread.threadId) ||
-          (row.score >= 0.45 &&
+          (row.score >= 0.38 &&
             (row.matched.length >= 2 ||
               (row.matched.length === 1 && isStrongToken(row.matched[0])))),
       )
@@ -427,7 +455,10 @@ export function routingCandidatesFromIndex(
       // classifier, and its messages fall through to the default.
       recentConversationTitles: expert.threads
         .filter(thread => thread.hasMessages && thread.title)
-        .slice(0, 6)
+        // Most recent first: the list is pinned-first, and an old pinned
+        // thread is stale remit evidence compared to last week's work.
+        .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
+        .slice(0, 8)
         .map(thread => thread.title),
       localScore: Math.round(score * 100) / 100,
       matched,

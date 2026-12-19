@@ -3,11 +3,15 @@ import { CornerDownLeft, Pencil, X } from '@/platform/icons';
 
 import { IconButton } from '@/components/IconButton';
 import type { QueuedMessage } from '@/core/chat/message-queue';
+import { GlassSurface } from '@/platform/glass';
 import { continuousCorners, layout, radius, typeScale, useTheme } from '@/theme';
 
 /**
  * Drafts waiting above the composer, matching the web console: steer the
  * draft into the running reply, edit it back into the field, or drop it.
+ * Cards use the system material (Liquid Glass where available, frosted
+ * blur elsewhere) like the composer and task status, never an opaque
+ * grey fill — the conversation stays visible behind the queue.
  */
 export function QueuedDrafts({
   items,
@@ -40,7 +44,12 @@ export function QueuedDrafts({
   }
   return (
     <View style={styles.wrap}>
-      <Text style={[styles.title, { color: t.textTertiary }]}>{title}</Text>
+      <View style={styles.titleRow}>
+        <Text style={[styles.title, { color: t.textSecondary }]}>{title}</Text>
+        <View style={[styles.countBadge, { backgroundColor: t.fill }]}>
+          <Text style={[styles.countText, { color: t.textSecondary }]}>{items.length}</Text>
+        </View>
+      </View>
       <ScrollView
         style={styles.list}
         keyboardShouldPersistTaps="handled"
@@ -54,15 +63,25 @@ export function QueuedDrafts({
             .map(attachment => attachment.filename ?? attachment.workspace_path)
             .filter(name => name.length > 0);
           const label = [item.text, ...names].filter(part => part.length > 0).join('\n');
+          const note = noteFor?.(item, index);
           return (
-            <View key={item.id} testID={testID} style={[styles.row, { backgroundColor: t.fill }]}>
+            <GlassSurface
+              key={item.id}
+              testID={testID}
+              glassStyle="regular"
+              style={[styles.row, { borderColor: t.borderSubtle }]}
+              fallbackStyle={{ borderColor: t.borderSubtle }}
+            >
+              <View style={[styles.positionBadge, { backgroundColor: t.fill }]}>
+                <Text style={[styles.positionText, { color: t.textSecondary }]}>{index + 1}</Text>
+              </View>
               <View style={styles.bodyWrap}>
-                <Text style={[styles.body, { color: t.textSecondary }]} numberOfLines={2}>
+                <Text style={[styles.body, { color: t.textBody }]} numberOfLines={2}>
                   {label}
                 </Text>
-                {noteFor?.(item, index) ? (
+                {note ? (
                   <Text style={[styles.note, { color: t.textTertiary }]} numberOfLines={1}>
-                    {noteFor(item, index)}
+                    {note}
                   </Text>
                 ) : null}
               </View>
@@ -92,7 +111,7 @@ export function QueuedDrafts({
               >
                 <X size={18} color={t.textTertiary} />
               </IconButton>
-            </View>
+            </GlassSurface>
           );
         })}
       </ScrollView>
@@ -104,11 +123,29 @@ const styles = StyleSheet.create({
   wrap: {
     paddingHorizontal: 12,
     paddingTop: 8,
-    gap: 4,
+    gap: 6,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 4,
   },
   title: {
     ...typeScale.caption1,
-    paddingHorizontal: 4,
+    fontWeight: '600',
+  },
+  countBadge: {
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 5,
+  },
+  countText: {
+    ...typeScale.caption2,
+    fontWeight: '600',
   },
   list: {
     maxHeight: 168,
@@ -117,14 +154,30 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: layout.hitTarget,
+    minHeight: layout.hitTarget + 8,
     borderRadius: radius.card,
+    borderWidth: StyleSheet.hairlineWidth,
     ...continuousCorners,
     marginBottom: 6,
-    paddingLeft: 12,
+    paddingLeft: 10,
+    paddingVertical: 4,
+    overflow: 'hidden',
+  },
+  positionBadge: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 8,
+  },
+  positionText: {
+    ...typeScale.caption1,
+    fontWeight: '600',
   },
   bodyWrap: {
     flex: 1,
+    paddingVertical: 4,
   },
   note: {
     ...typeScale.caption1,
@@ -132,6 +185,5 @@ const styles = StyleSheet.create({
   },
   body: {
     ...typeScale.footnote,
-    flex: 1,
   },
 });

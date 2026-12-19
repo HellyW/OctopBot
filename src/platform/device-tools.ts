@@ -84,6 +84,16 @@ export function buildDeviceTools(): DeviceTool[] {
       return matched.slice(0, limit ?? 20);
     },
     dial: ({ number }) => action(`tel:${encodeURIComponent(number)}`),
+    // phone.call must be advertised everywhere the user consented to
+    // actions: without it the expert truthfully reports it cannot call
+    // (iOS only had phone.dial, whose description reads as "user dials").
+    // Where direct telephony is unavailable, tel: hands off to the
+    // system call-confirmation prompt — still a placed call flow.
+    ...(telephony.supported
+      ? {}
+      : {
+          call: ({ number }: { number: string }) => action(`tel:${encodeURIComponent(number)}`),
+        }),
     composeSms: ({ number, body }) =>
       action(`sms:${encodeURIComponent(number)}${body ? `?body=${encodeURIComponent(body)}` : ''}`),
     composeMail: input => action(mailtoUrl(input)),

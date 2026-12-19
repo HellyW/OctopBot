@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { AppState } from 'react-native';
 
 import { formatDeviceToolCall } from '@/core/device-tool-summary';
 import {
@@ -153,6 +154,30 @@ export function DeviceToolsBootstrap({ children }: { children: ReactNode }) {
       send({ type: 'device_tools.register', tools: deviceToolRegisterPayload(tools) });
     }
   }, [status, tools, send]);
+
+  // The advertised set lives on the server hub keyed by this connection;
+  // a hub restart or a silently dropped socket leaves experts reporting
+  // "no such capability" while every toggle is on. Re-registering is
+  // idempotent (it replaces the set), so refresh on foreground and on a
+  // slow timer while open.
+  useEffect(() => {
+    const register = () => {
+      if (useSessionSocketStore.getState().status === 'open') {
+        send({
+          type: 'device_tools.register',
+          tools: deviceToolRegisterPayload(toolsRef.current),
+        });
+      }
+    };
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') register();
+    });
+    const timer = setInterval(register, 60_000);
+    return () => {
+      subscription.remove();
+      clearInterval(timer);
+    };
+  }, [send]);
 
   return children;
 }

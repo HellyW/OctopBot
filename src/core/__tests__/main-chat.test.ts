@@ -900,8 +900,11 @@ describe('strict routing (宁可兜底不要错分)', () => {
   });
 
   it('gates low-confidence router picks back to the default expert', () => {
+    // Below the corroborated floor (0.5) even local agreement cannot save
+    // the pick; at 0.5 with local corroboration the fusion keeps it
+    // (covered by the routing eval set).
     const low = parseRouterDecision(
-      '{"agent_id":"nas","thread_id":"t-nas-1","confidence":0.5,"thread_confidence":0.5,"evidence":"挂载"}',
+      '{"agent_id":"nas","thread_id":"t-nas-1","confidence":0.4,"thread_confidence":0.5,"evidence":"挂载"}',
       roster,
     );
     expect(low).not.toBeNull();

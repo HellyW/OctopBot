@@ -125,9 +125,23 @@ export function buildRouterPrompt(
   // to the keyword heuristic's guess (including its false positives), and
   // roster order is name-sorted for the same reason — the classifier must
   // judge semantics, not ratify a pre-ranking.
-  const roster = [...experts]
+  // Cap the roster at 32 for prompt size, but never by name order alone:
+  // an expert past the alphabetical cut would be invisible to the
+  // classifier and its messages would always fall to the default. Keep
+  // the default plus the strongest local contenders, then name-sort the
+  // survivors so position still carries no ranking signal.
+  const selected =
+    experts.length <= 32
+      ? experts
+      : [
+          ...experts.filter(expert => expert.agentId === defaultAgentId),
+          ...[...experts]
+            .filter(expert => expert.agentId !== defaultAgentId)
+            .sort((a, b) => (b.localScore ?? 0) - (a.localScore ?? 0))
+            .slice(0, 31),
+        ];
+  const roster = [...selected]
     .sort((a, b) => a.name.localeCompare(b.name) || a.agentId.localeCompare(b.agentId))
-    .slice(0, 32)
     .map(expert => ({
       agent_id: expert.agentId,
       name: clean(expert.name, 60),
@@ -137,7 +151,7 @@ export function buildRouterPrompt(
       topics: (expert.topics ?? []).slice(0, 18).map(row => clean(row, 40)),
       thread_count: expert.threadCount ?? expert.threads.length,
       recent_conversations: (expert.recentConversationTitles ?? [])
-        .slice(0, 6)
+        .slice(0, 8)
         .map(row => clean(row, 80)),
       threads: expert.threads.slice(0, ROUTE_CANDIDATE_THREADS_PER_EXPERT).map(thread => ({
         thread_id: thread.threadId,
@@ -158,7 +172,9 @@ export function buildRouterPrompt(
     '只有以下情况才选 is_default 为 true 的默认专家（thread_id 填 null）：日常通用问题、信号太弱看不出归属、几位专家确实难分高下、或没有任何专家管这件事。只是个别词重叠不构成归属；但领域归属明确时也不要以“没把握”为由兜底，confidence 填真实把握即可。',
     '复用对话的门槛更高：只有新消息与某条已有对话是同一件具体的事（同一对象/任务/问题的延续）才填它的 thread_id；只是同一大领域、同一类问题，必须 thread_id 填 null 新开对话。',
     '最近上下文只在新消息明显是追问/延续（指代刚才的对象、接着上一步）时才参考；新消息是新话题时完全忽略最近上下文，不要因为上一条分给了谁就继续分给谁。',
-    'confidence 是你对专家选择的把握（0-1）：0.9 以上=归属明确；0.65-0.9=领域归属较明确、可以分配；低于 0.65=不确定，此时改选默认专家。thread_confidence 是复用该对话的把握，低于 0.85 时 thread_id 必须填 null。evidence 填一句可核查的依据：写明所选专家名或其职责/能力/话题原词，并点出消息里表明归属的词，不要写空话。',
+    '判定程序（在心里完成，不要输出过程）：1) 先识别消息要办的事——对象、动作、数据来源/要操作的系统；2) 在名单里找管辖范围覆盖这件事的专家，按职责/能力/话题/recent_conversations 逐一对照，列出最像的两位；3) 两位之间比谁的管辖更具体（专管该系统/领域的胜过泛泛沾边）；4) 只有最像的一位也只是个别词重叠、或确实难分高下时，才选默认专家。默认专家是最后兜底，不是平局裁决者：领域归属清楚时选对应专家，哪怕把握只有 0.65-0.8。',
+    '示例（只学判定方式，专家以名单为准）：消息“我本周提交了哪些代码”、名单里有专管代码仓库/提交记录的专家 → 分给该专家（查该领域记录归他管，不必出现平台名）；消息“帮我看看这个” → 默认专家（无归属信号）；消息“上次那个挂载问题现在好了吗”、某专家有同名对话 → 分给该专家并复用那条对话；消息“硬盘多少钱一块”、名单里只有管 NAS 维护的专家 → 默认专家（沾边话题不等于管辖购物比价）。',
+    'confidence 是你对专家选择的把握（0-1）：0.9 以上=归属明确；0.65-0.9=领域归属较明确、可以分配；0.5-0.65=有归属倾向但不确定，仍填你判断的那位专家并如实填把握，不要改选默认专家掩盖不确定（客户端会结合本地信号复核）；低于 0.5=看不出归属，选默认专家。thread_confidence 是复用该对话的把握，低于 0.85 时 thread_id 必须填 null。evidence 填一句可核查的依据：写明所选专家名或其职责/能力/话题原词，并点出消息里表明归属的词，不要写空话。',
     `如果没有一位专家真正适合且这是一个明确的专业领域，agent_id 填默认专家${defaultAgentId ? `（${defaultAgentId}）` : ''}由它兜底回答，同时 no_match 填 true 并在 suggested_expert 里建议一位新专家（name/description/role）；日常问题或不确定时 no_match 填 false、suggested_expert 填 null，不要为了凑数建议新专家。`,
     '',
     `专家名单（JSON）：\n${JSON.stringify(roster)}`,
@@ -306,6 +322,45 @@ export function applyRouterConfidenceGate(
   if (decision.suggestedExpert) {
     return { ...decision, agentId: defaultAgentId, threadId: null, source: 'default' };
   }
+  // Fusion, not serial vetoes: the classifier and the local index see
+  // different evidence (semantics vs remit overlap). Each used to be
+  // able to force the default expert alone, so clear specialist tasks
+  // kept landing on the default in a fresh conversation. Now a strong
+  // local signal corroborates a hesitant classifier pick, and an
+  // overwhelming local signal rescues a message the classifier parked
+  // on the default expert (it is the default expert classifying, after
+  // all — self-assignment bias is real). Weak/ambiguous local signal
+  // changes nothing: 宁可兜底不要错分 still holds there.
+  const scored = scoreHeuristicExperts(message, experts);
+  const bestSpecialist = scored.find(row => row.expert.agentId !== defaultAgentId);
+  const specialistRunnerUp =
+    scored.filter(row => row.expert.agentId !== defaultAgentId)[1]?.score ?? 0;
+  const localCorroborates = (agentId: string): boolean =>
+    bestSpecialist?.expert.agentId === agentId &&
+    bestSpecialist.score >= 0.5 &&
+    bestSpecialist.score - specialistRunnerUp >= 0.12 &&
+    (bestSpecialist.matched.length >= 2 ||
+      (bestSpecialist.matched.length === 1 && isStrongToken(bestSpecialist.matched[0])));
+  if (
+    decision.agentId === defaultAgentId &&
+    bestSpecialist &&
+    localCorroborates(bestSpecialist.expert.agentId) &&
+    bestSpecialist.score >= 1.0 &&
+    bestSpecialist.score - specialistRunnerUp >= 0.35 &&
+    bestSpecialist.matched.length >= 3
+  ) {
+    const similar = pickSimilarThread(message, bestSpecialist.expert.threads);
+    return {
+      agentId: bestSpecialist.expert.agentId,
+      threadId: similar?.threadId ?? null,
+      reason: null,
+      suggestedExpert: null,
+      confidence: decision.confidence ?? null,
+      threadConfidence: null,
+      evidence: decision.evidence ?? null,
+      source: 'heuristic',
+    };
+  }
   const expert = experts.find(row => row.agentId === decision.agentId);
   const evidenceTokens: Set<string> = decision.evidence
     ? distinctiveTokens(decision.evidence)
@@ -332,10 +387,14 @@ export function applyRouterConfidenceGate(
   const evidenceInProfile = [...evidenceTokens].some(token => profileTokens.has(token));
   const evidenceInMessage =
     [...evidenceTokens].filter(token => messageTokens.has(token)).length >= 2;
-  const evidenceVerifiable = evidenceInProfile || evidenceInMessage;
+  const corroborated = localCorroborates(decision.agentId);
+  const evidenceVerifiable = evidenceInProfile || evidenceInMessage || corroborated;
+  // A corroborated pick needs less classifier confidence: two
+  // independent signals agreeing at 0.5 beats one signal at 0.65.
+  const confidenceMin = corroborated ? 0.5 : ROUTER_CONFIDENCE_MIN;
   if (
     decision.agentId !== defaultAgentId &&
-    ((decision.confidence ?? 0) < ROUTER_CONFIDENCE_MIN || !evidenceVerifiable)
+    ((decision.confidence ?? 0) < confidenceMin || !evidenceVerifiable)
   ) {
     return {
       agentId: defaultAgentId,
@@ -496,10 +555,30 @@ export function textSimilarity(a: string, b: string): number {
   return shared / Math.sqrt(left.size * right.size);
 }
 
+/**
+ * Fraction of the message's distinctive tokens a text covers, in [0, 1].
+ * Cosine dilutes a short message against a long profile (a two-word ask
+ * fully inside a 200-word description scores ~0.1); coverage answers the
+ * routing question directly — how much of what was asked does this
+ * expert's remit mention. One shared token is not coverage: it needs at
+ * least two, or one strong identifier.
+ */
+export function messageCoverage(message: string, text: string): number {
+  const wanted = distinctiveTokens(message);
+  if (wanted.size === 0) return 0;
+  const matched = matchedDistinctiveTokens(message, text);
+  if (matched.length < 2 && !(matched.length === 1 && isStrongToken(matched[0]))) return 0;
+  return Math.min(1, matched.length / wanted.size);
+}
+
 /** Evidence score for reusing one conversation (title-led, ~[0, 2]). */
 export function threadEvidenceScore(message: string, thread: RouteCandidateThread): number {
+  const title = Math.max(
+    textSimilarity(message, thread.title),
+    messageCoverage(message, thread.title) * 0.9,
+  );
   return (
-    textSimilarity(message, thread.title) * 1.2 +
+    title * 1.2 +
     (thread.summary ? textSimilarity(message, thread.summary) * 0.8 : 0) +
     (thread.keywords?.length ? textSimilarity(message, thread.keywords.join(' ')) * 0.6 : 0)
   );
@@ -549,41 +628,79 @@ export function scoreHeuristicExperts(
   message: string,
   experts: RouteCandidateExpert[],
 ): HeuristicExpertScore[] {
+  // Document frequency across the roster: a matched token only this
+  // expert mentions （挂载/积存金） is remit evidence; a token half the
+  // roster mentions （数据/记录） is not. IDF-style weighting is what
+  // separates the owner from experts that merely share vocabulary.
+  const expertTexts = experts.map(expert =>
+    [
+      expert.name,
+      expert.description ?? '',
+      ...(expert.capabilities ?? []),
+      ...(expert.topics ?? []),
+      ...(expert.recentConversationTitles ?? []),
+      ...expert.threads.flatMap(thread => [
+        thread.title,
+        thread.summary ?? '',
+        ...(thread.keywords ?? []),
+      ]),
+    ].join(' '),
+  );
+  const df = new Map<string, number>();
+  for (const text of expertTexts) {
+    for (const token of distinctiveTokens(text)) {
+      df.set(token, (df.get(token) ?? 0) + 1);
+    }
+  }
+  const lowered = message.toLowerCase();
   return experts
-    .map(expert => {
+    .map((expert, expertAt) => {
+      const profileRows = [
+        expert.description ?? '',
+        ...(expert.capabilities ?? []),
+        ...(expert.recentConversationTitles ?? []),
+      ].filter(Boolean);
       const profileScore = Math.max(
         textSimilarity(message, expert.name) * 0.9,
-        expert.description ? textSimilarity(message, expert.description) : 0,
-        ...(expert.capabilities ?? []).map(row => textSimilarity(message, row)),
+        ...profileRows.map(row =>
+          Math.max(textSimilarity(message, row), messageCoverage(message, row) * 0.85),
+        ),
       );
       const topicScore = expert.topics?.length
-        ? textSimilarity(message, expert.topics.join(' '))
+        ? Math.max(
+            textSimilarity(message, expert.topics.join(' ')),
+            messageCoverage(message, expert.topics.join(' ')) * 0.8,
+          )
         : 0;
       const threadScores = expert.threads
         .map(thread => threadEvidenceScore(message, thread))
         .sort((a, b) => b - a);
-      const matched = [
-        ...new Set([
-          ...matchedDistinctiveTokens(
-            message,
-            [expert.name, expert.description ?? '', ...(expert.capabilities ?? [])].join(' '),
-          ),
-          ...matchedDistinctiveTokens(message, (expert.topics ?? []).join(' ')),
-          ...expert.threads.flatMap(thread =>
-            matchedDistinctiveTokens(
-              message,
-              [thread.title, thread.summary ?? '', ...(thread.keywords ?? [])].join(' '),
-            ),
-          ),
-        ]),
-      ];
+      const matched = matchedDistinctiveTokens(message, expertTexts[expertAt]);
+      // Unique-token bonus: matched words no other expert claims.
+      const uniqueBonus = Math.min(
+        0.36,
+        matched
+          .filter(token => (df.get(token) ?? 0) <= 1)
+          .reduce((sum, token) => sum + (isStrongToken(token) ? 0.16 : 0.11), 0),
+      );
+      // Naming the expert (or its platform) is the strongest local signal
+      // there is; a name-only profile otherwise scores zero.
+      const name = expert.name.trim().toLowerCase();
+      const nameMention =
+        name.length >= 2 && lowered.includes(name)
+          ? 0.55
+          : matched.some(token => isStrongToken(token) && name.includes(token))
+            ? 0.35
+            : 0;
       return {
         expert,
         score:
           profileScore +
           topicScore * 0.35 +
           (threadScores[0] ?? 0) * 0.9 +
-          (threadScores[1] ?? 0) * 0.1,
+          (threadScores[1] ?? 0) * 0.1 +
+          uniqueBonus +
+          nameMention,
         matched,
         bestThreadScore: threadScores[0] ?? 0,
       };
@@ -592,8 +709,8 @@ export function scoreHeuristicExperts(
 }
 
 /** A non-default heuristic win must clear all three bars, else default. */
-export const HEURISTIC_EXPERT_THRESHOLD = 0.8;
-export const HEURISTIC_EXPERT_MARGIN = 0.3;
+export const HEURISTIC_EXPERT_THRESHOLD = 0.62;
+export const HEURISTIC_EXPERT_MARGIN = 0.18;
 
 /**
  * Deterministic fallback routing. Strict by design (宁可兜底不要错分):

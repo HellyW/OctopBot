@@ -213,7 +213,7 @@ export interface DeviceToolHandlers {
   deleteEvent?: (input: DeleteEventInput) => Promise<{ id: string }>;
   readSms?: (input: ReadSmsInput) => Promise<DeviceSmsMessage[]>;
   sendSms?: (input: SendSmsInput) => Promise<{ status: 'sent' }>;
-  call?: (input: DialInput) => Promise<{ status: 'placed' }>;
+  call?: (input: DialInput) => Promise<{ status: 'placed' } | DeviceActionResult>;
   listReminders?: () => Promise<DeviceReminder[]>;
   createReminder?: (input: CreateReminderInput) => Promise<{ id: string }>;
   completeReminder?: (input: { id: string }) => Promise<{ id: string }>;
@@ -308,21 +308,21 @@ export const DEVICE_TOOL_SPECS: DeviceToolSpec[] = [
   {
     name: 'phone.dial',
     description:
-      'Open the OS dialer pre-filled with a number; the user places the call. Never dials silently. Inline approval card first.',
+      '打电话/拨号：open the OS dialer pre-filled with a number so the user can call it. Use this when the user asks to call/dial a number （打电话给…). Inline approval card first.',
     inputSchema: schema({ number: STRING }, ['number']),
     requiresConfirmation: true,
   },
   {
     name: 'phone.call',
     description:
-      "Place a phone call directly from the user's device (Android only). The thread shows an inline approval card with the number before the call is placed.",
+      "打电话：place a phone call from the user's device to a number. Use this when the user asks to call someone （打电话给…). On iOS the system shows its call confirmation prompt; on Android the call is placed directly. The thread shows an inline approval card with the number first.",
     inputSchema: schema({ number: STRING }, ['number']),
     requiresConfirmation: true,
   },
   {
     name: 'sms.compose',
     description:
-      'Open the OS messaging composer pre-filled with a number and optional body; the user sends it. Inline approval card first.',
+      '发短信：open the OS messaging composer pre-filled with a number and optional body; the user sends it. Inline approval card first.',
     inputSchema: schema({ number: STRING, body: STRING }, ['number']),
     requiresConfirmation: true,
   },
@@ -346,7 +346,7 @@ export const DEVICE_TOOL_SPECS: DeviceToolSpec[] = [
   {
     name: 'mail.compose',
     description:
-      'Open the OS mail composer pre-filled with recipient, subject and body; the user sends it. Inline approval card first.',
+      '发邮件：open the OS mail composer pre-filled with recipient, subject and body; the user sends it. Inline approval card first.',
     inputSchema: schema({ to: STRING, subject: STRING, body: STRING }, ['to']),
     requiresConfirmation: true,
   },

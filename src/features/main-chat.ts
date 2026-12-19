@@ -571,11 +571,21 @@ export function warmMainChatRoutingIndex(
 }
 
 function expertProfileText(expert: IndexedExpert): string {
+  // Remit first (name/description/topics), then what the expert actually
+  // did lately, then capability copy. A name-only expert otherwise
+  // embeds as a bare word and semantic recall can never find it for
+  // messages that describe its domain without naming it.
+  const recentTitles = expert.threads
+    .filter(thread => thread.hasMessages && thread.title)
+    .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
+    .slice(0, 4)
+    .map(thread => thread.title);
   return [
     expert.name,
     expert.description ?? '',
-    ...expert.capabilities.slice(0, 6),
     expert.topics.join(' '),
+    ...recentTitles,
+    ...expert.capabilities.slice(0, 6),
   ]
     .join(' ')
     .slice(0, 512);
@@ -1111,7 +1121,7 @@ export async function routeMainChatMessage(
           const candidate = candidates.find(item => item.agentId === row.agentId);
           const expert = index.experts.find(item => item.agentId === row.agentId);
           if (!candidate || !expert) continue;
-          for (const threadScore of row.threads.slice(0, 2)) {
+          for (const threadScore of row.threads.filter(thread => thread.score >= 0.6).slice(0, 2)) {
             if (candidate.threads.some(thread => thread.threadId === threadScore.threadId)) {
               continue;
             }

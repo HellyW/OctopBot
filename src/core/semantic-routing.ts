@@ -77,9 +77,16 @@ export function rankSemanticExperts(
         }))
         .sort((a, b) => b.score - a.score);
       const bestThread = threads[0]?.score ?? 0;
+      const secondThread = threads[1]?.score ?? 0;
+      // Agreement bonus: profile and conversations pointing the same way
+      // (or two conversations) is stronger than either alone — the max
+      // threw that corroboration away.
+      const agreement =
+        Math.min(Math.max(profileScore, 0), Math.max(bestThread, 0)) * 0.03 +
+        (secondThread > 0.6 ? 0.01 : 0);
       return {
         agentId: expert.agentId,
-        score: Math.max(profileScore, bestThread * 0.97),
+        score: Math.min(0.99, Math.max(profileScore, bestThread * 0.97) + agreement),
         profileScore,
         threads,
       };
@@ -119,11 +126,15 @@ export function semanticRouteDecision(
   const margin = best.score - runnerUp;
   const overwhelming =
     best.score >= SEMANTIC_ROUTE_OVERWHELMING_SCORE && margin >= SEMANTIC_ROUTE_OVERWHELMING_MARGIN;
+  // Corroboration: the strict heuristic agreeing, or the candidate's own
+  // local index score showing concrete remit overlap. Requiring the
+  // heuristic *decision* alone almost never fired — it defaults unless
+  // overwhelming, which is exactly the case semantic recall exists for.
   const corroborated =
     best.score >= SEMANTIC_ROUTE_MIN_SCORE &&
     margin >= SEMANTIC_ROUTE_MIN_MARGIN &&
-    keywordDecision !== null &&
-    keywordDecision.agentId === best.agentId;
+    ((keywordDecision !== null && keywordDecision.agentId === best.agentId) ||
+      ((candidate.localScore ?? 0) >= 0.55 && (candidate.matched?.length ?? 0) >= 2));
   if (!overwhelming && !corroborated) return null;
 
   // Thread reuse: only a near-duplicate conversation, clearly ahead of the
