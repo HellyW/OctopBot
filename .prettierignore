@@ -7,3 +7,4 @@ android
 package-lock.json
 assets
 src/legal/licenses.json
+src/platform/avatar-animations.ts

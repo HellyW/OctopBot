@@ -14,7 +14,25 @@ module.exports = defineConfig([
       'harmony/**',
       'ios/**',
       'android/**',
+      // Generated base64 animation payload (~1 MB of string literals).
+      // Parsing it in ESLint overflows the default Node stack in CI;
+      // it is data, not hand-written code. See the file header for
+      // how it is regenerated.
+      'src/platform/avatar-animations.ts',
     ],
+  },
+  {
+    // Same generated payload as above: eslint-plugin-import would
+    // otherwise parse it as an imported module and overflow the
+    // stack even though the file itself is ignored.
+    settings: {
+      // Keep the plugin defaults; setting this replaces them.
+      'import/ignore': [
+        'node_modules',
+        '\\.(coffee|scss|css|less|hbs|svg|json)$',
+        'avatar-animations',
+      ],
+    },
   },
   {
     files: ['**/*.ts', '**/*.tsx'],
