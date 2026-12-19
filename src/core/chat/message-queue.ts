@@ -96,7 +96,14 @@ export type MessageQueueAction =
    * is released locally, but the server may still count the thread as busy,
    * so the queue keeps waiting for `turn.ended` or an inactive `turn_status`.
    */
-  | { type: 'turnAbandoned' };
+  | { type: 'turnAbandoned' }
+  /**
+   * The routed turn this queue was serializing behind settled locally
+   * (main chat): its terminal frame may be `done` with the socket closed
+   * before `turn.ended` arrives, so waiting for that frame alone strands
+   * the queue behind a finished conversation forever.
+   */
+  | { type: 'turnSettled' };
 
 export function initialMessageQueueState(): MessageQueueState {
   return { items: [], turnOpen: false, held: false, link: 'idle', seq: 0 };
@@ -178,6 +185,8 @@ export function reduceMessageQueue(
       return state.held ? state : { ...state, held: true };
     case 'turnAbandoned':
       return state.turnOpen ? state : { ...state, turnOpen: true };
+    case 'turnSettled':
+      return state.turnOpen ? { ...state, turnOpen: false } : state;
   }
 }
 

@@ -1523,6 +1523,7 @@ function ThreadScreenInner({
           threadTitle: result.threadTitle || entry.threadTitle,
         });
         routedRef.current = null;
+        dispatchQueue({ type: 'turnSettled' });
         ackRoutedReplyRead(entry.agentId, entry.threadId);
         persistMainStateRef.current();
         dispatch({
@@ -1547,6 +1548,7 @@ function ThreadScreenInner({
       watcherEntryRef.current = entry.id;
       const mainThreadId = threadRef.current ?? existingThreadId ?? undefined;
       const watched = await watchExpertTurn({
+        awaitTurnEnd: true,
         baseUrl,
         token: () => tokenRef.current,
         agentId: entry.agentId,
@@ -1561,6 +1563,7 @@ function ThreadScreenInner({
       });
       watcherEntryRef.current = null;
       routedCancelRef.current = null;
+      if (!watched.hitlPaused) dispatchQueue({ type: 'turnSettled' });
       const current = mainTranscriptRef.current.find(row => row.id === entry.id) ?? entry;
       if (watched.hitlPaused) {
         updateMainEntry({
@@ -2550,6 +2553,7 @@ function ThreadScreenInner({
       let sawError = false;
       let partialText = '';
       const result = await runExpertTurn({
+        awaitTurnEnd: true,
         baseUrl,
         token: () => tokenRef.current,
         agentId: target.expert.agent_id,
@@ -2584,6 +2588,10 @@ function ThreadScreenInner({
         },
       });
       routedCancelRef.current = null;
+      // The exchange is settled: release the queue even if `turn.ended`
+      // never arrived (done-first ordering / closed socket). A HITL pause
+      // keeps the turn open on the server, so it keeps the queue parked.
+      if (!result.hitlPaused) dispatchQueue({ type: 'turnSettled' });
       const entry: MainChatEntry = {
         id: entryId,
         at,
@@ -2665,6 +2673,7 @@ function ThreadScreenInner({
         correction: opts?.correction === true,
         entryId,
       };
+      dispatchQueue({ type: 'turnSettled' });
       dispatchQueue({ type: 'deliveryFailed' });
       dispatch({
         type: 'sendFailed',

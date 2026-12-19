@@ -745,6 +745,15 @@ export interface ExpertTurnOptions {
    * terminal frame — the parse result is identical either way.
    */
   earlyFinish?: (text: string) => boolean;
+  /**
+   * Main-chat routed turns: `done` can arrive before the server releases
+   * the turn (`turn.ended`). Settling on `done` and closing the socket
+   * drops that frame, stranding the main-chat queue behind a finished
+   * conversation. Wait a short grace for `turn.ended` after a terminal
+   * `done` / `error`; the stored outcome settles anyway when it expires.
+   * Router turns leave this off — their latency is the product.
+   */
+  awaitTurnEnd?: boolean;
 }
 
 /**
@@ -774,6 +783,8 @@ function expertTurn(options: ExpertTurnOptions, send: boolean): Promise<ExpertTu
     let threadTitle: string | null = null;
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let turnEndTimer: ReturnType<typeof setTimeout> | null = null;
+    let pendingOutcome: Omit<ExpertTurnResult, 'text' | 'threadTitle'> | null = null;
 
     const socket = new ChatSocket({
       baseUrl: options.baseUrl,
@@ -795,23 +806,33 @@ function expertTurn(options: ExpertTurnOptions, send: boolean): Promise<ExpertTu
         } else if (frame.type === 'hitl_required') {
           finish({ hitlPaused: true, failed: false, errorMessage: null });
         } else if (frame.type === 'done') {
-          finish({
+          const outcome = {
             hitlPaused: frame.hitl_paused === true,
             failed: false,
             errorMessage: null,
-          });
+          };
+          if (options.awaitTurnEnd && !outcome.hitlPaused) {
+            awaitTurnEnd(outcome);
+          } else {
+            finish(outcome);
+          }
         } else if (frame.type === 'turn.ended') {
           finish({
             hitlPaused: frame.hitl_paused === true,
-            failed: frame.failed === true,
-            errorMessage: null,
+            failed: pendingOutcome ? pendingOutcome.failed : frame.failed === true,
+            errorMessage: pendingOutcome?.errorMessage ?? null,
           });
         } else if (frame.type === 'error') {
-          finish({
+          const outcome = {
             hitlPaused: false,
             failed: true,
             errorMessage: typeof frame.message === 'string' ? frame.message : null,
-          });
+          };
+          if (options.awaitTurnEnd) {
+            awaitTurnEnd(outcome);
+          } else {
+            finish(outcome);
+          }
         } else if (
           !send &&
           frame.type === 'turn_status' &&
@@ -837,8 +858,17 @@ function expertTurn(options: ExpertTurnOptions, send: boolean): Promise<ExpertTu
       if (timer !== null) {
         clearTimeout(timer);
       }
+      if (turnEndTimer !== null) {
+        clearTimeout(turnEndTimer);
+      }
       socket.close();
       resolve({ text, threadTitle, ...outcome });
+    };
+
+    const awaitTurnEnd = (outcome: Omit<ExpertTurnResult, 'text' | 'threadTitle'>) => {
+      if (pendingOutcome) return;
+      pendingOutcome = outcome;
+      turnEndTimer = setTimeout(() => finish(outcome), 1500);
     };
 
     options.registerCancel?.(() => {

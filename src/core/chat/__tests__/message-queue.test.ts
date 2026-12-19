@@ -110,6 +110,26 @@ describe('reduceMessageQueue', () => {
     expect(state.turnOpen).toBe(true);
   });
 
+  it('releases a settled routed turn even when turn.ended never arrived', () => {
+    // Main chat: done can land before turn.ended and the expert socket
+    // closes on done, so that frame is lost. The settled exchange must
+    // release the queue or every later message queues behind a finished
+    // conversation.
+    let state = run(
+      [
+        { type: 'frame', frame: { type: 'turn.started', turn_id: 't', seq: 1, phase: 'run' } },
+        { type: 'frame', frame: { type: 'done' } },
+        { type: 'enqueue', text: '下一条' },
+      ],
+      connected(),
+    );
+    expect(nextQueuedMessage(state, false, { ignoreLink: true })).toBeNull();
+    state = reduceMessageQueue(state, { type: 'turnSettled' });
+    expect(state.turnOpen).toBe(false);
+    expect(nextQueuedMessage(state, false, { ignoreLink: true })?.text).toBe('下一条');
+    expect(shouldQueue({ ...state, items: [] }, false)).toBe(false);
+  });
+
   it('holds after a failed delivery until the connection opens again', () => {
     let state = run([{ type: 'enqueue', text: 'a' }, { type: 'deliveryFailed' }], connected());
     expect(nextQueuedMessage(state, false)).toBeNull();
