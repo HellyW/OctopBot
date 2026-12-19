@@ -19,6 +19,7 @@ import { planThreadOpen, readChatStack } from '@/features/chat-stack';
 import { MAIN_CHAT_THREAD_TITLE } from '@/core/main-chat';
 import { useChatPreferencesStore } from '@/store/chat-preferences-store';
 import { threadActivityTime } from '@/utils/drawer-threads';
+import { ackRead, applyReadAcks, type ReadAckBaselines } from '@/utils/read-acks';
 
 export type ActiveChat = { agentId: string; threadId: string };
 
@@ -29,6 +30,19 @@ const requests = createRequestSequence();
 const activeUserIdRef: { current: string | null } = { current: null };
 const openChatRef: { current: ActiveChat | null } = { current: null };
 const groupsRef: { current: DrawerTaskGroup[] } = { current: [] };
+/**
+ * Replies already read in the main chat (or on screen) whose server
+ * unread count may not have caught up: refreshes subtract these
+ * baselines so the expert thread never re-badges for a reply the user
+ * already saw in the main chat. See src/utils/read-acks.ts.
+ */
+const readAckBaselinesRef: { current: ReadAckBaselines } = { current: new Map() };
+
+function withReadAcks<G extends { agentId: string; items: DrawerThread[] }>(groups: G[]): G[] {
+  const applied = applyReadAcks(groups, readAckBaselinesRef.current);
+  readAckBaselinesRef.current = applied.baselines;
+  return applied.groups;
+}
 
 type NavRef = ReturnType<typeof useNavigationContainerRef>;
 type AppRouter = ReturnType<typeof useRouter>;
@@ -129,7 +143,14 @@ export interface AppShellStoreState {
   openConversation: (agentId: string, threadId: string, title?: string) => void;
   setActiveChat: (chat: ActiveChat | null) => void;
   clearActiveChatIf: (chat: ActiveChat) => void;
-  markThreadRead: (agentId: string, threadId: string) => void;
+  /**
+   * Clear a thread's unread locally and baseline it against refreshes.
+   * `ackedReplies` counts replies read before any drawer row existed
+   * (a main-chat reply settling on a new expert thread).
+   */
+  markThreadRead: (agentId: string, threadId: string, ackedReplies?: number) => void;
+  /** Paint the cached drawer tree, read-ack baselines applied. */
+  hydrateDrawerGroups: (groups: DrawerTaskGroup[]) => void;
   reportThreadActivity: (agentId: string, threadId: string, activity: ThreadActivity) => void;
   pinThread: (group: DrawerTaskGroup, thread: DrawerThread) => void;
   renameThread: (group: DrawerTaskGroup, thread: DrawerThread, title: string) => void;
@@ -145,11 +166,15 @@ export const useAppShellStore = create<AppShellStoreState>((set, get) => ({
   drawerGroups: [],
   drawerActiveChat: null,
   syncActiveUserId: userId => {
+    if (activeUserIdRef.current !== userId) {
+      readAckBaselinesRef.current = new Map();
+    }
     activeUserIdRef.current = userId;
   },
   resetForSignedOut: () => {
     requests.reset();
     groupsRef.current = [];
+    readAckBaselinesRef.current = new Map();
     openChatRef.current = null;
     set({
       drawerGroups: [],
@@ -191,25 +216,28 @@ export const useAppShellStore = create<AppShellStoreState>((set, get) => ({
         }
         ticket.markApplied();
         setGroups(prev =>
-          populated
-            .map(({ agent, threads }): DrawerTaskGroup => {
-              const existing = prev.find(g => g.agentId === agent.agent_id);
-              const keep =
-                existing !== undefined &&
-                (threads === null || requests.appliedSince(threadsRequest(agent.agent_id), ticket));
-              return {
-                name: agent.name,
-                agentId: agent.agent_id,
-                items: keep ? existing.items : sortThreads((threads ?? []).map(mapThread)),
-                threadsLoaded: true,
-                iconName: agent.icon_name,
-                iconUrl: agent.icon_url,
-                color: agent.color,
-                bridge: agent.bridge,
-                bridgeConnectionName: agent.bridge_connection_name ?? undefined,
-              };
-            })
-            .filter(group => group.items.length > 0),
+          withReadAcks(
+            populated
+              .map(({ agent, threads }): DrawerTaskGroup => {
+                const existing = prev.find(g => g.agentId === agent.agent_id);
+                const keep =
+                  existing !== undefined &&
+                  (threads === null ||
+                    requests.appliedSince(threadsRequest(agent.agent_id), ticket));
+                return {
+                  name: agent.name,
+                  agentId: agent.agent_id,
+                  items: keep ? existing.items : sortThreads((threads ?? []).map(mapThread)),
+                  threadsLoaded: true,
+                  iconName: agent.icon_name,
+                  iconUrl: agent.icon_url,
+                  color: agent.color,
+                  bridge: agent.bridge,
+                  bridgeConnectionName: agent.bridge_connection_name ?? undefined,
+                };
+              })
+              .filter(group => group.items.length > 0),
+          ),
         );
       } catch {
         // Drawer keeps the previous tree on refresh failures.
@@ -262,7 +290,13 @@ export const useAppShellStore = create<AppShellStoreState>((set, get) => ({
           if (existing) {
             return prev.map(g =>
               g.agentId === agentId
-                ? { ...g, threadsLoaded: true, items: sortThreads(threads.map(mapThread)) }
+                ? {
+                    ...g,
+                    threadsLoaded: true,
+                    items: sortThreads(
+                      withReadAcks([{ agentId, items: threads.map(mapThread) }])[0].items,
+                    ),
+                  }
                 : g,
             );
           }
@@ -274,7 +308,9 @@ export const useAppShellStore = create<AppShellStoreState>((set, get) => ({
             {
               name: meta.name,
               agentId,
-              items: sortThreads(threads.map(mapThread)),
+              items: sortThreads(
+                withReadAcks([{ agentId, items: threads.map(mapThread) }])[0].items,
+              ),
               threadsLoaded: true,
               iconName: meta.iconName,
               iconUrl: meta.iconUrl,
@@ -308,7 +344,10 @@ export const useAppShellStore = create<AppShellStoreState>((set, get) => ({
               ? {
                   ...g,
                   threadsLoaded: true,
-                  items: sortThreads(threads.map(mapThread)),
+                  items: sortThreads(
+                    withReadAcks([{ agentId: group.agentId, items: threads.map(mapThread) }])[0]
+                      .items,
+                  ),
                 }
               : g,
           ),
@@ -380,7 +419,18 @@ export const useAppShellStore = create<AppShellStoreState>((set, get) => ({
       openChatRef.current = null;
     }
   },
-  markThreadRead: (agentId, threadId) => {
+  markThreadRead: (agentId, threadId, ackedReplies = 0) => {
+    const observed =
+      groupsRef.current
+        .find(g => g.agentId === agentId)
+        ?.items.find(item => item.threadId === threadId)?.unreadCount ?? 0;
+    readAckBaselinesRef.current = ackRead(
+      readAckBaselinesRef.current,
+      agentId,
+      threadId,
+      observed,
+      ackedReplies,
+    );
     setGroups(prev =>
       prev.map(g =>
         g.agentId !== agentId
@@ -393,6 +443,9 @@ export const useAppShellStore = create<AppShellStoreState>((set, get) => ({
             },
       ),
     );
+  },
+  hydrateDrawerGroups: groups => {
+    setGroups(() => withReadAcks(groups));
   },
   reportThreadActivity: (agentId, threadId, activity) => {
     setGroups(prev => {
@@ -557,7 +610,7 @@ export const useAppShellStore = create<AppShellStoreState>((set, get) => ({
 
 export function useAppShell(): Omit<
   AppShellStoreState,
-  'refreshAgentThreads' | 'resetForSignedOut' | 'syncActiveUserId'
+  'refreshAgentThreads' | 'resetForSignedOut' | 'syncActiveUserId' | 'hydrateDrawerGroups'
 > {
   const user = useAuthStore(s => s.user);
   const shell = useAppShellStore(

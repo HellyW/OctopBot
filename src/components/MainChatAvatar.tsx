@@ -15,6 +15,7 @@ import Animated, {
 import { AgentAvatar } from '@/components/AgentAvatar';
 import { PressableScale } from '@/components/PressableScale';
 import type { MainChatAvatar as MainChatAvatarChoice } from '@/core/chat-preferences';
+import { AvatarAnimation } from '@/platform/avatar-animation';
 import { haptics } from '@/platform/haptics';
 import { CircleAlert, CircleCheck } from '@/platform/icons';
 import { useTokens } from '@/theme';
@@ -52,10 +53,12 @@ const MASCOT = require('@/assets/images/mascot-using-phone.png');
  *
  * The face NEVER changes with routing: whichever expert is executing is
  * identified by text (status line + route chip), while the avatar stays
- * the main chat's own character, alive like Muse's — breathing at rest,
- * swaying while routing, pulsing with an expanding ring while executing,
- * bouncing under a badge while a decision waits, hopping on done,
- * shaking on error.
+ * the main chat's own character, alive like Muse's. The default
+ * octopus plays a generated state animation per state (breathing at
+ * rest, looking around while routing, working while executing, expectant
+ * while waiting, celebrating on done, apologetic on error); a photo or
+ * pinned expert keeps the Reanimated lively transform. Reduce Motion
+ * stills both.
  */
 export function MainChatAvatar({
   choice,
@@ -173,8 +176,9 @@ export function MainChatAvatar({
       ? `photo:${choice.uri}`
       : expert
         ? `expert:${expert.name}:${expert.iconUrl ?? expert.iconName ?? ''}`
-        : 'octopus';
+        : `octopus:${state}`;
 
+  const photoOrExpert = choice.kind === 'photo' || expert !== null;
   const face =
     choice.kind === 'photo' ? (
       <AgentAvatar
@@ -192,8 +196,8 @@ export function MainChatAvatar({
         size={size}
         fallbackTextSecondary={fallbackTextSecondary}
       />
-    ) : (
-      // Default face: the OctopBot octopus, head centred in the disc.
+    ) : reduceMotion ? (
+      // Reduce Motion: the still octopus, head centred in the disc.
       <View
         style={[
           styles.octopusDisc,
@@ -217,6 +221,9 @@ export function MainChatAvatar({
           resizeMode="cover"
         />
       </View>
+    ) : (
+      // Default face: the generated octopus state animation, circle-cropped.
+      <AvatarAnimation state={state} size={size} />
     );
 
   const lively = (
@@ -239,7 +246,7 @@ export function MainChatAvatar({
       <Animated.View
         key={identity}
         entering={reduceMotion ? undefined : FadeIn.duration(280)}
-        style={reduceMotion ? undefined : livelyStyle}
+        style={reduceMotion || !photoOrExpert ? undefined : livelyStyle}
       >
         {face}
       </Animated.View>

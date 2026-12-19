@@ -37,8 +37,15 @@ interface AppShellExtensionState {
   agentsFresh: boolean;
   /** Reactive mirror of the store's active-chat ref, for the expert panel. */
   activeChat: ActiveChat | null;
+  /**
+   * True while the focused conversation is the one main chat. The
+   * leftward swipe then pulls in the main-chat configuration panel,
+   * never the host expert's profile.
+   */
+  activeMainChat: boolean;
   setAgents: (agents: AgentSummary[], fresh: boolean) => void;
   setActiveChatMirror: (chat: ActiveChat | null) => void;
+  setActiveMainChat: (active: boolean) => void;
   resetExtension: () => void;
 }
 
@@ -48,8 +55,10 @@ export const useAppShellExtensionStore = create<AppShellExtensionState>(set => (
   agents: [],
   agentsFresh: false,
   activeChat: null,
+  activeMainChat: false,
   setAgents: (agents, fresh) => set({ agents, agentsFresh: fresh }),
   setActiveChatMirror: chat => set({ activeChat: chat }),
+  setActiveMainChat: active => set({ activeMainChat: active }),
   resetExtension: () =>
     set({
       expertOpen: false,
@@ -57,6 +66,7 @@ export const useAppShellExtensionStore = create<AppShellExtensionState>(set => (
       agents: [],
       agentsFresh: false,
       activeChat: null,
+      activeMainChat: false,
     }),
 }));
 
@@ -147,6 +157,24 @@ function openActiveExpertDetail(): void {
   });
 }
 
+/** Opens 设置 → 默认主聊专家 from the main-chat panel. */
+function openMainChatExpertSettings(): void {
+  if (!deps.router) {
+    return;
+  }
+  closeExpertPanel();
+  deps.router.push('/settings/main-chat-expert');
+}
+
+/** Opens 设置 → 主聊头像 from the main-chat panel. */
+function openMainChatAvatarSettings(): void {
+  if (!deps.router) {
+    return;
+  }
+  closeExpertPanel();
+  deps.router.push('/settings/main-chat-avatar');
+}
+
 /**
  * Drawer navigation. The store knows the upstream routes; the fork's
  * 资源库 route is handled here so it does not fall through to Settings.
@@ -202,7 +230,7 @@ export function reloadAppShell(): void {
         useAppShellStore.getState().drawerGroups.length === 0
       ) {
         useAppShellExtensionStore.getState().setAgents(cached.agents, false);
-        useAppShellStore.setState({ drawerGroups: cached.groups });
+        useAppShellStore.getState().hydrateDrawerGroups(cached.groups);
       }
     });
   }
@@ -245,6 +273,16 @@ export type AppShellValue = ReturnType<typeof useAppShellStoreHook> & {
   finishExpertClose: () => void;
   /** The on-screen conversation's expert summary, when known. */
   activeAgent: AgentSummary | null;
+  /** Full expert summaries, for panel current-value rows. */
+  agents: AgentSummary[];
+  /** True while the focused conversation is the one main chat. */
+  activeMainChat: boolean;
+  /** The focused thread reports whether it is the main chat. */
+  setActiveMainChat: (active: boolean) => void;
+  /** Opens 设置 → 默认主聊专家 from the main-chat panel. */
+  openMainChatExpertSettings: () => void;
+  /** Opens 设置 → 主聊头像 from the main-chat panel. */
+  openMainChatAvatarSettings: () => void;
   /** Opens the active expert's detail/settings screen. */
   openActiveExpertDetail: () => void;
 };
@@ -263,6 +301,7 @@ export function useAppShell(): AppShellValue {
       expertPresented: s.expertPresented,
       agents: s.agents,
       activeChat: s.activeChat,
+      activeMainChat: s.activeMainChat,
     })),
   );
   const activeAgent =
@@ -278,6 +317,11 @@ export function useAppShell(): AppShellValue {
     closeExpert,
     finishExpertClose,
     activeAgent: user ? activeAgent : null,
+    agents: user ? extension.agents : [],
+    activeMainChat: user ? extension.activeMainChat : false,
+    setActiveMainChat: useAppShellExtensionStore.getState().setActiveMainChat,
+    openMainChatExpertSettings,
+    openMainChatAvatarSettings,
     openActiveExpertDetail,
     reload: reloadAppShell,
     navigate,

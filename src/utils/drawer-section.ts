@@ -41,3 +41,27 @@ export function chatSwipeKind(segments: readonly string[]): ChatSwipeKind | null
   }
   return segments.length >= 3 && segments[2] !== 'index' ? 'thread' : 'home';
 }
+
+/** Which right-side panel a leftward swipe on the conversation pulls in. */
+export type RightPanelKind = 'expert' | 'main';
+
+/**
+ * The main chat is not an expert: leftward on it shows the main chat's
+ * own configuration (enabled, avatar, default expert), never the host
+ * expert's profile/settings. Every other conversation keeps the
+ * expert panel. With the main chat switched off the same thread is a
+ * plain expert conversation again, so it gets the expert panel.
+ */
+export function rightPanelKind(activeMainChat: boolean, mainChatEnabled: boolean): RightPanelKind {
+  return activeMainChat && mainChatEnabled ? 'main' : 'expert';
+}
+
+/**
+ * Whether the leftward swipe may pull the panel in at all. The main
+ * panel needs no expert summary (its rows come from local preferences),
+ * so it works before the roster loads; the expert panel needs the
+ * current expert's summary to render.
+ */
+export function rightPanelSwipeEnabled(kind: RightPanelKind, hasActiveAgent: boolean): boolean {
+  return kind === 'main' || hasActiveAgent;
+}

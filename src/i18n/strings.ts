@@ -106,6 +106,11 @@ const zh = {
     statusWaiting: (name: string) => `等待你确认 · ${name}`,
     statusExecutingGeneric: '正在执行',
     statusWaitingGeneric: '等待你确认',
+    taskAssign: '分配专家',
+    taskExecute: '专家执行',
+    taskFinish: '回复完成',
+    taskQueued: (n: number) => `${n} 条排队`,
+    taskHeld: '队列已暂停，发送或重试后继续',
   },
   chat: {
     agentName: '通用助手',
@@ -1063,6 +1068,9 @@ const zh = {
     notAllowed: '你没有在这台服务器上创建专家的权限',
     unconfirmed: '没收到服务器的确认。下拉刷新专家列表看看是否已创建',
   },
+  mainChatPanel: {
+    close: '关闭主聊设置',
+  },
   expertPanel: {
     close: '关闭专家资料',
     model: '模型',
@@ -1415,6 +1423,11 @@ const en: Dict = {
     statusWaiting: (name: string) => `Waiting for you · ${name}`,
     statusExecutingGeneric: 'Working',
     statusWaitingGeneric: 'Waiting for you',
+    taskAssign: 'Assign',
+    taskExecute: 'Working',
+    taskFinish: 'Done',
+    taskQueued: (n: number) => `${n} queued`,
+    taskHeld: 'Queue held — send or retry to continue',
   },
   chat: {
     agentName: 'General assistant',
@@ -2418,6 +2431,9 @@ const en: Dict = {
     quota: 'You have reached your expert limit. Ask an admin to raise it.',
     notAllowed: 'You do not have permission to create experts on this server',
     unconfirmed: 'The server did not confirm. Pull down the list to check whether it was created.',
+  },
+  mainChatPanel: {
+    close: 'Close main-chat settings',
   },
   expertPanel: {
     close: 'Close expert profile',

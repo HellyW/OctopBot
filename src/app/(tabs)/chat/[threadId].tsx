@@ -55,6 +55,7 @@ import { ChatInput, type ChatInputHandle } from '@/components/ChatInput';
 import { AgentAvatar } from '@/components/AgentAvatar';
 import { MainChatAvatar, type AvatarExpert } from '@/components/MainChatAvatar';
 import { MainChatHeader } from '@/components/MainChatHeader';
+import { MainChatTaskStatus } from '@/components/MainChatTaskStatus';
 import { AgentRuntimeBanner } from '@/components/AgentRuntimeBanner';
 import { ChatSkeleton, EmptyState } from '@/components/ListStates';
 import {
@@ -254,6 +255,7 @@ import {
   useTheme,
 } from '@/theme';
 import { editReplacesDraft, messageActions } from '@/utils/message-actions';
+import { routedReadTargets } from '@/utils/read-acks';
 import { replyPreview } from '@/utils/reply-preview';
 import { conversationShareActions } from '@/utils/share-actions';
 import { balanceStreamingMarkdown } from '@/utils/streaming-markdown';
@@ -369,6 +371,7 @@ function ThreadScreenInner({
   const {
     setActiveChat,
     clearActiveChatIf,
+    setActiveMainChat,
     markThreadRead,
     openDrawer,
     drawerGroups,
@@ -1237,6 +1240,17 @@ function ThreadScreenInner({
     httpClientRef.current = httpClient;
   }, [httpClient]);
 
+  // A routed reply delivered into the main chat is read there, so the
+  // expert thread's unread clears the moment the exchange settles —
+  // local baseline plus server mark-read, whatever path settled it
+  // (live turn, reconcile, watcher, approval resume).
+  const ackRoutedReplyRead = (routedAgentId: string, routedThreadId: string): void => {
+    markThreadRead(routedAgentId, routedThreadId, 1);
+    void new ThreadsApi(httpClientRef.current)
+      .markRead(routedAgentId, routedThreadId)
+      .catch(() => undefined);
+  };
+
   // --- Main-chat data layer -------------------------------------------------
   // Every state change (waiting entry created, expert assigned, queue edit,
   // settle, HITL pause) snapshots to memory + durable local storage at once
@@ -1436,6 +1450,7 @@ function ThreadScreenInner({
           threadTitle: result.threadTitle || entry.threadTitle,
         });
         routedRef.current = null;
+        ackRoutedReplyRead(entry.agentId, entry.threadId);
         persistMainStateRef.current();
         dispatch({
           type: 'historyLoaded',
@@ -1499,6 +1514,7 @@ function ThreadScreenInner({
         });
       }
       routedRef.current = null;
+      ackRoutedReplyRead(entry.agentId, entry.threadId);
       persistMainStateRef.current();
       flashMainAvatar(watched.failed && !watched.text ? 'error' : 'done');
     } finally {
@@ -2050,14 +2066,25 @@ function ThreadScreenInner({
     markThreadRead(agentId, threadId);
     void new ThreadsApi(httpClientRef.current).markRead(agentId, threadId).catch(() => undefined);
     if (mainChat) {
-      // The answer the user just read in the main chat also sits unread
-      // on the routed expert's thread: clear that counter too, or the
-      // badge double-counts one reply forever.
+      // Every answer read in the main chat also sits unread on its
+      // routed expert's thread: clear all of those counters — a queue
+      // routed across several experts must not leave the earlier ones
+      // badged for replies already seen here. Local baselines keep a
+      // drawer refresh from resurrecting them before the server
+      // mark-read lands.
+      const targets = routedReadTargets(mainTranscriptRef.current, threadId);
       const routed = routedRef.current ?? lastPinnedRef.current;
-      if (routed && routed.threadId !== threadId) {
-        markThreadRead(routed.agentId, routed.threadId);
+      if (
+        routed &&
+        routed.threadId !== threadId &&
+        !targets.some(t => t.agentId === routed.agentId && t.threadId === routed.threadId)
+      ) {
+        targets.push({ agentId: routed.agentId, threadId: routed.threadId });
+      }
+      for (const target of targets) {
+        markThreadRead(target.agentId, target.threadId);
         void new ThreadsApi(httpClientRef.current)
-          .markRead(routed.agentId, routed.threadId)
+          .markRead(target.agentId, target.threadId)
           .catch(() => undefined);
       }
     }
@@ -2068,6 +2095,9 @@ function ThreadScreenInner({
   useFocusEffect(
     useCallback(() => {
       focusedRef.current = true;
+      // The leftward swipe reads this: on the main chat it pulls in the
+      // main-chat configuration, never the host expert's settings.
+      setActiveMainChat(mainChat);
       const threadId = threadRef.current;
       if (threadId) {
         setActiveChat({ agentId, threadId });
@@ -2085,7 +2115,11 @@ function ThreadScreenInner({
       }
       return () => {
         focusedRef.current = false;
+        // Only the main chat clears its own flag: a plain thread stacked
+        // over it already reported false on focus, and its blur must not
+        // clear the flag the main chat re-asserts on return.
         if (mainChat) {
+          setActiveMainChat(false);
           persistMainStateRef.current();
           void flushMainChatServerSync(mainScope, defaultExpertIdRef.current);
         }
@@ -2096,7 +2130,15 @@ function ThreadScreenInner({
           clearActiveChatIf({ agentId, threadId: id });
         }
       };
-    }, [agentId, setActiveChat, clearActiveChatIf, ackThreadRead, mainChat, mainScope]),
+    }, [
+      agentId,
+      setActiveChat,
+      clearActiveChatIf,
+      setActiveMainChat,
+      ackThreadRead,
+      mainChat,
+      mainScope,
+    ]),
   );
 
   // App resume: the screen was focused the whole time, so no focus event
@@ -2502,11 +2544,12 @@ function ThreadScreenInner({
       if (!result.hitlPaused) {
         routedRef.current = null;
       }
-      if (focusedRef.current && !result.hitlPaused) {
-        markThreadRead(target.expert.agent_id, target.threadId);
-        void new ThreadsApi(httpClientRef.current)
-          .markRead(target.expert.agent_id, target.threadId)
-          .catch(() => undefined);
+      if (!result.hitlPaused) {
+        // The reply is delivered into the main chat, so its unread
+        // belongs there — never on the expert's thread, focused or
+        // not. Baseline one acked reply in case no drawer row exists
+        // for the thread yet.
+        ackRoutedReplyRead(target.expert.agent_id, target.threadId);
       }
       persistMainStateRef.current();
       if (result.cancelled) {
@@ -3002,6 +3045,7 @@ function ThreadScreenInner({
           );
           if (!chatRef.current.hitl) {
             routedRef.current = null;
+            ackRoutedReplyRead(routed.agentId, routed.threadId);
           }
           persistMainStateRef.current();
         }
@@ -4084,6 +4128,14 @@ function ThreadScreenInner({
                 onMore={() => setShareMenuOpen(true)}
                 onIdentity={() => router.push('/settings')}
                 identityLabel={strings.settings.mainChatAvatar}
+              />
+              <MainChatTaskStatus
+                routing={mainRouting}
+                busy={chat.busy}
+                waiting={chat.hitl !== null}
+                queued={queue.items.length}
+                held={queue.held}
+                executorName={mainExecutor?.name ?? null}
               />
             </>
           ) : (

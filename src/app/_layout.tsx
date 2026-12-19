@@ -7,7 +7,7 @@ import {
 } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import Animated, {
   useAnimatedStyle,
@@ -22,7 +22,15 @@ import { AppDrawer } from '@/components/AppDrawer';
 import { ChatSwipeSurface } from '@/components/ChatSwipeSurface';
 import { DrawerEdgeGesture } from '@/components/DrawerEdgeGesture';
 import { ExpertPanel } from '@/components/ExpertPanel';
-import { chatSwipeKind, drawerSection } from '@/utils/drawer-section';
+import { MainChatPanel } from '@/features/MainChatPanel';
+import { useChatPreferences } from '@/features/chat-preferences-context';
+import {
+  chatSwipeKind,
+  drawerSection,
+  rightPanelKind,
+  rightPanelSwipeEnabled,
+  type RightPanelKind,
+} from '@/utils/drawer-section';
 import { DRAWER_SPRING, sidePanelMainTransform, type ChatSwipeSide } from '@/utils/drawer-gesture';
 import { LaunchSplash } from '@/components/LaunchSplash';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
@@ -95,11 +103,16 @@ function RootNavigator() {
     drawerGroups,
     drawerActiveChat,
     expertOpen,
+    expertPresented,
     openExpert,
     beginExpertDrag,
     closeExpert,
     finishExpertClose,
     activeAgent,
+    agents,
+    activeMainChat,
+    openMainChatExpertSettings,
+    openMainChatAvatarSettings,
     openActiveExpertDetail,
     navigate,
     loadGroupThreads,
@@ -109,6 +122,7 @@ function RootNavigator() {
     deleteThread,
   } = useAppShell();
   const { ready, user } = useAuth();
+  const chatPreferences = useChatPreferences();
   const { t: strings } = useI18n();
   const segments = useSegments();
   // Top-level swaps (splash → login, splash → app, login → app) share one
@@ -161,9 +175,10 @@ function RootNavigator() {
   });
 
   // Conversation surface swipes: rightward anywhere opens the drawer,
-  // leftward (thread only) opens the current expert's panel. Other pushed
-  // screens keep the system back gesture; section roots keep the edge
-  // strip below.
+  // leftward (thread only) opens the right panel — the main chat's own
+  // configuration on the main chat, the current expert's profile on a
+  // plain conversation. Other pushed screens keep the system back
+  // gesture; section roots keep the edge strip below.
   const routeSegments: readonly string[] = segments;
   // Landing segments count as the chat home (see chatSwipeKind): the
   // swipe gesture mounts enabled on cold start, so the first rightward
@@ -171,11 +186,32 @@ function RootNavigator() {
   const swipeKind = chatSwipeKind(routeSegments);
   const onChatThread = swipeKind === 'thread';
   const onChatHome = swipeKind === 'home';
+  const currentRightPanelKind = rightPanelKind(activeMainChat, chatPreferences.mainChatEnabled);
+  // Latched when a drag/open begins: toggling the main chat off inside
+  // its own panel must not swap the open panel into expert settings
+  // mid-presentation. While closed the pre-mounted panel already shows
+  // the current kind, so the first drag never reveals the wrong one.
+  const [latchedRightPanelKind, setLatchedRightPanelKind] = useState<RightPanelKind>('expert');
+  const presentedRightPanelKind =
+    expertPresented || expertOpen ? latchedRightPanelKind : currentRightPanelKind;
   const swipeCallbacks = useMemo(
     () => ({
-      onDragStart: (side: ChatSwipeSide) =>
-        side === 'drawer' ? beginDrawerDrag() : beginExpertDrag(),
-      onOpen: (side: ChatSwipeSide) => (side === 'drawer' ? openDrawer() : openExpert()),
+      onDragStart: (side: ChatSwipeSide) => {
+        if (side === 'drawer') {
+          beginDrawerDrag();
+        } else {
+          setLatchedRightPanelKind(currentRightPanelKind);
+          beginExpertDrag();
+        }
+      },
+      onOpen: (side: ChatSwipeSide) => {
+        if (side === 'drawer') {
+          openDrawer();
+        } else {
+          setLatchedRightPanelKind(currentRightPanelKind);
+          openExpert();
+        }
+      },
       onCancel: (side: ChatSwipeSide) => {
         // A cancel that lands after the menu tap already requested the
         // panel open must not settle it shut or unmount it: re-assert the
@@ -202,6 +238,7 @@ function RootNavigator() {
       finishExpertClose,
       drawerOpen,
       expertOpen,
+      currentRightPanelKind,
       drawerProgress,
       expertProgress,
     ],
@@ -261,7 +298,9 @@ function RootNavigator() {
                 for VoiceOver and TalkBack, the same as for touch. */}
             <ChatSwipeSurface
               enabled={!drawerOpen && !expertOpen && (onChatThread || onChatHome)}
-              expertEnabled={onChatThread && activeAgent !== null}
+              expertEnabled={
+                onChatThread && rightPanelSwipeEnabled(currentRightPanelKind, activeAgent !== null)
+              }
               drawerProgress={drawerProgress}
               expertProgress={expertProgress}
               onDragStart={swipeCallbacks.onDragStart}
@@ -329,7 +368,17 @@ function RootNavigator() {
               onThreadRename={renameThread}
               onThreadDelete={deleteThread}
             />
-            {activeAgent ? (
+            {presentedRightPanelKind === 'main' ? (
+              <MainChatPanel
+                visible={expertOpen}
+                progress={expertProgress}
+                agents={agents}
+                onClose={closeExpert}
+                onDismissed={finishExpertClose}
+                onOpenExpert={openMainChatExpertSettings}
+                onOpenAvatar={openMainChatAvatarSettings}
+              />
+            ) : activeAgent ? (
               <ExpertPanel
                 visible={expertOpen}
                 progress={expertProgress}

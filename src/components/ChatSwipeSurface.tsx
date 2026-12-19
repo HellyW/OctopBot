@@ -28,7 +28,8 @@ import {
 /**
  * Full-width horizontal swipe on the conversation surface, Muse-style:
  * rightward anywhere pulls the drawer (session list) in following the
- * finger, leftward pulls the current expert's panel in from the right.
+ * finger, leftward pulls the right panel in — main-chat configuration on the
+ * main chat, the current expert's profile elsewhere.
  * The direction locks only once the drag is clearly horizontal
  * (`chatSwipeSide`), and vertical movement fails the gesture, so message
  * scrolling keeps working; taps and long presses never reach the lock
@@ -51,7 +52,7 @@ export function ChatSwipeSurface({
   children,
 }: {
   enabled: boolean;
-  /** False when there is no current expert to show (chat home). */
+  /** False when there is no right panel to show (chat home, no expert yet). */
   expertEnabled: boolean;
   drawerProgress: SharedValue<number>;
   expertProgress: SharedValue<number>;

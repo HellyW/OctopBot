@@ -1,4 +1,9 @@
-import { chatSwipeKind, drawerSection } from '../drawer-section';
+import {
+  chatSwipeKind,
+  drawerSection,
+  rightPanelKind,
+  rightPanelSwipeEnabled,
+} from '../drawer-section';
 
 describe('drawerSection', () => {
   it('names the section of a screen inside the tab group', () => {
@@ -41,5 +46,31 @@ describe('chatSwipeKind', () => {
     expect(chatSwipeKind(['knowledge', '[id]'])).toBeNull();
     expect(chatSwipeKind(['(tabs)', 'experts'])).toBeNull();
     expect(chatSwipeKind(['(tabs)', 'me'])).toBeNull();
+  });
+});
+
+describe('rightPanelKind', () => {
+  it('shows main-chat configuration, not expert settings, on the main chat', () => {
+    expect(rightPanelKind(true, true)).toBe('main');
+  });
+
+  it('keeps the expert panel on plain conversations', () => {
+    expect(rightPanelKind(false, true)).toBe('expert');
+    expect(rightPanelKind(false, false)).toBe('expert');
+  });
+
+  it('falls back to the expert panel once the main chat is switched off', () => {
+    expect(rightPanelKind(true, false)).toBe('expert');
+  });
+});
+
+describe('rightPanelSwipeEnabled', () => {
+  it('lets the main panel in before the expert roster loads', () => {
+    expect(rightPanelSwipeEnabled('main', false)).toBe(true);
+  });
+
+  it('needs the current expert summary for the expert panel', () => {
+    expect(rightPanelSwipeEnabled('expert', false)).toBe(false);
+    expect(rightPanelSwipeEnabled('expert', true)).toBe(true);
   });
 });
