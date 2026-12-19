@@ -291,8 +291,25 @@ jobs:
             echo "IOS_SIGNED=0" >> "$GITHUB_ENV"
           fi
 
+      - name: Cache CocoaPods
+        uses: actions/cache@v6
+        with:
+          path: ios/Pods
+          key: ${{ runner.os }}-pods-${{ hashFiles('ios/Podfile.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-pods-
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: ~/.ccache
+          key: ${{ runner.os }}-ccache-${{ hashFiles('pnpm-lock.yaml', 'ios/Podfile.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-ccache-
+      - name: Install ccache
+        run: brew install ccache
       - name: Build iOS IPA
         env:
+          OCTOPBOT_USE_CCACHE: '1'
           EXPO_IOS_BUILD_NUMBER: ${{ github.run_number }}
           IOS_EXPORT_METHOD: ${{ secrets.IOS_EXPORT_METHOD || 'ad-hoc' }}
         run: bash ./scripts/build-ios-ipa.sh
