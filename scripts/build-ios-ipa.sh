@@ -38,16 +38,43 @@ PREBUILD_CLEAN="${PREBUILD_CLEAN:-0}"
 
 mkdir -p "$OUTPUT_DIR"
 
+# Phase timing: CI bundles prebuild + pod install + archive into one step, so
+# log each phase's wall time to tell a slow pod install from a slow compile.
+BUILD_STARTED_AT=$SECONDS
+phase_done() {
+  echo "==> [$1] done in $((SECONDS - BUILD_STARTED_AT))s (cumulative)"
+}
+
+# ccache: the generated Podfile wires React Native's ccache support when
+# USE_CCACHE=1. Only enable it when the caller opts in
+# (OCTOPBOT_USE_CCACHE=1, set by CI after restoring the ccache directory) --
+# a cold, unpersisted cache only adds hashing overhead to every compile.
+if [[ "${OCTOPBOT_USE_CCACHE:-0}" == "1" ]] && command -v ccache >/dev/null 2>&1; then
+  export USE_CCACHE=1
+  export CCACHE_DIR="${CCACHE_DIR:-$HOME/.ccache}"
+  ccache --max-size="${CCACHE_MAXSIZE:-5G}" >/dev/null
+  echo "==> ccache enabled (dir: $CCACHE_DIR)"
+  ccache --show-stats || true
+fi
+
 if [[ ! -d "$ROOT_DIR/ios" || "$PREBUILD_CLEAN" == "1" ]]; then
   echo "==> Running expo prebuild for iOS..."
   CI=1 EXPO_NO_TELEMETRY=1 EXPO_NO_GIT_STATUS=1 \
     npx expo prebuild --platform ios --no-install $([[ "$PREBUILD_CLEAN" == "1" ]] && echo "--clean" || true)
 fi
+phase_done "expo prebuild"
 
 if [[ ! -d "$ROOT_DIR/ios/Pods" ]]; then
   echo "==> Installing CocoaPods..."
-  (cd "$ROOT_DIR/ios" && pod install)
+  # Skip the spec-repo update when a local repo already exists (CI restores
+  # ~/.cocoapods from cache); a fresh machine still clones it on first run.
+  if [[ -d "$HOME/.cocoapods/repos" ]]; then
+    (cd "$ROOT_DIR/ios" && COCOAPODS_DISABLE_STATS=1 pod install --repo-update=false)
+  else
+    (cd "$ROOT_DIR/ios" && COCOAPODS_DISABLE_STATS=1 pod install)
+  fi
 fi
+phase_done "pod install"
 
 WORKSPACE="$(find "$ROOT_DIR/ios" -maxdepth 1 -name '*.xcworkspace' | head -n 1)"
 if [[ -z "$WORKSPACE" ]]; then
@@ -60,6 +87,23 @@ BUILD_DIR="${IOS_BUILD_DIR:-"$ROOT_DIR/ios/build"}"
 ARCHIVE_PATH="$BUILD_DIR/$SCHEME.xcarchive"
 rm -rf "$ARCHIVE_PATH"
 
+# Archive speed: skip the compiler index store (only useful in Xcode's editor)
+# and product validation, parallelize targets, and keep DerivedData inside
+# the build dir so CI can cache/restore it between runs.
+XCODEBUILD_COMMON_ARGS=(
+  -workspace "$WORKSPACE"
+  -scheme "$SCHEME"
+  -configuration "$CONFIGURATION"
+  -sdk iphoneos
+  -destination "generic/platform=iOS"
+  -archivePath "$ARCHIVE_PATH"
+  -derivedDataPath "$BUILD_DIR/DerivedData"
+  -parallelizeTargets
+  COMPILER_INDEX_STORE_ENABLE=NO
+  VALIDATE_PRODUCT=NO
+  ENABLE_PREVIEWS=NO
+)
+
 HAS_SIGNING=0
 if [[ -n "${IOS_EXPORT_OPTIONS_PLIST:-}" && -f "${IOS_EXPORT_OPTIONS_PLIST}" ]]; then
   HAS_SIGNING=1
@@ -70,14 +114,10 @@ fi
 if [[ "$HAS_SIGNING" == "1" ]]; then
   echo "==> Archiving signed iOS build ($SCHEME, $CONFIGURATION)..."
   xcodebuild \
-    -workspace "$WORKSPACE" \
-    -scheme "$SCHEME" \
-    -configuration "$CONFIGURATION" \
-    -sdk iphoneos \
-    -destination "generic/platform=iOS" \
-    -archivePath "$ARCHIVE_PATH" \
+    "${XCODEBUILD_COMMON_ARGS[@]}" \
     archive \
     ${IOS_ARCHIVE_EXTRA_ARGS:-}
+  phase_done "xcodebuild archive"
 
   EXPORT_DIR="$BUILD_DIR/export"
   rm -rf "$EXPORT_DIR"
@@ -132,16 +172,12 @@ EOF
 else
   echo "==> No Apple signing credentials configured; building unsigned IPA..."
   xcodebuild \
-    -workspace "$WORKSPACE" \
-    -scheme "$SCHEME" \
-    -configuration "$CONFIGURATION" \
-    -sdk iphoneos \
-    -destination "generic/platform=iOS" \
-    -archivePath "$ARCHIVE_PATH" \
+    "${XCODEBUILD_COMMON_ARGS[@]}" \
     CODE_SIGNING_ALLOWED=NO \
     CODE_SIGNING_REQUIRED=NO \
     CODE_SIGN_IDENTITY="" \
     archive
+  phase_done "xcodebuild archive"
 
   APP_PATH="$(find "$ARCHIVE_PATH/Products/Applications" -maxdepth 1 -name '*.app' | head -n 1)"
   if [[ -z "$APP_PATH" || ! -d "$APP_PATH" ]]; then
@@ -156,7 +192,7 @@ else
 
   OUT_IPA="$OUTPUT_DIR/octopbot-${VERSION}-ios-unsigned.ipa"
   rm -f "$OUT_IPA"
-  (cd "$PAYLOAD_STAGING" && zip -qry "$OUT_IPA" Payload)
+  (cd "$PAYLOAD_STAGING" && zip -qry -1 "$OUT_IPA" Payload)
   echo "==> Built unsigned IPA: $OUT_IPA"
 
   # Lite variant without app extensions: free Apple ID re-signing counts
@@ -169,7 +205,12 @@ else
     rm -rf "$APP_BUNDLE/PlugIns"
     LITE_IPA="$OUTPUT_DIR/octopbot-${VERSION}-ios-unsigned-lite.ipa"
     rm -f "$LITE_IPA"
-    (cd "$PAYLOAD_STAGING" && zip -qry "$LITE_IPA" Payload)
+    (cd "$PAYLOAD_STAGING" && zip -qry -1 "$LITE_IPA" Payload)
     echo "==> Built unsigned lite IPA (no extensions): $LITE_IPA"
   fi
+fi
+
+phase_done "total"
+if [[ "${USE_CCACHE:-0}" == "1" ]] && command -v ccache >/dev/null 2>&1; then
+  ccache --show-stats || true
 fi
