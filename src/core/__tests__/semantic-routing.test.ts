@@ -178,10 +178,17 @@ describe('narrowRouterCandidates', () => {
     expect(narrowed.map(row => row.agentId)).toContain('main');
     expect(narrowed.length).toBeLessThanOrEqual(6);
     expect(narrowed.map(row => row.agentId)).toContain('a');
+    expect(narrowed.map(row => row.agentId)).toContain('d');
   });
 
   it('returns the full roster without a semantic signal', () => {
     const roster = [candidate('main'), candidate('a'), candidate('b')];
     expect(narrowRouterCandidates(roster, [], 'main')).toHaveLength(3);
+  });
+
+  it('returns the full roster when the semantic signal is weak', () => {
+    const roster = Array.from({ length: 15 }, (_, i) => candidate(`e${i}`));
+    const rows = ranked(roster.map((row, i) => [row.agentId, 0.45 - i * 0.01] as [string, number]));
+    expect(narrowRouterCandidates(roster, rows, 'e0')).toHaveLength(15);
   });
 });

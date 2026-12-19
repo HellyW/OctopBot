@@ -3697,14 +3697,17 @@ function ThreadScreenInner({
       : { tools: chat.process.tools, thinking: chat.process.thinking };
   const processVisible = processCounts.tools + processCounts.thinking > 0;
   // A reply resumed on reopen starts as an empty answer until its first token.
+  // Main chat shows exactly one loading: the task-status card's stage
+  // spinner. The footer typing dots would be a second, stageless one.
   const showTyping =
-    mainRouting ||
-    (chat.streaming &&
-      (lastTurn === null ||
-        lastTurn.kind === 'user' ||
-        lastTurn.kind === 'hitl' ||
-        lastTurn.kind === 'route' ||
-        (lastTurn.kind === 'assistant' && !lastTurn.text)));
+    !mainChat &&
+    (mainRouting ||
+      (chat.streaming &&
+        (lastTurn === null ||
+          lastTurn.kind === 'user' ||
+          lastTurn.kind === 'hitl' ||
+          lastTurn.kind === 'route' ||
+          (lastTurn.kind === 'assistant' && !lastTurn.text))));
   // Once an answer or HITL card exists, the process row belongs at the start
   // of that turn; while still streaming before text arrives, the footer shows it.
   const processInFooter =
@@ -4155,59 +4158,60 @@ function ThreadScreenInner({
           {mainChat ? (
             <>
               <ScreenHeader hidden />
-              <MainChatHeader
-                title={strings.mainChat.title}
-                statusChips={[
-                  mainRouting
-                    ? strings.mainChat.statusRouting
-                    : chat.hitl
-                      ? mainExecutor
-                        ? strings.mainChat.statusWaiting(mainExecutor.name)
-                        : strings.mainChat.statusWaitingGeneric
-                      : chat.busy
-                        ? mainExecutor
-                          ? strings.mainChat.statusExecuting(mainExecutor.name)
-                          : strings.mainChat.statusExecutingGeneric
-                        : strings.mainChat.statusIdle,
-                  queue.items.length > 0
-                    ? strings.mainChat.statusQueued(queue.items.length).trim()
-                    : null,
-                  queue.held ? strings.chat.sendFailed : null,
-                  notice ?? headerSubtitle ?? null,
-                ].filter((chip): chip is string => Boolean(chip))}
-                state={
-                  mainRouting
-                    ? 'routing'
-                    : chat.hitl
-                      ? 'waiting'
-                      : chat.busy
-                        ? 'executing'
-                        : (mainAvatarFlash ?? 'idle')
-                }
-                choice={chatPreferences.mainChatAvatar}
-                pinnedExpert={mainAvatarExpert}
-                onMenu={openDrawer}
-                onCall={
-                  voiceCallAudioSupported && callSettings.ready
-                    ? () => {
-                        haptics.impact('light');
-                        void dial();
-                      }
-                    : undefined
-                }
-                callLabel={strings.call.start}
-                onMore={() => setShareMenuOpen(true)}
-                onIdentity={() => router.push('/settings')}
-                identityLabel={strings.settings.mainChatAvatar}
-              />
-              <MainChatTaskStatus
-                routing={mainRouting}
-                busy={chat.busy}
-                waiting={chat.hitl !== null}
-                queued={queue.items.length}
-                held={queue.held}
-                executorName={mainExecutor?.name ?? null}
-              />
+              {/* Floating transparent chrome over the transcript: content
+                  scrolls behind the avatar/buttons (liquid glass where
+                  available, frosted material otherwise), never under an
+                  opaque header band. */}
+              <View style={styles.mainChromeOverlay} pointerEvents="box-none">
+                <MainChatHeader
+                  title={strings.mainChat.title}
+                  statusChips={[
+                    mainRouting
+                      ? strings.mainChat.statusRouting
+                      : chat.hitl
+                        ? strings.mainChat.statusWaitingGeneric
+                        : chat.busy
+                          ? strings.mainChat.statusExecutingGeneric
+                          : strings.mainChat.statusIdle,
+                    queue.items.length > 0
+                      ? strings.mainChat.statusQueued(queue.items.length).trim()
+                      : null,
+                    queue.held ? strings.chat.sendFailed : null,
+                    notice ?? headerSubtitle ?? null,
+                  ].filter((chip): chip is string => Boolean(chip))}
+                  state={
+                    mainRouting
+                      ? 'routing'
+                      : chat.hitl
+                        ? 'waiting'
+                        : chat.busy
+                          ? 'executing'
+                          : (mainAvatarFlash ?? 'idle')
+                  }
+                  choice={chatPreferences.mainChatAvatar}
+                  pinnedExpert={mainAvatarExpert}
+                  onMenu={openDrawer}
+                  onCall={
+                    voiceCallAudioSupported && callSettings.ready
+                      ? () => {
+                          haptics.impact('light');
+                          void dial();
+                        }
+                      : undefined
+                  }
+                  callLabel={strings.call.start}
+                  onMore={() => setShareMenuOpen(true)}
+                  onIdentity={() => router.push('/settings')}
+                  identityLabel={strings.settings.mainChatAvatar}
+                />
+                <MainChatTaskStatus
+                  routing={mainRouting}
+                  busy={chat.busy}
+                  waiting={chat.hitl !== null}
+                  queued={queue.items.length}
+                  held={queue.held}
+                />
+              </View>
             </>
           ) : (
             <ScreenHeader
@@ -4350,7 +4354,22 @@ function ThreadScreenInner({
                 }
               }}
               style={styles.scroll}
-              contentContainerStyle={[styles.content, gutters]}
+              contentContainerStyle={[
+                styles.content,
+                gutters,
+                mainChat
+                  ? {
+                      paddingTop:
+                        mainRouting ||
+                        chat.busy ||
+                        chat.hitl ||
+                        queue.items.length > 0 ||
+                        queue.held
+                          ? 168
+                          : 128,
+                    }
+                  : null,
+              ]}
               // Drag the transcript to put the keyboard away, as in Messages.
               keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
@@ -5372,6 +5391,14 @@ const styles = StyleSheet.create({
   safe: { flex: 1, paddingTop: 0 },
   fill: { flex: 1 },
   scroll: { flex: 1 },
+  mainChromeOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 10,
+    backgroundColor: 'transparent',
+  },
   listWrap: {
     flex: 1,
   },

@@ -243,6 +243,8 @@ export function AppDrawer({
   // Open fraction when the current drag began.
   const dragStart = useSharedValue(1);
   const [expandedByAgent, setExpandedByAgent] = useState<Record<string, boolean>>({});
+  // Whole 任务 section fold (its header chevron); search forces it open.
+  const [tasksExpanded, setTasksExpanded] = useState(true);
   // Groups whose full thread list the reader asked for.
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState('');
@@ -543,147 +545,168 @@ export function AppDrawer({
 
               {groups.length > 0 ? (
                 <View style={styles.tasksSection} testID="drawer-tasks">
-                  <View style={styles.tasksHeader}>
+                  <PressableHighlight
+                    accessibilityRole="button"
+                    accessibilityLabel={strings.drawer.tasks}
+                    accessibilityState={{ expanded: searching || tasksExpanded }}
+                    testID="drawer-tasks-toggle"
+                    highlightInset="flush"
+                    highlightRadius={radius.card}
+                    style={styles.tasksHeader}
+                    onPress={() => {
+                      if (searching) return;
+                      haptics.selection();
+                      setTasksExpanded(prev => !prev);
+                    }}
+                  >
                     <Text
                       accessibilityRole="header"
                       style={[styles.tasksTitle, { color: t.textTertiary }]}
                     >
                       {strings.drawer.tasks}
                     </Text>
-                    <ChevronDown size={16} color={t.textTertiary} />
-                  </View>
-
-                  <ScrollView
-                    scrollsToTop={false}
-                    style={styles.tasksScroll}
-                    // Content width follows the scroll view — a fixed 313pt pin
-                    // was a hairline wider than the bordered viewport and let
-                    // iOS rubber-band the whole panel sideways. The list locks to
-                    // the vertical axis so a sideways drag cannot move it either.
-                    alwaysBounceHorizontal={false}
-                    directionalLockEnabled
-                    overScrollMode="never"
-                    contentContainerStyle={styles.tasksScrollContent}
-                    showsVerticalScrollIndicator={false}
-                    showsHorizontalScrollIndicator={false}
-                    // Scrolling the results puts the search keyboard away; a tap
-                    // on a row still lands while it is up.
-                    keyboardDismissMode="on-drag"
-                    keyboardShouldPersistTaps="handled"
-                  >
-                    {shownGroups.map(group => {
-                      // Matches are never hidden behind a collapsed group: a search
-                      // opens every group and leaves the saved state for later.
-                      const expanded = isDrawerGroupExpanded(
-                        group.agentId,
-                        activeChat?.agentId ?? null,
-                        expandedByAgent,
-                        searching,
-                      );
-                      // A search shows every match; otherwise the preview folds
-                      // the rest away until asked for.
-                      const showAll = searching || (revealed[group.agentId] ?? false);
-                      const visible = showAll ? group.items : group.items.slice(0, THREAD_PREVIEW);
-                      const hidden = group.items.length - visible.length;
-                      const moreLabel = showAll
-                        ? strings.drawer.showFewer
-                        : strings.drawer.moreThreads(hidden);
-                      // Conversations with unread messages — the group capsule
-                      // counts rows, mirroring what each row shows.
-                      const groupUnread = group.items.filter(item => item.unreadCount > 0).length;
-                      // Live state the rows cannot show — the group is collapsed,
-                      // or the conversation is folded past the preview — moves up
-                      // to the group header.
-                      const hiddenActivity = strongestActivity(
-                        (expanded ? group.items.slice(visible.length) : group.items).map(
-                          item => item.activity,
-                        ),
-                      );
-                      const renderRow = (item: DrawerThread) => {
-                        const title = item.title || strings.chat.newThread;
-                        return (
-                          <DrawerThreadRow
-                            key={item.threadId}
-                            thread={item}
-                            title={title}
-                            active={
-                              activeChat?.agentId === group.agentId &&
-                              activeChat?.threadId === item.threadId
-                            }
-                            onOpen={() => onThreadPress(group, { ...item, title })}
-                            onPin={() => onThreadPin(group, item)}
-                            onRename={() => {
-                              releaseSearch();
-                              setRenameTarget({ group, thread: item });
-                              setRenameOpen(true);
-                            }}
-                            onDelete={() => onThreadDelete(group, item)}
-                            onActionsOpen={releaseSearch}
-                          />
+                    <Chevron expanded={searching || tasksExpanded} color={t.textTertiary} />
+                  </PressableHighlight>
+                  {searching || tasksExpanded ? (
+                    <ScrollView
+                      scrollsToTop={false}
+                      style={styles.tasksScroll}
+                      // Content width follows the scroll view — a fixed 313pt pin
+                      // was a hairline wider than the bordered viewport and let
+                      // iOS rubber-band the whole panel sideways. The list locks to
+                      // the vertical axis so a sideways drag cannot move it either.
+                      alwaysBounceHorizontal={false}
+                      directionalLockEnabled
+                      overScrollMode="never"
+                      contentContainerStyle={styles.tasksScrollContent}
+                      showsVerticalScrollIndicator={false}
+                      showsHorizontalScrollIndicator={false}
+                      // Scrolling the results puts the search keyboard away; a tap
+                      // on a row still lands while it is up.
+                      keyboardDismissMode="on-drag"
+                      keyboardShouldPersistTaps="handled"
+                    >
+                      {shownGroups.map(group => {
+                        // Matches are never hidden behind a collapsed group: a search
+                        // opens every group and leaves the saved state for later.
+                        const expanded = isDrawerGroupExpanded(
+                          group.agentId,
+                          activeChat?.agentId ?? null,
+                          expandedByAgent,
+                          searching,
                         );
-                      };
-                      return (
-                        <View key={group.agentId}>
-                          <GroupRow
-                            group={group}
-                            expanded={expanded}
-                            unreadCount={groupUnread}
-                            activity={hiddenActivity}
-                            onPress={() => {
-                              if (searching) {
-                                return;
+                        // A search shows every match; otherwise the preview folds
+                        // the rest away until asked for.
+                        const showAll = searching || (revealed[group.agentId] ?? false);
+                        const visible = showAll
+                          ? group.items
+                          : group.items.slice(0, THREAD_PREVIEW);
+                        const hidden = group.items.length - visible.length;
+                        const moreLabel = showAll
+                          ? strings.drawer.showFewer
+                          : strings.drawer.moreThreads(hidden);
+                        // Conversations with unread messages — the group capsule
+                        // counts rows, mirroring what each row shows.
+                        const groupUnread = group.items.filter(item => item.unreadCount > 0).length;
+                        // Live state the rows cannot show — the group is collapsed,
+                        // or the conversation is folded past the preview — moves up
+                        // to the group header.
+                        const hiddenActivity = strongestActivity(
+                          (expanded ? group.items.slice(visible.length) : group.items).map(
+                            item => item.activity,
+                          ),
+                        );
+                        const renderRow = (item: DrawerThread) => {
+                          const title = item.title || strings.chat.newThread;
+                          return (
+                            <DrawerThreadRow
+                              key={item.threadId}
+                              thread={item}
+                              title={title}
+                              active={
+                                activeChat?.agentId === group.agentId &&
+                                activeChat?.threadId === item.threadId
                               }
-                              setExpandedByAgent(prev => ({ ...prev, [group.agentId]: !expanded }));
-                              if (!expanded) {
-                                onGroupPress(group);
-                              }
-                            }}
-                          />
-                          <Collapsible expanded={expanded}>
-                            {/* Date labels only on a full list: over a
+                              onOpen={() => onThreadPress(group, { ...item, title })}
+                              onPin={() => onThreadPin(group, item)}
+                              onRename={() => {
+                                releaseSearch();
+                                setRenameTarget({ group, thread: item });
+                                setRenameOpen(true);
+                              }}
+                              onDelete={() => onThreadDelete(group, item)}
+                              onActionsOpen={releaseSearch}
+                            />
+                          );
+                        };
+                        return (
+                          <View key={group.agentId}>
+                            <GroupRow
+                              group={group}
+                              expanded={expanded}
+                              unreadCount={groupUnread}
+                              activity={hiddenActivity}
+                              onPress={() => {
+                                if (searching) {
+                                  return;
+                                }
+                                setExpandedByAgent(prev => ({
+                                  ...prev,
+                                  [group.agentId]: !expanded,
+                                }));
+                                if (!expanded) {
+                                  onGroupPress(group);
+                                }
+                              }}
+                            />
+                            <Collapsible expanded={expanded}>
+                              {/* Date labels only on a full list: over a
                           three-row preview they would outnumber the rows. */}
-                            {showAll
-                              ? sectionThreads(visible, now).map(({ section, items }) => (
-                                  <Fragment key={section}>
-                                    <Text
-                                      accessibilityRole="header"
-                                      style={[styles.sectionLabel, { color: t.textTertiary }]}
-                                      numberOfLines={1}
-                                    >
-                                      {strings.drawer.sections[section]}
-                                    </Text>
-                                    {items.map(renderRow)}
-                                  </Fragment>
-                                ))
-                              : visible.map(renderRow)}
-                            {!searching && group.items.length > THREAD_PREVIEW ? (
-                              <MoreThreadsRow
-                                label={moreLabel}
-                                testID={`drawer-more-${group.agentId}`}
-                                onPress={() => {
-                                  haptics.selection();
-                                  setRevealed(prev => ({ ...prev, [group.agentId]: !showAll }));
-                                }}
-                              />
-                            ) : null}
-                            {group.threadsLoaded && group.items.length === 0 ? (
-                              <Text style={[styles.childEmpty, { color: t.textTertiary }]}>—</Text>
-                            ) : null}
-                          </Collapsible>
+                              {showAll
+                                ? sectionThreads(visible, now).map(({ section, items }) => (
+                                    <Fragment key={section}>
+                                      <Text
+                                        accessibilityRole="header"
+                                        style={[styles.sectionLabel, { color: t.textTertiary }]}
+                                        numberOfLines={1}
+                                      >
+                                        {strings.drawer.sections[section]}
+                                      </Text>
+                                      {items.map(renderRow)}
+                                    </Fragment>
+                                  ))
+                                : visible.map(renderRow)}
+                              {!searching && group.items.length > THREAD_PREVIEW ? (
+                                <MoreThreadsRow
+                                  label={moreLabel}
+                                  testID={`drawer-more-${group.agentId}`}
+                                  onPress={() => {
+                                    haptics.selection();
+                                    setRevealed(prev => ({ ...prev, [group.agentId]: !showAll }));
+                                  }}
+                                />
+                              ) : null}
+                              {group.threadsLoaded && group.items.length === 0 ? (
+                                <Text style={[styles.childEmpty, { color: t.textTertiary }]}>
+                                  —
+                                </Text>
+                              ) : null}
+                            </Collapsible>
+                          </View>
+                        );
+                      })}
+                      {searching && shownGroups.length === 0 ? (
+                        <View testID="drawer-search-empty">
+                          <EmptyState
+                            icon={<Search size={22} color={t.textTertiary} />}
+                            title={strings.drawer.noResults}
+                            hint={strings.drawer.noResultsHint}
+                            inline
+                          />
                         </View>
-                      );
-                    })}
-                    {searching && shownGroups.length === 0 ? (
-                      <View testID="drawer-search-empty">
-                        <EmptyState
-                          icon={<Search size={22} color={t.textTertiary} />}
-                          title={strings.drawer.noResults}
-                          hint={strings.drawer.noResultsHint}
-                          inline
-                        />
-                      </View>
-                    ) : null}
-                  </ScrollView>
+                      ) : null}
+                    </ScrollView>
+                  ) : null}
                 </View>
               ) : (
                 <View style={styles.fill} />
@@ -992,6 +1015,7 @@ const styles = StyleSheet.create({
   tasksHeader: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: layout.hitTarget,
     gap: 4,
     paddingHorizontal: 12,
     paddingTop: 8,

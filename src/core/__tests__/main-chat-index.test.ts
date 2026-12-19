@@ -214,3 +214,14 @@ describe('strict candidate offering', () => {
     }
   });
 });
+
+describe('classifier remit evidence', () => {
+  it('carries thread count and recent conversation titles per expert', () => {
+    const { candidates } = routingCandidatesFromIndex('讲个冷笑话', index, now);
+    const nas = candidates.find(row => row.agentId === 'nas');
+    expect(nas?.threadCount).toBe(2);
+    expect(nas?.recentConversationTitles).toContain('openlist-mount 挂载掉线');
+    // Remit evidence only: unrelated threads stay unoffered for reuse.
+    expect(nas?.threads).toEqual([]);
+  });
+});

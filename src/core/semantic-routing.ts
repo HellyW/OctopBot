@@ -161,21 +161,28 @@ export function narrowRouterCandidates(
   candidates: readonly RouteCandidateExpert[],
   ranked: readonly SemanticExpertScore[],
   defaultAgentId: string,
-  limit = 6,
+  limit = 12,
 ): RouteCandidateExpert[] {
   if (ranked.length === 0 || candidates.length <= limit) {
     return [...candidates];
   }
-  const keep = new Set<string>([defaultAgentId]);
-  for (const row of ranked) {
-    if (keep.size >= limit) break;
-    keep.add(row.agentId);
+  // Weak/flat semantic signal must not hide experts from the classifier:
+  // when even the best match is faint, the ranking is noise and the
+  // decision model needs the full roster to judge ownership itself.
+  if ((ranked[0]?.score ?? 0) < 0.5) {
+    return [...candidates];
   }
-  // Keyword contenders the embeddings may have missed stay in contention.
+  const keep = new Set<string>([defaultAgentId]);
+  // Keyword contenders first: a concrete local match outranks semantic
+  // filler, which previously filled every slot and dropped them.
   const byKeyword = [...candidates].sort((a, b) => (b.localScore ?? 0) - (a.localScore ?? 0));
   for (const row of byKeyword) {
     if (keep.size >= limit) break;
     if ((row.localScore ?? 0) > 0) keep.add(row.agentId);
+  }
+  for (const row of ranked) {
+    if (keep.size >= limit) break;
+    keep.add(row.agentId);
   }
   const narrowed = candidates.filter(row => keep.has(row.agentId));
   return narrowed.length > 1 ? narrowed : [...candidates];

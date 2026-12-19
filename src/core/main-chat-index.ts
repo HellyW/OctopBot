@@ -269,11 +269,14 @@ export function deriveExpertTopics(threads: IndexedThread[], limit = 18): string
   // from a single thread is that thread's business, not the expert's
   // remit, and listing it invites mis-routing on a coincidental word.
   const minCount = threads.length > 2 ? 2 : 1;
-  return [...counts.entries()]
-    .filter(([, count]) => count >= minCount)
-    .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
-    .slice(0, limit)
-    .map(([token]) => token);
+  const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1] || b[0].length - a[0].length);
+  const recurring = sorted.filter(([, count]) => count >= minCount);
+  // A thin profile (few recurring topics) starves the classifier: fill
+  // the tail with the strongest one-off keywords so the expert's actual
+  // remit is still visible. Recurring topics always rank first.
+  const rows =
+    recurring.length >= 6 ? recurring : [...recurring, ...sorted.filter(([, c]) => c < minCount)];
+  return rows.slice(0, limit).map(([token]) => token);
 }
 
 // ---------------------------------------------------------------------------
@@ -417,6 +420,15 @@ export function routingCandidatesFromIndex(
       description: expert.description,
       capabilities: expert.capabilities,
       topics: expert.topics,
+      threadCount: expert.threadCount,
+      // Recent conversation titles as remit evidence (not reusable):
+      // without them an expert whose profile is just a name and whose
+      // threads did not keyword-match looks like a blank to the
+      // classifier, and its messages fall through to the default.
+      recentConversationTitles: expert.threads
+        .filter(thread => thread.hasMessages && thread.title)
+        .slice(0, 6)
+        .map(thread => thread.title),
       localScore: Math.round(score * 100) / 100,
       matched,
       threads: offered.map(row => ({

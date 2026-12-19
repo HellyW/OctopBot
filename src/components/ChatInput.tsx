@@ -594,11 +594,15 @@ export function ChatInput({
       ) : null}
       <View style={styles.bar}>
         {onPickImages || (menuItems && menuItems.length > 0) ? (
-          <AttachButton
-            onPick={onPickImages ? source => void onPickImages(source) : undefined}
-            settings={menuItems}
-            disabled={voice.busy}
-          />
+          <View style={styles.leadingSlot}>
+            <View style={styles.leadingFrame}>
+              <AttachButton
+                onPick={onPickImages ? source => void onPickImages(source) : undefined}
+                settings={menuItems}
+                disabled={voice.busy}
+              />
+            </View>
+          </View>
         ) : null}
         <View style={[styles.inputWrap, SYSTEM_CHROME ? styles.inputWrapSystem : null]}>
           <TextInput
@@ -775,6 +779,21 @@ const styles = StyleSheet.create({
     paddingHorizontal: SYSTEM_CHROME ? 6 : 10,
     paddingVertical: SYSTEM_CHROME ? 4 : 10,
   },
+  leadingSlot: {
+    // Same last-line anchoring as the trailing slot: the "+" glyph's
+    // centre must sit on the placeholder/first-line centre, not on the
+    // bar's bottom edge (the native menu host and the 28pt fallback
+    // frame are both taller/shorter than the field's line box).
+    alignSelf: 'stretch',
+    justifyContent: 'flex-end',
+  },
+  leadingFrame: {
+    // Exactly the field's single-line frame (44pt system pill, else the
+    // 32pt glyph frame), glyph centred in it whatever its host height.
+    height: SYSTEM_CHROME ? 44 : GLYPH_FRAME,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   trailingSlot: {
     // On the system composer the field is a filled 44pt pill with a 28pt glyph
     // in front of it; aligned to the row's bottom edge the glyph sits 8pt below
@@ -868,7 +887,7 @@ const styles = StyleSheet.create({
     flexShrink: 0,
     ...typeScale.body,
     // maxHeight is set per render from the font scale (composerMaxHeight).
-    minHeight: GLYPH_FRAME,
+    minHeight: LINE_HEIGHT + INPUT_PAD_V * 2,
     paddingTop: INPUT_PAD_V,
     paddingBottom: INPUT_PAD_V,
     paddingHorizontal: 0,

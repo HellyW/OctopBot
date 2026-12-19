@@ -8,9 +8,13 @@
 
 export type MainTaskStepState = 'done' | 'active' | 'waiting' | 'pending';
 
+export type MainTaskPhase = 'assign' | 'execute' | 'waiting' | 'queued' | 'held' | null;
+
 export interface MainTaskStatus {
   /** Show the status card at all (idle with an empty queue hides it). */
   visible: boolean;
+  /** The one current stage; exactly one step is active/waiting. */
+  phase: MainTaskPhase;
   assign: MainTaskStepState;
   execute: MainTaskStepState;
   finish: MainTaskStepState;
@@ -27,11 +31,31 @@ export function mainTaskStatus(input: {
   held: boolean;
 }): MainTaskStatus {
   const { routing, busy, waiting, queued, held } = input;
-  const active = routing || busy || waiting;
+  // Single-loading state machine, strict precedence: routing and busy
+  // can overlap for a beat while the routed turn starts, and showing
+  // two spinners (assign + execute) read as two unrelated loadings.
+  // Exactly one stage is current: assign → execute (or waiting) → done.
+  const phase: MainTaskPhase = routing
+    ? 'assign'
+    : waiting
+      ? 'waiting'
+      : busy
+        ? 'execute'
+        : held
+          ? 'held'
+          : queued > 0
+            ? 'queued'
+            : null;
   return {
-    visible: active || queued > 0 || held,
-    assign: routing ? 'active' : active ? 'done' : 'pending',
-    execute: waiting ? 'waiting' : busy ? 'active' : 'pending',
+    visible: phase !== null,
+    phase,
+    assign:
+      phase === 'assign'
+        ? 'active'
+        : phase === 'execute' || phase === 'waiting'
+          ? 'done'
+          : 'pending',
+    execute: phase === 'waiting' ? 'waiting' : phase === 'execute' ? 'active' : 'pending',
     finish: 'pending',
     queued,
     held,

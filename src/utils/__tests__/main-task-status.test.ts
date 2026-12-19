@@ -56,6 +56,29 @@ describe('mainTaskStatus', () => {
     });
     expect(status).toMatchObject({ visible: true, held: true, assign: 'pending' });
   });
+
+  it('shows exactly one loading when routing and busy overlap', () => {
+    const status = mainTaskStatus({
+      routing: true,
+      busy: true,
+      waiting: false,
+      queued: 0,
+      held: false,
+    });
+    expect(status.phase).toBe('assign');
+    expect([status.assign, status.execute, status.finish].filter(x => x === 'active')).toHaveLength(
+      1,
+    );
+    const executing = mainTaskStatus({
+      routing: false,
+      busy: true,
+      waiting: true,
+      queued: 0,
+      held: false,
+    });
+    expect(executing.phase).toBe('waiting');
+    expect([executing.assign, executing.execute].filter(x => x === 'active')).toHaveLength(0);
+  });
 });
 
 describe('taskElapsedLabel', () => {

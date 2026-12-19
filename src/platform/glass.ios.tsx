@@ -1,5 +1,6 @@
 import { StyleSheet, View } from 'react-native';
 import { GlassContainer, GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
+import { BlurView } from 'expo-blur';
 
 import { useTheme } from '@/theme';
 
@@ -29,10 +30,17 @@ export function GlassSurface({
   const { resolvedMode } = useTheme();
 
   if (!LIQUID_GLASS_AVAILABLE) {
+    // No Liquid Glass (iOS < 26): frosted system material instead of an
+    // opaque fill, so content behind the control stays visible.
     return (
-      <View style={[style, fallbackStyle]} {...rest}>
+      <BlurView
+        tint={resolvedMode === 'dark' ? 'systemChromeMaterialDark' : 'systemChromeMaterialLight'}
+        intensity={90}
+        style={[style, fallbackStyle, styles.frostedReset]}
+        {...rest}
+      >
         {children}
-      </View>
+      </BlurView>
     );
   }
 
@@ -69,6 +77,12 @@ export function GlassGroup({ spacing, children, ...rest }: GlassGroupProps) {
 }
 
 const styles = StyleSheet.create({
+  frostedReset: {
+    // The material provides the translucency; an opaque caller fill
+    // would hide the blur (and the content behind it) entirely.
+    backgroundColor: 'transparent',
+    overflow: 'hidden',
+  },
   glassReset: {
     borderWidth: 0,
     borderTopWidth: 0,

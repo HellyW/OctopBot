@@ -146,18 +146,21 @@ export function MainChatHeader({
                 key={`${index}:${chip}`}
                 entering={reduceMotion ? undefined : FadeIn.duration(220)}
                 exiting={reduceMotion ? undefined : FadeOut.duration(120)}
-                style={[
-                  styles.statusChip,
-                  { backgroundColor: t.fill, borderColor: t.borderSubtle },
-                ]}
+                style={styles.statusChipWrap}
               >
-                <Text
-                  style={[styles.status, { color: t.textSecondary }]}
-                  numberOfLines={1}
-                  ellipsizeMode="tail"
+                <GlassSurface
+                  glassStyle="regular"
+                  style={[styles.statusChip, { borderColor: t.borderSubtle }]}
+                  fallbackStyle={{ borderColor: t.borderSubtle }}
                 >
-                  {chip}
-                </Text>
+                  <Text
+                    style={[styles.status, { color: t.textSecondary }]}
+                    numberOfLines={1}
+                    ellipsizeMode="tail"
+                  >
+                    {chip}
+                  </Text>
+                </GlassSurface>
               </Animated.View>
             ))}
           </View>
@@ -185,6 +188,9 @@ export function MainChatHeader({
 
 const styles = StyleSheet.create({
   row: {
+    // Transparent floating chrome: the conversation scrolls behind the
+    // avatar/buttons (liquid glass / frosted material), Muse-style.
+    backgroundColor: 'transparent',
     flexDirection: 'row',
     // Buttons sit level with the avatar; the name/status column below it
     // must not pull them down to the column's vertical centre.
@@ -276,6 +282,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 5,
     maxWidth: '100%',
+  },
+  statusChipWrap: {
+    flexShrink: 1,
+    minWidth: 0,
   },
   statusChip: {
     borderRadius: 999,

@@ -942,11 +942,33 @@ describe('strict routing (宁可兜底不要错分)', () => {
     expect(gated.threadId).toBe('t-nas-1');
   });
 
+  it('keeps a domain-owner pick whose evidence cites the message, not the profile', () => {
+    const platformRoster: typeof roster = [
+      roster[0],
+      { agentId: 'platform', name: 'GitLab', description: null, threads: [] },
+    ];
+    const decision = parseRouterDecision(
+      '{"agent_id":"platform","thread_id":null,"confidence":0.72,"evidence":"提交代码"}',
+      platformRoster,
+    );
+    expect(
+      applyRouterConfidenceGate(decision!, platformRoster, '我本周提交了哪些代码', 'main').agentId,
+    ).toBe('platform');
+    const weak = parseRouterDecision(
+      '{"agent_id":"platform","thread_id":null,"confidence":0.5,"evidence":"提交代码"}',
+      platformRoster,
+    );
+    expect(
+      applyRouterConfidenceGate(weak!, platformRoster, '我本周提交了哪些代码', 'main').agentId,
+    ).toBe('main');
+  });
+
   it('prompt carries no local-score anchoring and demands confidence', () => {
     const prompt = buildRouterPrompt('挂载掉了', roster, [], 'main');
     expect(prompt).not.toContain('local_score');
     expect(prompt).toContain('is_default');
-    expect(prompt).toContain('宁可兜底不要错分');
+    expect(prompt).toContain('不要因为消息没有复述专家名或平台名就兜底');
+    expect(prompt).toContain('recent_conversations');
     expect(prompt).toContain('"confidence"');
   });
 

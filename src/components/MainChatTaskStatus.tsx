@@ -6,6 +6,7 @@ import { useI18n } from '@/i18n/I18nProvider';
 import { Check, CirclePause } from '@/platform/icons';
 import { continuousCorners, layout, radius, typeScale, useTokens } from '@/theme';
 import { mainTaskStatus, taskElapsedLabel, type MainTaskStepState } from '@/utils/main-task-status';
+import { GlassSurface } from '@/platform/glass';
 
 /**
  * The current main-chat task as visible steps — assign, execute, finish —
@@ -19,14 +20,12 @@ export function MainChatTaskStatus({
   waiting,
   queued,
   held,
-  executorName,
 }: {
   routing: boolean;
   busy: boolean;
   waiting: boolean;
   queued: number;
   held: boolean;
-  executorName: string | null;
 }) {
   const t = useTokens();
   const { t: strings } = useI18n();
@@ -97,8 +96,9 @@ export function MainChatTaskStatus({
     </View>
   );
 
+  // No executor name at the end: the conversation's route chip already
+  // names the expert; repeating it here only added noise.
   const trailing = [
-    executorName && (busy || waiting) ? executorName : null,
     queued > 0 ? strings.mainChat.taskQueued(queued) : null,
     held ? strings.mainChat.taskHeld : null,
     startedAt !== null && (routing || busy || waiting) ? taskElapsedLabel(startedAt, now) : null,
@@ -111,29 +111,48 @@ export function MainChatTaskStatus({
       testID="main-chat-task-status"
       entering={reduceMotion ? undefined : FadeIn.duration(180)}
       exiting={reduceMotion ? undefined : FadeOut.duration(140)}
-      accessibilityLabel={trailing}
-      style={[styles.card, { backgroundColor: t.surface, borderColor: t.borderSubtle }]}
+      accessibilityLabel={[
+        status.phase === 'assign'
+          ? strings.mainChat.routing
+          : status.phase === 'execute'
+            ? strings.mainChat.taskExecute
+            : status.phase === 'waiting'
+              ? strings.mainChat.statusWaitingGeneric
+              : null,
+        trailing || null,
+      ]
+        .filter(Boolean)
+        .join(' · ')}
+      style={styles.cardWrap}
     >
-      <View style={styles.steps}>
-        {step(status.assign, strings.mainChat.taskAssign)}
-        <View style={[styles.connector, { backgroundColor: t.borderSubtle }]} />
-        {step(status.execute, strings.mainChat.taskExecute)}
-        <View style={[styles.connector, { backgroundColor: t.borderSubtle }]} />
-        {step(status.finish, strings.mainChat.taskFinish)}
-      </View>
-      {trailing ? (
-        <Text style={[styles.trailing, { color: t.textSecondary }]} numberOfLines={1}>
-          {trailing}
-        </Text>
-      ) : null}
+      <GlassSurface
+        glassStyle="regular"
+        style={[styles.card, { borderColor: t.borderSubtle }]}
+        fallbackStyle={{ borderColor: t.borderSubtle }}
+      >
+        <View style={styles.steps}>
+          {step(status.assign, strings.mainChat.taskAssign)}
+          <View style={[styles.connector, { backgroundColor: t.borderSubtle }]} />
+          {step(status.execute, strings.mainChat.taskExecute)}
+          <View style={[styles.connector, { backgroundColor: t.borderSubtle }]} />
+          {step(status.finish, strings.mainChat.taskFinish)}
+        </View>
+        {trailing ? (
+          <Text style={[styles.trailing, { color: t.textSecondary }]} numberOfLines={1}>
+            {trailing}
+          </Text>
+        ) : null}
+      </GlassSurface>
     </Animated.View>
   );
 }
 
 const styles = StyleSheet.create({
-  card: {
+  cardWrap: {
     marginHorizontal: layout.screenMargin,
     marginTop: 8,
+  },
+  card: {
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius.card,
     ...continuousCorners,
