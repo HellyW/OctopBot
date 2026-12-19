@@ -1,16 +1,28 @@
 import {
+  MAIN_CHAT_DATA_THREAD_TITLE,
+  MAIN_CHAT_SNAPSHOT_MARKER,
   appendMainChatEntry,
   buildRouterPrompt,
+  createMainChatSnapshot,
+  decodeMainChatSnapshotMessage,
+  encodeMainChatSnapshotMessage,
+  extractMainChatSnapshot,
   heuristicRoute,
   isCorrectionMessage,
+  isMainChatSnapshotMessage,
   mergeCorrectionText,
+  mergeMainChatEntries,
+  mergeMainChatSnapshots,
   mainChatEntriesToTurns,
+  parseMainChatSnapshot,
   parseMainChatTranscript,
   parseRouterDecision,
   pickSimilarThread,
   recentRouteContext,
   textSimilarity,
+  trimMainChatSnapshotForSync,
   type MainChatEntry,
+  type MainChatSnapshot,
   type RouteCandidateExpert,
 } from '../main-chat';
 
@@ -232,5 +244,445 @@ describe('correction detection', () => {
     expect(merged).toContain('订周四的票');
     expect(merged).toContain('【改正/补充】不对，是周五');
     expect(mergeCorrectionText('原文', [])).toBe('原文');
+  });
+});
+
+describe('in-flight entry states', () => {
+  const unrouted = (id: string, status: MainChatEntry['status']): MainChatEntry => ({
+    ...entry(id),
+    status,
+    agentId: '',
+    agentName: '',
+    threadId: '',
+    threadTitle: '',
+    reused: false,
+    assistantText: '',
+  });
+
+  it('parses routing/waiting with empty agent/thread, and old done/failed as before', () => {
+    const parsed = parseMainChatTranscript([
+      unrouted('r', 'routing'),
+      unrouted('w', 'waiting'),
+      { ...entry('run'), status: 'running', assistantText: '部分' },
+      entry('d'),
+      { ...entry('f'), status: 'failed' },
+    ]);
+    expect(parsed.map(row => row.status)).toEqual([
+      'routing',
+      'waiting',
+      'running',
+      'done',
+      'failed',
+    ]);
+  });
+
+  it('drops running/done/failed rows that name no agent or thread', () => {
+    const parsed = parseMainChatTranscript([
+      { ...unrouted('run', 'running') },
+      { ...unrouted('d', 'done'), agentId: 'coder' },
+      { ...entry('ok'), status: 'running' },
+    ]);
+    expect(parsed.map(row => row.id)).toEqual(['ok']);
+  });
+
+  it('renders unrouted routing/waiting as user turn only', () => {
+    for (const status of ['routing', 'waiting'] as const) {
+      const turns = mainChatEntriesToTurns([unrouted('x', status)]);
+      expect(turns.map(turn => turn.kind)).toEqual(['user']);
+    }
+  });
+
+  it('renders routed waiting/running as user + route, assistant only when text exists', () => {
+    const waiting = { ...entry('w'), status: 'waiting' as const, assistantText: '' };
+    expect(mainChatEntriesToTurns([waiting]).map(turn => turn.kind)).toEqual(['user', 'route']);
+    const running = { ...entry('r'), status: 'running' as const, assistantText: '' };
+    expect(mainChatEntriesToTurns([running]).map(turn => turn.kind)).toEqual(['user', 'route']);
+    const partial = { ...running, assistantText: '正在查…' };
+    const turns = mainChatEntriesToTurns([partial]);
+    expect(turns.map(turn => turn.kind)).toEqual(['user', 'route', 'assistant']);
+    expect(turns[2]).toMatchObject({ text: '正在查…' });
+  });
+
+  it('keeps attachments through parse and onto the user turn', () => {
+    const withFiles: MainChatEntry = {
+      ...unrouted('w', 'waiting'),
+      attachments: [
+        { type: 'image', workspace_path: 'uploads/a.png', filename: 'a.png' },
+        { type: 'file', workspace_path: 'uploads/b.pdf', media_type: 'application/pdf' },
+      ],
+    };
+    const parsed = parseMainChatTranscript([
+      {
+        ...withFiles,
+        attachments: [
+          ...(withFiles.attachments ?? []),
+          { type: 'image', workspace_path: 42 },
+          { nope: true },
+          'junk',
+        ],
+      },
+    ]);
+    expect(parsed[0].attachments).toEqual(withFiles.attachments);
+    const turns = mainChatEntriesToTurns(parsed);
+    expect(turns[0]).toMatchObject({ kind: 'user', attachments: withFiles.attachments });
+    // No attachments recorded -> no attachments key invented.
+    expect(mainChatEntriesToTurns([entry('a')])[0]).not.toHaveProperty('attachments');
+    expect(parseMainChatTranscript([{ ...entry('a'), attachments: 'nope' }])[0].attachments).toBe(
+      undefined,
+    );
+  });
+
+  it('excludes unrouted entries from the router context digest', () => {
+    expect(recentRouteContext([unrouted('w', 'waiting'), entry('a')])).toHaveLength(1);
+  });
+});
+
+describe('main-chat snapshot', () => {
+  const snapshot = (overrides: Partial<MainChatSnapshot> = {}): MainChatSnapshot => ({
+    version: 1,
+    updatedAt: 1_700_000_100_000,
+    entries: [entry('a'), { ...entry('b'), at: 1_700_000_060_000, assistantText: '第二条。' }],
+    queue: [{ id: 'q1', text: '排队的问题' }],
+    executor: { name: '代码专家', iconName: 'code', iconUrl: null, color: null },
+    lastPinned: {
+      agentId: 'coder',
+      agentName: '代码专家',
+      threadId: 'thr_code1',
+      threadTitle: '修复登录页崩溃 bug',
+    },
+    pendingRouted: { agentId: 'coder', threadId: 'thr_code1', entryId: 'b' },
+    mainThread: { agentId: 'main', threadId: 'thr_main_chat' },
+    ...overrides,
+  });
+
+  it('names the data thread', () => {
+    expect(MAIN_CHAT_DATA_THREAD_TITLE).toBe('主聊数据');
+  });
+
+  it('creates snapshots with empty-state defaults', () => {
+    const created = createMainChatSnapshot({ entries: [], updatedAt: 123 });
+    expect(created).toEqual({
+      version: 1,
+      updatedAt: 123,
+      entries: [],
+      queue: [],
+      executor: null,
+      lastPinned: null,
+      pendingRouted: null,
+      mainThread: null,
+    });
+  });
+
+  it('round-trips through the marker + base64 message, CJK and emoji intact', () => {
+    const original = snapshot({
+      revision: 7,
+      entries: [
+        {
+          ...entry('a'),
+          userText: '帮我看看这个报错 🐙\n第二行 "引号"',
+          assistantText: '已定位：空指针。'.repeat(50),
+          status: 'waiting',
+          agentId: '',
+          agentName: '',
+          threadId: '',
+          threadTitle: '',
+          attachments: [{ type: 'image', workspace_path: 'uploads/截图.png' }],
+        },
+      ],
+    });
+    const message = encodeMainChatSnapshotMessage(original);
+    expect(message.startsWith(`${MAIN_CHAT_SNAPSHOT_MARKER}\n`)).toBe(true);
+    expect(message.slice(MAIN_CHAT_SNAPSHOT_MARKER.length)).toMatch(/^\n[A-Za-z0-9+/]+={0,2}$/);
+    expect(isMainChatSnapshotMessage(message)).toBe(true);
+    expect(isMainChatSnapshotMessage('  \n' + message)).toBe(true);
+    expect(isMainChatSnapshotMessage('普通消息')).toBe(false);
+    const decoded = decodeMainChatSnapshotMessage(message);
+    expect(decoded).toMatchObject({
+      version: 1,
+      updatedAt: original.updatedAt,
+      revision: 7,
+      queue: original.queue,
+      executor: original.executor,
+      lastPinned: original.lastPinned,
+      pendingRouted: original.pendingRouted,
+      mainThread: original.mainThread,
+    });
+    expect(decoded?.entries[0].userText).toBe('帮我看看这个报错 🐙\n第二行 "引号"');
+    expect(decoded?.entries[0].assistantText).toBe('已定位：空指针。'.repeat(50));
+    expect(decoded?.entries[0].status).toBe('waiting');
+    expect(decoded?.entries[0].attachments).toEqual([
+      { type: 'image', workspace_path: 'uploads/截图.png' },
+    ]);
+  });
+
+  it('tolerates wrapped payloads and trailing text when decoding', () => {
+    const message = encodeMainChatSnapshotMessage(snapshot());
+    const [marker, payload] = message.split('\n');
+    const wrapped = `${marker}\n${payload.replace(/(.{40})/g, '$1\n')}\n（完）`;
+    expect(decodeMainChatSnapshotMessage(wrapped)?.updatedAt).toBe(snapshot().updatedAt);
+  });
+
+  it('rejects non-snapshot and corrupt messages', () => {
+    expect(decodeMainChatSnapshotMessage('你好')).toBeNull();
+    expect(decodeMainChatSnapshotMessage(`${MAIN_CHAT_SNAPSHOT_MARKER}\n!!!`)).toBeNull();
+    expect(decodeMainChatSnapshotMessage(`${MAIN_CHAT_SNAPSHOT_MARKER}\nabc`)).toBeNull();
+    // Valid base64, but not JSON.
+    expect(decodeMainChatSnapshotMessage(`${MAIN_CHAT_SNAPSHOT_MARKER}\naGVsbG8=`)).toBeNull();
+    // Valid JSON, but not a snapshot.
+    const notSnapshot = Buffer.from(JSON.stringify({ hello: 'world' }), 'utf8').toString('base64');
+    expect(
+      decodeMainChatSnapshotMessage(`${MAIN_CHAT_SNAPSHOT_MARKER}\n${notSnapshot}`),
+    ).toBeNull();
+    // Truncated payload.
+    const message = encodeMainChatSnapshotMessage(snapshot());
+    expect(decodeMainChatSnapshotMessage(message.slice(0, message.length - 12))).toBeNull();
+  });
+
+  it('parses tolerantly: bad fields degrade, bad identity rejects', () => {
+    expect(parseMainChatSnapshot(null)).toBeNull();
+    expect(parseMainChatSnapshot({ version: 2, updatedAt: 1, entries: [] })).toBeNull();
+    expect(parseMainChatSnapshot({ version: 1, entries: [] })).toBeNull();
+    expect(parseMainChatSnapshot({ version: 1, updatedAt: 1, entries: 'x' })).toBeNull();
+    const parsed = parseMainChatSnapshot({
+      version: 1,
+      updatedAt: 1_700_000_100_000,
+      revision: 'x',
+      entries: [{ nope: true }, entry('a')],
+      queue: 'not-an-array',
+      executor: { iconName: 'code' },
+      lastPinned: { agentId: 'coder' },
+      pendingRouted: { agentId: 'coder', threadId: 't', entryId: '' },
+      mainThread: { agentId: 'main', threadId: 'thr' },
+    });
+    expect(parsed?.entries.map(row => row.id)).toEqual(['a']);
+    expect(parsed?.queue).toEqual([]);
+    expect(parsed?.executor).toBeNull();
+    expect(parsed?.lastPinned).toBeNull();
+    expect(parsed?.pendingRouted).toBeNull();
+    expect(parsed?.mainThread).toEqual({ agentId: 'main', threadId: 'thr' });
+    expect(parsed?.revision).toBeUndefined();
+  });
+
+  it('extracts the newest valid snapshot from history texts', () => {
+    const older = encodeMainChatSnapshotMessage(snapshot({ updatedAt: 1000 }));
+    const newer = encodeMainChatSnapshotMessage(snapshot({ updatedAt: 2000, revision: 1 }));
+    const sameTimeHigherRevision = encodeMainChatSnapshotMessage(
+      snapshot({ updatedAt: 2000, revision: 3 }),
+    );
+    const corrupt = `${MAIN_CHAT_SNAPSHOT_MARKER}\n@@@`;
+    expect(extractMainChatSnapshot([])).toBeNull();
+    expect(extractMainChatSnapshot(['普通对话', null, undefined, corrupt])).toBeNull();
+    // Out-of-order history: fresher wins wherever it sits.
+    expect(extractMainChatSnapshot([newer, '闲聊', older])?.updatedAt).toBe(2000);
+    expect(extractMainChatSnapshot([older, corrupt, newer])?.revision).toBe(1);
+    expect(extractMainChatSnapshot([newer, sameTimeHigherRevision])?.revision).toBe(3);
+    expect(extractMainChatSnapshot([sameTimeHigherRevision, newer])?.revision).toBe(3);
+  });
+});
+
+describe('mergeMainChatEntries', () => {
+  it('unions by id, oldest first, capped', () => {
+    const a = [entry('a'), { ...entry('b'), at: entry('b').at + 1000 }];
+    const b = [{ ...entry('c'), at: entry('c').at - 1000 }, entry('a')];
+    expect(mergeMainChatEntries(a, b).map(row => row.id)).toEqual(['c', 'a', 'b']);
+    const many = Array.from({ length: 250 }, (_, i) => ({
+      ...entry(`e${i}`),
+      at: 1_700_000_000_000 + i,
+    }));
+    const merged = mergeMainChatEntries(many, []);
+    expect(merged).toHaveLength(200);
+    expect(merged[0].id).toBe('e50');
+  });
+
+  it('terminal beats in-flight even with shorter text', () => {
+    const running = {
+      ...entry('a'),
+      status: 'running' as const,
+      assistantText: '很长的部分回复'.repeat(10),
+    };
+    const done = { ...entry('a'), status: 'done' as const, assistantText: '完成。' };
+    expect(mergeMainChatEntries([running], [done])[0].status).toBe('done');
+    expect(mergeMainChatEntries([done], [running])[0].status).toBe('done');
+    const failed = { ...entry('a'), status: 'failed' as const, assistantText: '出错' };
+    const waiting = { ...entry('a'), status: 'waiting' as const, assistantText: '' };
+    expect(mergeMainChatEntries([waiting], [failed])[0].status).toBe('failed');
+  });
+
+  it('longer assistant text wins within the same class', () => {
+    const short = { ...entry('a'), assistantText: '短' };
+    const long = { ...entry('a'), assistantText: '更长的完整回复' };
+    expect(mergeMainChatEntries([short], [long])[0].assistantText).toBe('更长的完整回复');
+    expect(mergeMainChatEntries([long], [short])[0].assistantText).toBe('更长的完整回复');
+    const runningShort = { ...entry('a'), status: 'running' as const, assistantText: '一' };
+    const runningLong = { ...entry('a'), status: 'running' as const, assistantText: '一二三' };
+    expect(mergeMainChatEntries([runningShort], [runningLong])[0].assistantText).toBe('一二三');
+  });
+
+  it('breaks ties toward the further-along status', () => {
+    const waiting = { ...entry('a'), status: 'waiting' as const, assistantText: '' };
+    const running = { ...entry('a'), status: 'running' as const, assistantText: '' };
+    expect(mergeMainChatEntries([waiting], [running])[0].status).toBe('running');
+    const routing = {
+      ...entry('a'),
+      status: 'routing' as const,
+      agentId: '',
+      threadId: '',
+      assistantText: '',
+    };
+    expect(mergeMainChatEntries([routing], [waiting])[0].status).toBe('waiting');
+  });
+
+  it('fills route, label and attachment fields the winner lacks', () => {
+    const unroutedCopy: MainChatEntry = {
+      ...entry('a'),
+      status: 'waiting',
+      agentId: '',
+      agentName: '',
+      threadId: '',
+      threadTitle: '',
+      assistantText: '已经有很长的部分文本了',
+      attachments: [{ type: 'file', workspace_path: 'uploads/b.pdf' }],
+    };
+    const routedCopy: MainChatEntry = {
+      ...entry('a'),
+      status: 'running',
+      assistantText: '短',
+      routeReason: '延续崩溃话题',
+    };
+    const merged = mergeMainChatEntries([routedCopy], [unroutedCopy])[0];
+    expect(merged.status).toBe('waiting');
+    expect(merged.agentId).toBe('coder');
+    expect(merged.threadId).toBe('thr_code1');
+    expect(merged.routeReason).toBe('延续崩溃话题');
+    expect(merged.attachments).toEqual([{ type: 'file', workspace_path: 'uploads/b.pdf' }]);
+  });
+
+  it('does not mutate its inputs', () => {
+    const a = [entry('a')];
+    const b = [{ ...entry('a'), assistantText: '更长的回复文本' }];
+    mergeMainChatEntries(a, b);
+    expect(a[0].assistantText).toBe('已定位。');
+    expect(b).toHaveLength(1);
+  });
+});
+
+describe('mergeMainChatSnapshots', () => {
+  const base = (overrides: Partial<MainChatSnapshot> = {}): MainChatSnapshot => ({
+    version: 1,
+    updatedAt: 1000,
+    entries: [entry('a')],
+    queue: [],
+    executor: null,
+    lastPinned: null,
+    pendingRouted: null,
+    mainThread: null,
+    ...overrides,
+  });
+
+  it('unions entries and takes current-state fields from the fresher snapshot', () => {
+    const older = base({
+      updatedAt: 1000,
+      entries: [entry('a')],
+      queue: [{ id: 'q-old' }],
+      executor: { name: '代码专家', iconName: null, iconUrl: null, color: null },
+    });
+    const fresher = base({
+      updatedAt: 2000,
+      entries: [{ ...entry('b'), at: entry('b').at + 1000 }],
+      queue: [],
+      executor: null,
+      mainThread: { agentId: 'main', threadId: 'thr' },
+    });
+    const merged = mergeMainChatSnapshots(older, fresher);
+    expect(merged.entries.map(row => row.id)).toEqual(['a', 'b']);
+    expect(merged.updatedAt).toBe(2000);
+    // Fresher empty/null state is the truth, not a gap to backfill.
+    expect(merged.queue).toEqual([]);
+    expect(merged.executor).toBeNull();
+    expect(merged.mainThread).toEqual({ agentId: 'main', threadId: 'thr' });
+    // Argument order does not matter when timestamps differ.
+    expect(mergeMainChatSnapshots(fresher, older).queue).toEqual([]);
+  });
+
+  it('uses revision to break updatedAt ties, then the second argument', () => {
+    const low = base({ revision: 1, queue: [{ id: 'low' }] });
+    const high = base({ revision: 2, queue: [{ id: 'high' }] });
+    expect(mergeMainChatSnapshots(low, high).queue).toEqual([{ id: 'high' }]);
+    expect(mergeMainChatSnapshots(high, low).queue).toEqual([{ id: 'high' }]);
+    expect(mergeMainChatSnapshots(low, high).revision).toBe(2);
+    const first = base({ queue: [{ id: 'first' }] });
+    const second = base({ queue: [{ id: 'second' }] });
+    expect(mergeMainChatSnapshots(first, second).queue).toEqual([{ id: 'second' }]);
+    expect(mergeMainChatSnapshots(first, second).revision).toBeUndefined();
+  });
+
+  it('a terminal copy from either side completes an in-flight entry', () => {
+    const local = base({
+      updatedAt: 3000,
+      entries: [{ ...entry('a'), status: 'running', assistantText: '部分' }],
+    });
+    const remote = base({
+      updatedAt: 2000,
+      entries: [{ ...entry('a'), status: 'done', assistantText: '完整回复' }],
+    });
+    const merged = mergeMainChatSnapshots(local, remote);
+    expect(merged.entries[0].status).toBe('done');
+    expect(merged.entries[0].assistantText).toBe('完整回复');
+  });
+});
+
+describe('trimMainChatSnapshotForSync', () => {
+  const big = (count: number, textLength: number): MainChatSnapshot => ({
+    version: 1,
+    updatedAt: 1_700_000_100_000,
+    entries: Array.from({ length: count }, (_, i) => ({
+      ...entry(`e${i}`),
+      at: 1_700_000_000_000 + i * 1000,
+      assistantText: '答'.repeat(textLength),
+    })),
+    queue: [{ id: 'q1', text: '排队的问题' }],
+    executor: null,
+    lastPinned: null,
+    pendingRouted: null,
+    mainThread: { agentId: 'main', threadId: 'thr' },
+  });
+
+  it('returns the snapshot unchanged when it already fits', () => {
+    const snapshot = big(2, 10);
+    expect(trimMainChatSnapshotForSync(snapshot, 100_000)).toBe(snapshot);
+  });
+
+  it('drops oldest entries first and keeps the newest, queue and state', () => {
+    const snapshot = big(50, 500);
+    const trimmed = trimMainChatSnapshotForSync(snapshot, 20_000);
+    expect(encodeMainChatSnapshotMessage(trimmed).length).toBeLessThanOrEqual(20_000);
+    expect(trimmed.entries.length).toBeLessThan(50);
+    expect(trimmed.entries[trimmed.entries.length - 1].id).toBe('e49');
+    expect(trimmed.queue).toEqual(snapshot.queue);
+    expect(trimmed.mainThread).toEqual(snapshot.mainThread);
+    expect(trimmed.updatedAt).toBe(snapshot.updatedAt);
+    // Input untouched, and the trimmed copy still decodes.
+    expect(snapshot.entries).toHaveLength(50);
+    expect(decodeMainChatSnapshotMessage(encodeMainChatSnapshotMessage(trimmed))).not.toBeNull();
+  });
+
+  it('truncates the newest entry text when it alone overflows', () => {
+    const snapshot = big(1, 20_000);
+    const trimmed = trimMainChatSnapshotForSync(snapshot, 5_000);
+    expect(encodeMainChatSnapshotMessage(trimmed).length).toBeLessThanOrEqual(5_000);
+    expect(trimmed.entries).toHaveLength(1);
+    expect(trimmed.entries[0].assistantText.length).toBeLessThan(20_000);
+    expect(trimmed.entries[0].assistantText.length).toBeGreaterThan(0);
+  });
+
+  it('sheds queue items only after entries, under a pathological budget', () => {
+    const snapshot: MainChatSnapshot = {
+      ...big(3, 100),
+      queue: Array.from({ length: 20 }, (_, i) => ({ id: `q${i}`, text: '问'.repeat(200) })),
+    };
+    const trimmed = trimMainChatSnapshotForSync(snapshot, 2_000);
+    expect(encodeMainChatSnapshotMessage(trimmed).length).toBeLessThanOrEqual(2_000);
+    expect(trimmed.entries).toEqual([]);
+    expect(trimmed.queue.length).toBeLessThan(20);
   });
 });

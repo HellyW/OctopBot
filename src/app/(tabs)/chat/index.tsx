@@ -43,6 +43,7 @@ import { readLastAgentId, writeLastAgentId } from '@/features/last-agent-store';
 import { useChatPreferences } from '@/features/chat-preferences-context';
 import {
   ensureMainChatThread,
+  loadStoredMainChatThread,
   resolveDefaultExpert,
   warmMainChatRoutingIndex,
 } from '@/features/main-chat';
@@ -192,6 +193,32 @@ export default function ChatHomeScreen() {
       setHoldForResume(true);
       void (async () => {
         try {
+          // Cache-first main-chat entry: a stored identity opens the main
+          // chat immediately (its transcript renders from the local
+          // snapshot); roster/thread validation happens in the background
+          // inside the main chat, never as a blank gate here.
+          if (mainChatEnabled && !requestedAgent) {
+            const stored = await loadStoredMainChatThread(cacheScope(baseUrl, user.id));
+            if (
+              stored &&
+              (!chatPreferences.mainChatExpertId ||
+                stored.agentId === chatPreferences.mainChatExpertId)
+            ) {
+              if (cancelled || wantsBlankChat() || gen !== resumeGen.current) return;
+              router.replace({
+                pathname: '/chat/[threadId]',
+                params: {
+                  threadId: 'open',
+                  agent: stored.agentId,
+                  thread: stored.threadId,
+                  main: '1',
+                  title: strings.mainChat.title,
+                  [CHAT_ENTER_PARAM]: CHAT_ENTER_INSTANT,
+                },
+              });
+              return;
+            }
+          }
           const roster = await fetchAgents(httpClient, user);
           if (cancelled || wantsBlankChat() || gen !== resumeGen.current) {
             return;
@@ -505,8 +532,7 @@ export default function ChatHomeScreen() {
     handedOffIds?.forEach(id => attachmentFlow.remove(id));
     if (mainChatEnabled) {
       // Send into the one main chat; it routes the message from there.
-      const fallback =
-        resolveDefaultExpert(agents, chatPreferences.mainChatExpertId) ?? selected;
+      const fallback = resolveDefaultExpert(agents, chatPreferences.mainChatExpertId) ?? selected;
       void (async () => {
         const mainThreadId = await ensureMainChatThread(
           httpClient,
@@ -556,8 +582,7 @@ export default function ChatHomeScreen() {
     haptics.impact('light');
     if (mainChatEnabled) {
       // The call belongs to the main chat: its tasks route like messages.
-      const fallback =
-        resolveDefaultExpert(agents, chatPreferences.mainChatExpertId) ?? selected;
+      const fallback = resolveDefaultExpert(agents, chatPreferences.mainChatExpertId) ?? selected;
       void (async () => {
         const mainThreadId = await ensureMainChatThread(
           httpClient,
@@ -620,10 +645,10 @@ export default function ChatHomeScreen() {
             callLabel={strings.call.start}
             onCompose={mainChatEnabled ? undefined : startFresh}
           />
-          {holdForResume ? <View style={styles.fill} /> : null}
+          {holdForResume && !mainChatEnabled ? <View style={styles.fill} /> : null}
           {/* Scrolls only when the keyboard leaves less room than the
               content needs; at rest the spacers center it as designed. */}
-          {holdForResume ? null : (
+          {holdForResume && !mainChatEnabled ? null : (
             <RiseIn replayKey={freshKey} style={styles.fill}>
               <ScrollView
                 scrollsToTop={false}
@@ -743,7 +768,7 @@ export default function ChatHomeScreen() {
               </ScrollView>
             </RiseIn>
           )}
-          {holdForResume ? null : (
+          {holdForResume && !mainChatEnabled ? null : (
             <View style={[styles.inputWrap, gutters]}>
               {selected ? (
                 <AgentRuntimeBanner

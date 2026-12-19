@@ -12,9 +12,9 @@ export type ChatTurnStoreState = ChatTurnState & {
 };
 
 /** Per-thread-screen store; create on mount and discard on unmount. */
-export function createChatTurnStore() {
+export function createChatTurnStore(seed?: Partial<ChatTurnState>) {
   return createStore<ChatTurnStoreState>((set, get) => ({
-    ...initialChatTurnState(),
+    ...initialChatTurnState(seed),
     dispatch: (action: ChatTurnAction) => {
       set(reduceChatTurn(get(), action));
     },

@@ -15,10 +15,11 @@ import { haptics } from '@/platform/haptics';
 import { continuousCorners, layout, typeScale, useTokens } from '@/theme';
 
 /**
- * The main chat's own chrome, Muse-style: no navigation bar, one floating
- * glass row — drawer button, the lively avatar with the name and what it is
- * doing right now, then call and more. The identity block is the status
- * indicator; tapping it opens the avatar settings.
+ * The main chat's own chrome, Muse-style: no navigation bar. Floating
+ * glass buttons flank a centred vertical identity column — the lively
+ * circular avatar on top, the name under it, then what it is doing right
+ * now. The identity column is the status indicator; tapping it opens the
+ * avatar settings.
  */
 export function MainChatHeader({
   title,
@@ -58,6 +59,12 @@ export function MainChatHeader({
         ? t.success
         : t.accent;
 
+  // Both side slots reserve the wider (call + more) width when a call
+  // button is present, so the identity column stays centred on screen
+  // instead of drifting toward the drawer button. The slots never shrink:
+  // a long status truncates in the middle, the buttons keep their 44pt.
+  const sideSlotWidth = onCall ? 96 : 44;
+
   const circle = (content: React.ReactNode, label: string, testID: string, onPress: () => void) => (
     <PressableScale
       accessibilityRole="button"
@@ -65,6 +72,7 @@ export function MainChatHeader({
       testID={testID}
       scaleTo={0.9}
       hitSlop={2}
+      style={styles.circleWrap}
       onPress={() => {
         haptics.selection();
         onPress();
@@ -87,65 +95,80 @@ export function MainChatHeader({
 
   return (
     <View testID="main-chat-header" style={styles.row}>
-      {circle(<Menu size={20} color={t.textBody} />, strings.a11y.menu, 'header-menu', onMenu)}
-      <PressableScale
-        accessibilityRole="button"
-        accessibilityLabel={`${title}, ${status}. ${identityLabel}`}
-        testID="main-chat-identity"
-        scaleTo={0.97}
-        onPress={() => {
-          haptics.selection();
-          onIdentity();
-        }}
-        style={styles.identityWrap}
-      >
-        <GlassSurface
-          glassStyle="regular"
-          interactive
-          style={styles.identity}
-          fallbackStyle={{
-            backgroundColor: t.surface,
-            borderColor: t.borderSubtle,
-            shadowColor: t.shadow,
+      <View style={[styles.sideSlot, styles.sideSlotStart, { width: sideSlotWidth }]}>
+        {circle(<Menu size={20} color={t.textBody} />, strings.a11y.menu, 'header-menu', onMenu)}
+      </View>
+      <View style={styles.identityWrap}>
+        <PressableScale
+          accessibilityRole="button"
+          accessibilityLabel={`${title}, ${status}. ${identityLabel}`}
+          testID="main-chat-identity"
+          scaleTo={0.97}
+          onPress={() => {
+            haptics.selection();
+            onIdentity();
           }}
+          style={styles.identity}
         >
-          <MainChatAvatar
-            choice={choice}
-            title={title}
-            executor={executor}
-            pinnedExpert={pinnedExpert}
-            state={state}
-            size={34}
-            fallbackTextSecondary={t.textSecondary}
-          />
-          <View style={styles.identityText}>
-            <Text style={[styles.title, { color: t.textPrimary }]} numberOfLines={1}>
-              {title}
-            </Text>
-            <View style={styles.statusRow}>
-              <View style={[styles.dot, { backgroundColor: dotColor }]} />
-              <Animated.Text
-                key={status}
-                entering={reduceMotion ? undefined : FadeIn.duration(220)}
-                exiting={reduceMotion ? undefined : FadeOut.duration(120)}
-                style={[styles.status, { color: t.textSecondary }]}
-                numberOfLines={1}
-              >
-                {status}
-              </Animated.Text>
-            </View>
+          <View style={styles.avatarStage}>
+            <GlassSurface
+              glassStyle="regular"
+              interactive
+              style={styles.avatarGlass}
+              fallbackStyle={{
+                backgroundColor: t.surface,
+                borderColor: t.borderSubtle,
+                shadowColor: t.shadow,
+              }}
+            />
+            <MainChatAvatar
+              choice={choice}
+              title={title}
+              executor={executor}
+              pinnedExpert={pinnedExpert}
+              state={state}
+              size={44}
+              fallbackTextSecondary={t.textSecondary}
+            />
           </View>
-        </GlassSurface>
-      </PressableScale>
-      {onCall
-        ? circle(
-            <Phone size={19} color={t.textBody} />,
-            callLabel ?? strings.call.start,
-            'header-call',
-            onCall,
-          )
-        : null}
-      {circle(<Ellipsis size={20} color={t.textBody} />, strings.a11y.more, 'header-more', onMore)}
+          <Text
+            style={[styles.title, { color: t.textPrimary }]}
+            numberOfLines={1}
+            ellipsizeMode="tail"
+          >
+            {title}
+          </Text>
+          <View style={styles.statusRow}>
+            <View style={[styles.dot, { backgroundColor: dotColor }]} />
+            <Animated.Text
+              key={status}
+              entering={reduceMotion ? undefined : FadeIn.duration(220)}
+              exiting={reduceMotion ? undefined : FadeOut.duration(120)}
+              style={[styles.status, { color: t.textSecondary }]}
+              numberOfLines={1}
+              ellipsizeMode="tail"
+            >
+              {status}
+            </Animated.Text>
+          </View>
+        </PressableScale>
+      </View>
+      <View style={[styles.sideSlot, styles.sideSlotEnd, { width: sideSlotWidth }]}>
+        {onCall
+          ? circle(
+              <Phone size={19} color={t.textBody} />,
+              callLabel ?? strings.call.start,
+              'header-call',
+              onCall,
+            )
+          : null}
+        {circle(
+          <Ellipsis size={20} color={t.textBody} />,
+          strings.a11y.more,
+          'header-more',
+          onMore,
+        )}
+      </View>
     </View>
   );
 }
@@ -153,11 +176,29 @@ export function MainChatHeader({
 const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
-    alignItems: 'center',
+    // Buttons sit level with the avatar; the name/status column below it
+    // must not pull them down to the column's vertical centre.
+    alignItems: 'flex-start',
     gap: 8,
     paddingHorizontal: layout.screenMargin,
     paddingTop: 6,
     paddingBottom: 8,
+  },
+  sideSlot: {
+    flexDirection: 'row',
+    flexShrink: 0,
+    gap: 8,
+    // Centre the 44pt buttons on the 52pt avatar stage.
+    paddingTop: 4,
+  },
+  sideSlotStart: {
+    justifyContent: 'flex-start',
+  },
+  sideSlotEnd: {
+    justifyContent: 'flex-end',
+  },
+  circleWrap: {
+    flexShrink: 0,
   },
   circle: {
     width: 44,
@@ -175,42 +216,66 @@ const styles = StyleSheet.create({
   identityWrap: {
     flex: 1,
     minWidth: 0,
+    alignItems: 'center',
   },
   identity: {
-    flexDirection: 'row',
+    // Vertical identity column: avatar, name, status — each centred.
+    // Width is capped so a long status truncates instead of stretching
+    // toward the side buttons on wide windows.
+    width: '100%',
+    maxWidth: 260,
+    minWidth: 44,
+    minHeight: 44,
     alignItems: 'center',
-    gap: 10,
-    minHeight: 52,
+    gap: 1,
+    paddingHorizontal: 4,
+  },
+  avatarStage: {
+    width: 52,
+    height: 52,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 3,
+  },
+  avatarGlass: {
+    // Glass halo behind (not around) the avatar, so the avatar's
+    // executing ring and state badge are never clipped by the surface.
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     borderRadius: 26,
     ...continuousCorners,
     borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 1,
     shadowRadius: 10,
     elevation: 2,
   },
-  identityText: {
-    flex: 1,
-    minWidth: 0,
-    gap: 1,
-  },
   title: {
-    ...typeScale.headline,
+    ...typeScale.footnote,
+    fontWeight: '600',
+    maxWidth: '100%',
+    textAlign: 'center',
   },
   statusRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 5,
+    maxWidth: '100%',
   },
   dot: {
     width: 7,
     height: 7,
     borderRadius: 3.5,
+    flexShrink: 0,
   },
   status: {
     ...typeScale.caption1,
     flexShrink: 1,
+    minWidth: 0,
+    textAlign: 'center',
   },
 });

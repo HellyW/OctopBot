@@ -8,7 +8,11 @@
  * Otherwise a conversation with content beats a blank "New Chat".
  */
 
-import { MAIN_CHAT_ROUTER_THREAD_TITLE, MAIN_CHAT_THREAD_TITLE } from '../main-chat';
+import {
+  MAIN_CHAT_DATA_THREAD_TITLE,
+  MAIN_CHAT_ROUTER_THREAD_TITLE,
+  MAIN_CHAT_THREAD_TITLE,
+} from '../main-chat';
 
 const BLANK_TITLE = 'New Chat';
 
@@ -92,7 +96,11 @@ export function pickPreferredThread<T extends ThreadResumeCandidate>(
   // through its own path, never through resume.
   const resumable = threads.filter(thread => {
     const title = displayTitle(thread.title);
-    return title !== MAIN_CHAT_THREAD_TITLE && title !== MAIN_CHAT_ROUTER_THREAD_TITLE;
+    return (
+      title !== MAIN_CHAT_THREAD_TITLE &&
+      title !== MAIN_CHAT_ROUTER_THREAD_TITLE &&
+      title !== MAIN_CHAT_DATA_THREAD_TITLE
+    );
   });
   if (resumable.length === 0) {
     return null;

@@ -4,8 +4,8 @@
  * Send parks the draft on the device. It leaves as an ordinary new turn,
  * one at a time, only after the server releases the current turn. A parked
  * draft can instead be steered into that turn (`steer.ts`), edited back
- * into the composer, or discarded. Nothing here is persisted: leaving the
- * thread drops what never reached the server.
+ * into the composer, or discarded. The screen persists items per conversation; leaving or restarting
+ * restores them in order.
  */
 
 import type { ServerFrame, TurnAttachment } from '../api/types';
@@ -72,6 +72,8 @@ export type MessageQueueAction =
       pinned?: PinnedRoute | null;
       correctsId?: string | null;
     }
+  /** Restore persisted items verbatim (ids/correction links intact). */
+  | { type: 'restore'; items: QueuedMessage[] }
   /** A queued message routed: pin the corrections waiting on it to its thread. */
   | { type: 'pinCorrections'; correctsId: string; pinned: PinnedRoute }
   /** Put a draft back at the head (a steer the server rejected, or a failed send). */
@@ -100,6 +102,18 @@ export function reduceMessageQueue(
   switch (action.type) {
     case 'enqueue':
       return append(state, action, false);
+    case 'restore': {
+      const same =
+        state.items.length === action.items.length &&
+        state.items.every((item, index) => item.id === action.items[index]?.id);
+      if (same) return state;
+      const items = action.items.slice(0, MESSAGE_QUEUE_LIMIT);
+      const seq = items.reduce((max, item) => {
+        const match = /^q-(\d+)$/.exec(item.id);
+        return match ? Math.max(max, Number(match[1])) : max;
+      }, state.seq);
+      return { ...state, items, seq };
+    }
     case 'pinCorrections': {
       let changed = false;
       const items = state.items.map(item => {
@@ -126,9 +140,7 @@ export function reduceMessageQueue(
       const released = items.some(
         (item, index) => item !== state.items.filter(row => row.id !== action.id)[index],
       );
-      return items.length === state.items.length && !released
-        ? state
-        : { ...state, items };
+      return items.length === state.items.length && !released ? state : { ...state, items };
     }
     case 'frame':
       return applyFrame(state, action.frame);
@@ -197,10 +209,7 @@ function append(
       items = [...state.items, item];
     } else {
       let insert = target + 1;
-      while (
-        insert < state.items.length &&
-        state.items[insert].correctsId === item.correctsId
-      ) {
+      while (insert < state.items.length && state.items[insert].correctsId === item.correctsId) {
         insert += 1;
       }
       items = [...state.items.slice(0, insert), item, ...state.items.slice(insert)];
@@ -317,9 +326,7 @@ export function parseMessageQueue(raw: string | null): QueuedMessage[] {
       if (!text.trim() && !(attachments && attachments.length > 0)) continue;
       const rawPinned = rec.pinned as Record<string, unknown> | null | undefined;
       const pinned: PinnedRoute | null =
-        rawPinned &&
-        typeof rawPinned.agentId === 'string' &&
-        typeof rawPinned.threadId === 'string'
+        rawPinned && typeof rawPinned.agentId === 'string' && typeof rawPinned.threadId === 'string'
           ? {
               agentId: rawPinned.agentId,
               agentName: typeof rawPinned.agentName === 'string' ? rawPinned.agentName : '',
@@ -327,16 +334,23 @@ export function parseMessageQueue(raw: string | null): QueuedMessage[] {
               threadTitle: typeof rawPinned.threadTitle === 'string' ? rawPinned.threadTitle : '',
             }
           : null;
+      const wantedId =
+        typeof rec.id === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(rec.id) ? rec.id : null;
       out.push({
-        id: `q-restored-${out.length + 1}`,
+        id:
+          wantedId && !out.some(item => item.id === wantedId)
+            ? wantedId
+            : `q-restored-${out.length + 1}`,
         text,
         attachments: attachments && attachments.length > 0 ? attachments : undefined,
         at: typeof rec.at === 'number' && Number.isFinite(rec.at) ? rec.at : undefined,
         correction: rec.correction === true,
         pinned,
-        // Restored ids are re-seeded, so a correctsId can no longer name
-        // its target; the pin (when present) still carries the routing.
-        correctsId: null,
+        correctsId:
+          typeof rec.correctsId === 'string' &&
+          (rec.correctsId === 'active' || out.some(item => item.id === rec.correctsId))
+            ? rec.correctsId
+            : null,
       });
       if (out.length >= MESSAGE_QUEUE_LIMIT) break;
     }

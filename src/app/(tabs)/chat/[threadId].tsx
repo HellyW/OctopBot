@@ -78,6 +78,7 @@ import { AssistantFiles, type FileAccess, type ViewerImage } from '@/components/
 import { chatFilesFromMentionedPaths, mergeChatFiles, type ChatFile } from '@/core/chat/chat-files';
 import {
   initialMessageQueueState,
+  type MessageQueueState,
   nextQueuedMessage,
   parseMessageQueue,
   reduceMessageQueue,
@@ -129,7 +130,7 @@ import { markdownPlainText } from '@/core/chat/plain-text';
 import { createReplyHapticTracker, type ReplyHaptic } from '@/core/chat/reply-haptics';
 import { latestReply } from '@/core/chat/voice-turn';
 import { chatTextScale } from '@/core/chat-preferences';
-import { cacheScope } from '@/core/data-cache';
+import { cacheFileName, cacheScope } from '@/core/data-cache';
 import { approvalForThread } from '@/core/device-approval-queue';
 import { draftKey } from '@/core/drafts';
 import {
@@ -173,8 +174,6 @@ import { useDeviceTools } from '@/features/device-tools-context';
 import { clearBlankChat, markFreshChatRise } from '@/features/chat-entry';
 import { writeLastAgentId } from '@/features/last-agent-store';
 import {
-  loadMainChatTranscript,
-  loadPendingRouted,
   recordRoutedExchangeInIndex,
   resolveDefaultExpert,
   routeMainChatMessage,
@@ -182,12 +181,25 @@ import {
   saveMainChatTranscript,
   savePendingRouted,
   warmMainChatRoutingIndex,
+  watchExpertTurn,
 } from '@/features/main-chat';
+import {
+  flushMainChatServerSync,
+  loadMainChatSnapshot,
+  loadServerMainChatSnapshot,
+  mergeServerMainChatSnapshot,
+  peekMainChatSnapshot,
+  reconcileRoutedEntry,
+  saveMainChatSnapshot,
+  scheduleMainChatServerSync,
+  type MainChatStateSnapshot,
+} from '@/features/main-chat-state';
 import {
   appendMainChatEntry,
   isCorrectionMessage,
   mainChatEntriesToTurns,
   mergeCorrectionText,
+  mergeMainChatEntries,
   type MainChatEntry,
   type PinnedRoute,
 } from '@/core/main-chat';
@@ -411,14 +423,36 @@ export default function ThreadScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handoff]);
 
-  const [chatStore] = useState(createChatTurnStore);
+  // Cache-first main chat: the in-memory snapshot (loaded on a previous
+  // visit this session) seeds the first frame — transcript, route labels
+  // and busy status render synchronously, no blank/skeleton while the
+  // durable + server copies refresh behind it.
+  const mainScope = cacheScope(baseUrl, user?.id ?? null);
+  const [seedSnapshot] = useState(() => (mainChat ? peekMainChatSnapshot(mainScope) : null));
+  const seedActiveEntry = seedSnapshot?.entries[seedSnapshot.entries.length - 1];
+  const seedBusy = seedActiveEntry?.status === 'waiting' || seedActiveEntry?.status === 'running';
+  const [chatStore] = useState(() =>
+    createChatTurnStore(
+      seedSnapshot
+        ? {
+            threadId: existingThreadId,
+            turns: mainChatEntriesToTurns(seedSnapshot.entries),
+            busy: seedBusy,
+            streaming: seedActiveEntry?.status === 'running',
+          }
+        : undefined,
+    ),
+  );
   const dispatch = useChatTurnStore(chatStore, s => s.dispatch);
   const chat = useChatTurnStore(chatStore, s => s);
   const [viewerImage, setViewerImage] = useState<BubbleImage | null>(null);
   const [queue, dispatchQueue] = useReducer(
     reduceMessageQueue,
     undefined,
-    initialMessageQueueState,
+    (): MessageQueueState => ({
+      ...initialMessageQueueState(),
+      items: seedSnapshot?.queue ?? [],
+    }),
   );
   const [hitlSubmitting, setHitlSubmitting] = useState(false);
   const [connection, setConnection] = useState<ChatConnectionStatus>('idle');
@@ -428,9 +462,17 @@ export default function ThreadScreen() {
     baseUrl && user && draftThreadId
       ? draftKey({ server: baseUrl, userId: user.id, agentId, threadId: draftThreadId })
       : undefined;
-  const queueStorageKey = composerDraftKey
-    ? `chat.queue.${composerDraftKey}${mainChat ? '.main' : ''}`
-    : undefined;
+  // SecureStore keys allow only [A-Za-z0-9._-]: the raw draft key carries a
+  // URL and newlines, which made every queue write reject silently. Hash
+  // scope+conversation into a legal key; the main chat's queue belongs to
+  // the main chat itself, not to whichever expert/thread params opened it.
+  const queueStorageKey =
+    baseUrl && user && (mainChat || draftThreadId)
+      ? `chat.queue.${cacheFileName(
+          cacheScope(baseUrl, user.id) ?? '',
+          mainChat ? 'main-chat.queue' : `queue:${agentId}:${draftThreadId}`,
+        ).replace(/\.json$/, '')}`
+      : undefined;
   const queueRestoredRef = useRef<string | null>(null);
   useEffect(() => {
     dispatchQueue({ type: 'connection', status: connection });
@@ -441,17 +483,7 @@ export default function ThreadScreen() {
     void expoSecureStorage
       .get(queueStorageKey)
       .then(raw => {
-        for (const item of parseMessageQueue(raw)) {
-          dispatchQueue({
-            type: 'enqueue',
-            text: item.text,
-            attachments: item.attachments,
-            at: item.at,
-            correction: item.correction,
-            pinned: item.pinned ?? null,
-            correctsId: item.correctsId ?? null,
-          });
-        }
+        dispatchQueue({ type: 'restore', items: parseMessageQueue(raw) });
       })
       .catch(() => undefined);
   }, [queueStorageKey]);
@@ -551,7 +583,7 @@ export default function ThreadScreen() {
   // Reopening a thread: skeleton while the history loads, inline Retry when
   // it cannot be read (the header only reports the socket).
   const [historyStatus, setHistoryStatus] = useState<'idle' | 'loading' | 'failed'>(() =>
-    existingThreadId ? 'loading' : 'idle',
+    existingThreadId && !mainChat ? 'loading' : 'idle',
   );
   // Older history: the rows read so far (oldest-first) and where the next
   // older page starts (null when there is none). The header shows "Show
@@ -588,8 +620,10 @@ export default function ThreadScreen() {
   const threadRef = useRef<string | null>(null);
   // Main chat: the locally recorded routed exchanges (its history), the
   // expert/thread the current message was assigned to, and its stop switch.
-  const mainTranscriptRef = useRef<MainChatEntry[]>([]);
-  const routedRef = useRef<{ agentId: string; threadId: string; entryId: string } | null>(null);
+  const mainTranscriptRef = useRef<MainChatEntry[]>(seedSnapshot?.entries ?? []);
+  const routedRef = useRef<{ agentId: string; threadId: string; entryId: string } | null>(
+    seedSnapshot?.pendingRouted ?? null,
+  );
   const routedCancelRef = useRef<(() => void) | null>(null);
   // The one routed message in flight. Stop cancels only this run — queued
   // messages behind it are untouched and drain afterwards in order.
@@ -600,16 +634,29 @@ export default function ThreadScreen() {
     cancelled: boolean;
     corrections: string[];
     pinned: PinnedRoute | null;
+    entryId?: string;
   } | null>(null);
+  // Main-chat data layer bookkeeping: snapshot is safe to overwrite only
+  // after the local copy loaded (or seeded from memory); the default
+  // expert owns the server data thread; one watcher per restored entry.
+  const mainStateReadyRef = useRef(seedSnapshot !== null);
+  const defaultExpertIdRef = useRef(agentId);
+  const queueRef = useRef(queue.items);
+  const mainExecutorRef = useRef<AvatarExpert | null>(seedSnapshot?.executor ?? null);
+  const watcherEntryRef = useRef<string | null>(null);
+  const reconcileInFlightRef = useRef<string | null>(null);
+  const partialPersistAtRef = useRef(0);
   // Where the most recent main-chat message went, so a correction can be
   // pinned to that exact expert conversation without re-classifying.
-  const lastPinnedRef = useRef<PinnedRoute | null>(null);
+  const lastPinnedRef = useRef<PinnedRoute | null>(seedSnapshot?.lastPinned ?? null);
   const lastFailedRouteRef = useRef<{
     text: string;
     pinned: PinnedRoute | null;
     correction: boolean;
   } | null>(null);
-  const [mainRouting, setMainRouting] = useState(false);
+  const [mainRouting, setMainRouting] = useState(
+    seedActiveEntry?.status === 'waiting' && !seedActiveEntry.threadId,
+  );
   // Transient avatar performance after a routed turn settles (done hop /
   // error shake), cleared back to idle shortly after.
   const [mainAvatarFlash, setMainAvatarFlash] = useState<'done' | 'error' | null>(null);
@@ -620,7 +667,9 @@ export default function ThreadScreen() {
     mainAvatarFlashTimer.current = setTimeout(() => setMainAvatarFlash(null), 2600);
   };
   const [createdSuggestions, setCreatedSuggestions] = useState<ReadonlySet<string>>(new Set());
-  const [mainExecutor, setMainExecutor] = useState<AvatarExpert | null>(null);
+  const [mainExecutor, setMainExecutor] = useState<AvatarExpert | null>(
+    seedSnapshot?.executor ?? null,
+  );
   // The expert whose avatar the user pinned for the main chat, if any.
   const [mainAvatarExpert, setMainAvatarExpert] = useState<AvatarExpert | null>(null);
   const routeAndSendRef = useRef<
@@ -628,7 +677,12 @@ export default function ThreadScreen() {
         text: string,
         attachments?: TurnAttachment[],
         at?: number,
-        opts?: { pinned?: PinnedRoute | null; correction?: boolean; queueId?: string },
+        opts?: {
+          pinned?: PinnedRoute | null;
+          correction?: boolean;
+          queueId?: string;
+          entryId?: string;
+        },
       ) => void)
     | null
   >(null);
@@ -1120,6 +1174,261 @@ export default function ThreadScreen() {
     httpClientRef.current = httpClient;
   }, [httpClient]);
 
+  // --- Main-chat data layer -------------------------------------------------
+  // Every state change (waiting entry created, expert assigned, queue edit,
+  // settle, HITL pause) snapshots to memory + durable local storage at once
+  // and schedules a debounced backup to the default expert's data thread.
+  // Returning from an expert conversation, remounting, or restarting
+  // therefore restores transcript, route labels, executor, queue and busy
+  // status from the snapshot, then reconciles the active exchange against
+  // the assigned expert's thread for the true status.
+  const persistMainState = (sync = true): MainChatStateSnapshot | null => {
+    if (!mainChat || !mainStateReadyRef.current) return null;
+    const threadId = threadRef.current ?? existingThreadId;
+    const snapshot = saveMainChatSnapshot(mainScope, {
+      entries: mainTranscriptRef.current,
+      queue: queueRef.current,
+      executor: mainExecutorRef.current,
+      lastPinned: lastPinnedRef.current,
+      pendingRouted: routedRef.current,
+      mainThread: threadId ? { agentId, threadId } : null,
+    });
+    saveMainChatTranscript(mainScope, mainTranscriptRef.current);
+    savePendingRouted(mainScope, routedRef.current);
+    if (sync && baseUrl && user) {
+      scheduleMainChatServerSync(
+        {
+          http: httpClientRef.current,
+          baseUrl,
+          token: () => tokenRef.current,
+          scope: mainScope,
+          defaultAgentId: defaultExpertIdRef.current,
+        },
+        snapshot,
+      );
+    }
+    return snapshot;
+  };
+  const persistMainStateRef = useRef(persistMainState);
+  useEffect(() => {
+    persistMainStateRef.current = persistMainState;
+  });
+
+  const applyMainSnapshot = (snapshot: MainChatStateSnapshot, render: boolean) => {
+    mainTranscriptRef.current = mergeMainChatEntries(mainTranscriptRef.current, snapshot.entries);
+    if (snapshot.lastPinned) lastPinnedRef.current = snapshot.lastPinned;
+    if (snapshot.pendingRouted) routedRef.current = snapshot.pendingRouted;
+    if (snapshot.executor) {
+      mainExecutorRef.current = snapshot.executor;
+      setMainExecutor(snapshot.executor);
+    }
+    if (snapshot.queue) {
+      queueRef.current = snapshot.queue;
+      dispatchQueue({ type: 'restore', items: snapshot.queue });
+    }
+    const last = mainTranscriptRef.current[mainTranscriptRef.current.length - 1];
+    if (last?.agentName) {
+      const executor = {
+        name: last.agentName,
+        iconName: last.iconName ?? null,
+        iconUrl: last.iconUrl ?? null,
+        color: last.color ?? null,
+      };
+      mainExecutorRef.current = executor;
+      setMainExecutor(executor);
+    }
+    setMainRouting(last?.status === 'waiting' && !last.threadId);
+    mainStateReadyRef.current = true;
+    if (render && existingThreadId && !activeRouteRef.current && !watcherEntryRef.current) {
+      dispatch({
+        type: 'historyLoaded',
+        threadId: existingThreadId,
+        turns: mainChatEntriesToTurns(mainTranscriptRef.current),
+        hitl: chatRef.current.hitl,
+        turnActive: last?.status === 'waiting' || last?.status === 'running',
+      });
+    }
+  };
+  const applyMainSnapshotRef = useRef(applyMainSnapshot);
+  useEffect(() => {
+    applyMainSnapshotRef.current = applyMainSnapshot;
+  });
+
+  const updateMainEntry = (entry: MainChatEntry, sync = true) => {
+    mainTranscriptRef.current = appendMainChatEntry(mainTranscriptRef.current, entry);
+    persistMainStateRef.current(sync);
+  };
+
+  // Restore the true status of the last exchange when this screen did not
+  // run it (returned from the expert conversation, remounted, restarted):
+  // waiting-without-target resumes routing; running re-attaches a watcher
+  // to the expert thread; waiting-on-user restores the HITL card; finished
+  // settles the entry with the stored answer. Never duplicates a live run
+  // this screen (or a watcher) already owns.
+  const reconcileMainActive = async (): Promise<void> => {
+    if (!mainChat || !user) return;
+    const entry = mainTranscriptRef.current[mainTranscriptRef.current.length - 1];
+    if (!entry || (entry.status !== 'waiting' && entry.status !== 'running')) return;
+    if (activeRouteRef.current?.entryId === entry.id) return;
+    if (watcherEntryRef.current === entry.id) return;
+    if (reconcileInFlightRef.current === entry.id) return;
+    reconcileInFlightRef.current = entry.id;
+    try {
+      if (!entry.agentId || !entry.threadId) {
+        // Still classifying when the screen went away: route it now. The
+        // user bubble already renders from the snapshot entry.
+        routeAndSendRef.current?.(entry.userText, entry.attachments, entry.at, {
+          correction: entry.correction === true,
+          entryId: entry.id,
+        });
+        return;
+      }
+      routedRef.current = { agentId: entry.agentId, threadId: entry.threadId, entryId: entry.id };
+      const executor = {
+        name: entry.agentName,
+        iconName: entry.iconName ?? null,
+        iconUrl: entry.iconUrl ?? null,
+        color: entry.color ?? null,
+      };
+      mainExecutorRef.current = executor;
+      setMainExecutor(executor);
+      const result = await reconcileRoutedEntry(httpClientRef.current, entry);
+      if (!result) return;
+      if (result.status === 'waiting') {
+        updateMainEntry({ ...entry, status: 'waiting', assistantText: result.assistantText });
+        if (existingThreadId) {
+          dispatch({
+            type: 'historyLoaded',
+            threadId: existingThreadId,
+            turns: mainChatEntriesToTurns(mainTranscriptRef.current),
+            hitl: hitlFromHistory(result.hitlPending, {
+              hitlTitle: stringsRef.current.chat.hitlTitle,
+              hitlQuestionTitle: stringsRef.current.chat.hitlQuestionTitle,
+            }),
+            turnActive: false,
+          });
+        }
+        return;
+      }
+      if (result.status === 'done' || result.status === 'failed') {
+        updateMainEntry({
+          ...entry,
+          status: result.status,
+          assistantText: result.assistantText,
+          threadTitle: result.threadTitle || entry.threadTitle,
+        });
+        routedRef.current = null;
+        persistMainStateRef.current();
+        if (existingThreadId) {
+          dispatch({
+            type: 'historyLoaded',
+            threadId: existingThreadId,
+            turns: mainChatEntriesToTurns(mainTranscriptRef.current),
+            hitl: null,
+            turnActive: false,
+          });
+        }
+        return;
+      }
+      // Running: show busy at once, then watch the expert thread to its
+      // terminal frame, streaming into the main chat like a live turn.
+      if (existingThreadId) {
+        dispatch({
+          type: 'historyLoaded',
+          threadId: existingThreadId,
+          turns: mainChatEntriesToTurns(mainTranscriptRef.current),
+          hitl: null,
+          turnActive: true,
+        });
+      }
+      if (!baseUrl) return;
+      watcherEntryRef.current = entry.id;
+      const mainThreadId = threadRef.current ?? existingThreadId ?? undefined;
+      const watched = await watchExpertTurn({
+        baseUrl,
+        token: () => tokenRef.current,
+        agentId: entry.agentId,
+        threadId: entry.threadId,
+        registerCancel: cancel => {
+          routedCancelRef.current = cancel;
+        },
+        onFrame: frame => {
+          if (frame.type === 'user' || frame.type === 'thread_title') return;
+          handleFrame(mainThreadId ? { ...frame, thread_id: mainThreadId } : frame);
+        },
+      });
+      watcherEntryRef.current = null;
+      routedCancelRef.current = null;
+      const current = mainTranscriptRef.current.find(row => row.id === entry.id) ?? entry;
+      if (watched.hitlPaused) {
+        updateMainEntry({
+          ...current,
+          status: 'waiting',
+          assistantText: watched.text || current.assistantText,
+        });
+        return;
+      }
+      if (watched.inactive) {
+        // Finished between reconcile and subscribe: read the stored answer.
+        const settled = await reconcileRoutedEntry(httpClientRef.current, current);
+        updateMainEntry({
+          ...current,
+          status: settled?.status === 'failed' ? 'failed' : 'done',
+          assistantText: settled?.assistantText || watched.text || current.assistantText,
+        });
+      } else {
+        updateMainEntry({
+          ...current,
+          status: watched.failed && !watched.text ? 'failed' : 'done',
+          assistantText: watched.text || current.assistantText,
+          threadTitle: watched.threadTitle?.trim() || current.threadTitle,
+        });
+      }
+      routedRef.current = null;
+      persistMainStateRef.current();
+      flashMainAvatar(watched.failed && !watched.text ? 'error' : 'done');
+    } finally {
+      if (reconcileInFlightRef.current === entry.id) {
+        reconcileInFlightRef.current = null;
+      }
+    }
+  };
+  const reconcileMainActiveRef = useRef(reconcileMainActive);
+  useEffect(() => {
+    reconcileMainActiveRef.current = reconcileMainActive;
+  });
+
+  // Background server refresh: merge the data-thread snapshot (another
+  // device, a reinstall) behind the already-rendered local state.
+  const refreshMainFromServer = async (): Promise<void> => {
+    if (!mainChat || !user) return;
+    const server = await loadServerMainChatSnapshot(
+      httpClientRef.current,
+      mainScope,
+      defaultExpertIdRef.current,
+    ).catch(() => null);
+    if (!server) return;
+    const merged = mergeServerMainChatSnapshot(mainScope, server);
+    applyMainSnapshotRef.current(merged, true);
+    await reconcileMainActiveRef.current();
+  };
+  const refreshMainFromServerRef = useRef(refreshMainFromServer);
+  useEffect(() => {
+    refreshMainFromServerRef.current = refreshMainFromServer;
+  });
+
+  // Queue / executor edits snapshot immediately (debounced server backup).
+  useEffect(() => {
+    queueRef.current = queue.items;
+    if (mainChat && mainStateReadyRef.current) {
+      persistMainStateRef.current();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queue.items]);
+  useEffect(() => {
+    mainExecutorRef.current = mainExecutor;
+  }, [mainExecutor]);
+
   // A thread started here has no history response to read the policy from:
   // look it up once an approval card needs to know whether to offer the
   // chat-wide choices.
@@ -1228,13 +1537,21 @@ export default function ThreadScreen() {
         turns,
         // A paused turn comes back as an answerable card (same resume path
         // as a live `hitl_required`); no pending id means no card.
-        hitl: hitlFromHistory(page.hitlPending, {
-          hitlTitle: stringsRef.current.chat.hitlTitle,
-          hitlQuestionTitle: stringsRef.current.chat.hitlQuestionTitle,
-        }),
+        hitl:
+          hitlFromHistory(page.hitlPending, {
+            hitlTitle: stringsRef.current.chat.hitlTitle,
+            hitlQuestionTitle: stringsRef.current.chat.hitlQuestionTitle,
+          }) ?? (mainChat ? chatRef.current.hitl : null),
         process: { ...emptyProcessCounts(), tools: counts.tools, thinking: counts.thinking },
         trace: stepsFromHistory(page.messages),
-        turnActive: page.turnActive,
+        // The main thread itself never runs a turn; a waiting/running
+        // routed exchange is the busy state history must not clear.
+        turnActive:
+          page.turnActive ||
+          (mainChat &&
+            ['waiting', 'running'].includes(
+              mainTranscriptRef.current[mainTranscriptRef.current.length - 1]?.status ?? '',
+            )),
       });
     };
 
@@ -1298,29 +1615,30 @@ export default function ThreadScreen() {
         // Opening an existing conversation: replay history, then attach.
         const threadId = existingThreadId;
         dispatch({ type: 'threadReady', threadId });
-        setHistoryStatus('loading');
+        if (!mainChat) setHistoryStatus('loading');
         // Read the cached page while the push settles; it is shown as soon
         // as the gate opens and the fetch below refreshes it in place.
         const cacheRead = historyScope
           ? readDataCache<unknown>(historyScope, historyCacheKey(agentId, threadId))
           : Promise.resolve(null);
         if (mainChat) {
-          // The main chat's history is the local routed-exchange record;
-          // read it before any history snapshot renders.
-          mainTranscriptRef.current = await loadMainChatTranscript(historyScope);
-          const lastEntry = mainTranscriptRef.current[mainTranscriptRef.current.length - 1];
-          if (lastEntry) {
-            lastPinnedRef.current = {
-              agentId: lastEntry.agentId,
-              agentName: lastEntry.agentName,
-              threadId: lastEntry.threadId,
-              threadTitle: lastEntry.threadTitle,
-            };
-          }
-          routedRef.current = await loadPendingRouted(historyScope);
+          // Cache-first: local snapshot renders immediately (before the
+          // transition gate and before any network history), then the
+          // server data-thread copy merges and the active exchange
+          // reconciles in the background.
+          threadRef.current = threadId;
+          const snapshot = await loadMainChatSnapshot(historyScope);
           if (disposed) {
             return null;
           }
+          if (snapshot) {
+            applyMainSnapshotRef.current(snapshot, true);
+          } else {
+            mainStateReadyRef.current = true;
+          }
+          instantScrollRef.current = true;
+          void refreshMainFromServerRef.current();
+          void reconcileMainActiveRef.current();
         }
         // The snapshot must be taken at (or after) settle: subscribing
         // happens right after the fetch below, so history then covers
@@ -1354,7 +1672,7 @@ export default function ThreadScreen() {
           applyHistory(threadId, historySnapshotFromCache(cached), cached.messages);
           instantScrollRef.current = true;
         }
-        setHistoryStatus(cacheShown ? 'idle' : 'loading');
+        setHistoryStatus(cacheShown || mainChat ? 'idle' : 'loading');
         // A failed refresh keeps the cached transcript and offers a retry
         // by alert (throttled, like the other cached screens); with no
         // cache the inline Retry banner takes over as before.
@@ -1625,8 +1943,22 @@ export default function ThreadScreen() {
         setActiveChat({ agentId, threadId });
       }
       ackThreadRead();
+      if (mainChat) {
+        // Returning from an expert conversation: restore from the local
+        // snapshot at once, merge the server copy, and reconcile the
+        // active exchange's true status in the background.
+        void loadMainChatSnapshot(mainScope).then(snapshot => {
+          if (snapshot) applyMainSnapshotRef.current(snapshot, true);
+          void refreshMainFromServerRef.current();
+          void reconcileMainActiveRef.current();
+        });
+      }
       return () => {
         focusedRef.current = false;
+        if (mainChat) {
+          persistMainStateRef.current();
+          void flushMainChatServerSync(mainScope, defaultExpertIdRef.current);
+        }
         // Leaving the thread ends any reply being read aloud.
         stopReadAloud();
         const id = threadRef.current;
@@ -1634,7 +1966,7 @@ export default function ThreadScreen() {
           clearActiveChatIf({ agentId, threadId: id });
         }
       };
-    }, [agentId, setActiveChat, clearActiveChatIf, ackThreadRead]),
+    }, [agentId, setActiveChat, clearActiveChatIf, ackThreadRead, mainChat, mainScope]),
   );
 
   // App resume: the screen was focused the whole time, so no focus event
@@ -1652,10 +1984,14 @@ export default function ThreadScreen() {
       setNow(Date.now());
       if (navigation.isFocused()) {
         ackThreadRead();
+        if (mainChat) {
+          void refreshMainFromServerRef.current();
+          void reconcileMainActiveRef.current();
+        }
       }
     });
     return () => subscription.remove();
-  }, [ackThreadRead, navigation]);
+  }, [ackThreadRead, navigation, mainChat]);
 
   // The drawer row follows this conversation's reply / approval state as the
   // socket sees it change. The first value after a thread attaches is only a
@@ -1722,7 +2058,12 @@ export default function ThreadScreen() {
     text: string,
     attachments?: TurnAttachment[],
     at?: number,
-    opts?: { pinned?: PinnedRoute | null; correction?: boolean; queueId?: string },
+    opts?: {
+      pinned?: PinnedRoute | null;
+      correction?: boolean;
+      queueId?: string;
+      entryId?: string;
+    },
   ): Promise<void> => {
     // Serialize: a retry/handoff path must never run two routed turns at
     // once (they would overwrite each other's cancel/HITL refs). Queued
@@ -1737,13 +2078,20 @@ export default function ThreadScreen() {
     text: string,
     attachments?: TurnAttachment[],
     at: number = Date.now(),
-    opts?: { pinned?: PinnedRoute | null; correction?: boolean; queueId?: string },
+    opts?: {
+      pinned?: PinnedRoute | null;
+      correction?: boolean;
+      queueId?: string;
+      entryId?: string;
+    },
   ): Promise<void> => {
+    const entryId = opts?.entryId ?? `mc-${at}-${Math.random().toString(36).slice(2, 8)}`;
     const active = {
       phase: 'routing' as 'routing' | 'running',
       cancelled: false,
       corrections: [] as string[],
       pinned: opts?.pinned ?? null,
+      entryId,
     };
     activeRouteRef.current = active;
     if (!baseUrl || !user) {
@@ -1764,8 +2112,32 @@ export default function ThreadScreen() {
     setMainRouting(true);
     const scope = cacheScope(baseUrl, user.id);
     try {
-      if (mainTranscriptRef.current.length === 0) {
-        mainTranscriptRef.current = await loadMainChatTranscript(scope);
+      if (!mainStateReadyRef.current) {
+        const snapshot = await loadMainChatSnapshot(scope);
+        if (snapshot) applyMainSnapshotRef.current(snapshot, false);
+        mainStateReadyRef.current = true;
+      }
+      // Persist the exchange as waiting BEFORE classification: leaving the
+      // screen (or the app) mid-route restores the message and resumes
+      // routing instead of losing it.
+      if (!mainTranscriptRef.current.some(row => row.id === entryId)) {
+        updateMainEntry({
+          id: entryId,
+          at,
+          userText: text,
+          correction: opts?.correction === true,
+          agentId: '',
+          agentName: '',
+          iconName: null,
+          iconUrl: null,
+          color: null,
+          threadId: '',
+          threadTitle: '',
+          reused: false,
+          assistantText: '',
+          status: 'waiting',
+          attachments,
+        });
       }
       const agents = await fetchAgents(httpClientRef.current, user);
       const fallback =
@@ -1775,6 +2147,7 @@ export default function ThreadScreen() {
       if (!fallback) {
         throw new Error('no experts');
       }
+      defaultExpertIdRef.current = fallback.agent_id;
       const target = await routeMainChatMessage(
         {
           http: httpClientRef.current,
@@ -1799,6 +2172,15 @@ export default function ThreadScreen() {
         },
       );
       if (active.cancelled) {
+        const waiting = mainTranscriptRef.current.find(row => row.id === entryId);
+        if (waiting) {
+          updateMainEntry({
+            ...waiting,
+            userText: [text, ...active.corrections].join('\n'),
+            status: 'failed',
+            assistantText: stringsRef.current.chat.stopTimedOut,
+          });
+        }
         lastFailedRouteRef.current = {
           text,
           pinned: opts?.pinned ?? null,
@@ -1829,13 +2211,36 @@ export default function ThreadScreen() {
       dispatchQueue({ type: 'pinCorrections', correctsId: 'active', pinned });
       const mergedText = mergeCorrectionText(text, active.corrections);
       const isCorrection = opts?.correction === true || active.corrections.length > 0;
-      const entryId = `mc-${at}-${Math.random().toString(36).slice(2, 8)}`;
       routedRef.current = { agentId: target.expert.agent_id, threadId: target.threadId, entryId };
-      setMainExecutor({
+      const executor = {
         name: target.expert.name,
         iconName: target.expert.icon_name,
         iconUrl: target.expert.icon_url,
         color: target.expert.color,
+      };
+      mainExecutorRef.current = executor;
+      setMainExecutor(executor);
+      // Assignment is persisted before the turn starts: tapping the route
+      // label into the expert conversation and coming back restores the
+      // label, executor and running status from this entry.
+      updateMainEntry({
+        id: entryId,
+        at,
+        userText: [text, ...active.corrections].join('\n'),
+        correction: isCorrection,
+        agentId: target.expert.agent_id,
+        agentName: target.expert.name,
+        iconName: target.expert.icon_name,
+        iconUrl: target.expert.icon_url,
+        color: target.expert.color,
+        threadId: target.threadId,
+        threadTitle: target.threadTitle,
+        reused: target.reused,
+        assistantText: '',
+        status: 'running',
+        suggestedExpert: target.suggestedExpert,
+        routeReason: target.reason,
+        attachments,
       });
       dispatch({
         type: 'routeNotice',
@@ -1855,6 +2260,7 @@ export default function ThreadScreen() {
       setMainRouting(false);
       const mainThreadId = threadRef.current ?? existingThreadId ?? undefined;
       let sawError = false;
+      let partialText = '';
       const result = await runExpertTurn({
         baseUrl,
         token: () => tokenRef.current,
@@ -1875,6 +2281,17 @@ export default function ThreadScreen() {
           if (frame.type === 'error') {
             sawError = true;
           }
+          if (frame.type === 'token' && typeof frame.content === 'string') {
+            partialText += frame.content;
+            const nowMs = Date.now();
+            if (nowMs - partialPersistAtRef.current > 2000) {
+              partialPersistAtRef.current = nowMs;
+              const running = mainTranscriptRef.current.find(row => row.id === entryId);
+              if (running?.status === 'running') {
+                updateMainEntry({ ...running, assistantText: partialText }, false);
+              }
+            }
+          }
           handleFrame(mainThreadId ? { ...frame, thread_id: mainThreadId } : frame);
         },
       });
@@ -1893,12 +2310,11 @@ export default function ThreadScreen() {
         threadTitle: result.threadTitle?.trim() || target.threadTitle || text.slice(0, 40),
         reused: target.reused,
         assistantText: result.text,
-        status: result.failed && !result.text ? 'failed' : 'done',
+        status: result.hitlPaused ? 'waiting' : result.failed && !result.text ? 'failed' : 'done',
         suggestedExpert: target.suggestedExpert,
         routeReason: target.reason,
       };
       mainTranscriptRef.current = appendMainChatEntry(mainTranscriptRef.current, entry);
-      saveMainChatTranscript(scope, mainTranscriptRef.current);
       recordRoutedExchangeInIndex(scope, {
         agentId: entry.agentId,
         threadId: entry.threadId,
@@ -1910,12 +2326,10 @@ export default function ThreadScreen() {
       if (!result.hitlPaused && !result.cancelled) {
         flashMainAvatar(result.failed && !result.text ? 'error' : 'done');
       }
-      if (result.hitlPaused) {
-        savePendingRouted(scope, routedRef.current);
-      } else {
+      if (!result.hitlPaused) {
         routedRef.current = null;
-        savePendingRouted(scope, null);
       }
+      persistMainStateRef.current();
       if (result.cancelled) {
         dispatch({
           type: 'stopTimedOut',
@@ -1934,6 +2348,14 @@ export default function ThreadScreen() {
         });
       }
     } catch {
+      const waiting = mainTranscriptRef.current.find(row => row.id === entryId);
+      if (waiting && waiting.status !== 'done') {
+        updateMainEntry({
+          ...waiting,
+          status: 'failed',
+          assistantText: waiting.assistantText || stringsRef.current.mainChat.routeFailed,
+        });
+      }
       lastFailedRouteRef.current = {
         text,
         pinned: opts?.pinned ?? null,
@@ -1970,6 +2392,14 @@ export default function ThreadScreen() {
         }
         const fallback = resolveDefaultExpert(agents, chatPreferences.mainChatExpertId);
         if (fallback) {
+          const changed = defaultExpertIdRef.current !== fallback.agent_id;
+          defaultExpertIdRef.current = fallback.agent_id;
+          if (changed) {
+            // Data thread lives on the default expert: re-merge + re-backup
+            // under the new owner in the background.
+            void refreshMainFromServerRef.current();
+            persistMainStateRef.current();
+          }
           setMainExecutor(
             prev =>
               prev ?? {
@@ -2071,6 +2501,10 @@ export default function ThreadScreen() {
     const active = activeRouteRef.current;
     if (correction && !attachments?.length && active?.phase === 'routing') {
       active.corrections.push(text);
+      const waiting = mainTranscriptRef.current.find(row => row.id === active.entryId);
+      if (waiting) {
+        updateMainEntry({ ...waiting, userText: `${waiting.userText}\n${text}`, correction: true });
+      }
       dispatch({ type: 'userSend', text, at: stampSend() });
       askPermissionInContext();
       return;
@@ -2352,11 +2786,10 @@ export default function ThreadScreen() {
               ? { ...entry, assistantText: reply.text, status: 'done' as const }
               : entry,
           );
-          saveMainChatTranscript(cacheScope(baseUrl, user.id), mainTranscriptRef.current);
           if (!chatRef.current.hitl) {
             routedRef.current = null;
-            savePendingRouted(cacheScope(baseUrl, user.id), null);
           }
+          persistMainStateRef.current();
         }
       } catch {
         // Unmount aborts silently; a timeout or network error surfaces.

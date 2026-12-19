@@ -74,7 +74,11 @@ import {
   useTokens,
 } from '@/theme';
 import { remoteExpertTag } from '@/utils/remote-expert';
-import { MAIN_CHAT_ROUTER_THREAD_TITLE, MAIN_CHAT_THREAD_TITLE } from '@/core/main-chat';
+import {
+  MAIN_CHAT_DATA_THREAD_TITLE,
+  MAIN_CHAT_ROUTER_THREAD_TITLE,
+  MAIN_CHAT_THREAD_TITLE,
+} from '@/core/main-chat';
 import { useChatPreferencesStore } from '@/store/chat-preferences-store';
 
 /** A touch that travels further than this (pt) is a drag, not a tap. */
@@ -281,7 +285,8 @@ export function AppDrawer({
           items: group.items.filter(
             item =>
               item.title !== MAIN_CHAT_THREAD_TITLE &&
-              item.title !== MAIN_CHAT_ROUTER_THREAD_TITLE,
+              item.title !== MAIN_CHAT_ROUTER_THREAD_TITLE &&
+              item.title !== MAIN_CHAT_DATA_THREAD_TITLE,
           ),
         }))
         .filter(group => group.items.length > 0 || group.threadsLoaded !== true),

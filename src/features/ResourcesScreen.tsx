@@ -33,7 +33,11 @@ import {
   type ResourceItem,
 } from '@/core/resources';
 import { cacheScope } from '@/core/data-cache';
-import { MAIN_CHAT_ROUTER_THREAD_TITLE, MAIN_CHAT_THREAD_TITLE } from '@/core/main-chat';
+import {
+  MAIN_CHAT_DATA_THREAD_TITLE,
+  MAIN_CHAT_ROUTER_THREAD_TITLE,
+  MAIN_CHAT_THREAD_TITLE,
+} from '@/core/main-chat';
 import { useAppShell } from '@/features/app-shell';
 import { readDataCache, writeDataCache } from '@/platform/data-cache';
 import { useAuth } from '@/features/auth';
@@ -135,7 +139,11 @@ export function ResourcesScreen() {
       // scanning them wastes history calls and would label rows 主聊.
       const scannable = threads.filter(thread => {
         const title = thread.title.trim();
-        return title !== MAIN_CHAT_THREAD_TITLE && title !== MAIN_CHAT_ROUTER_THREAD_TITLE;
+        return (
+          title !== MAIN_CHAT_THREAD_TITLE &&
+          title !== MAIN_CHAT_ROUTER_THREAD_TITLE &&
+          title !== MAIN_CHAT_DATA_THREAD_TITLE
+        );
       });
       for (const thread of scannable.slice(0, 30)) {
         attempts += 1;

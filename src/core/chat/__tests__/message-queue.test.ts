@@ -259,7 +259,11 @@ describe('queue persistence', () => {
   it('round-trips text and attachments', () => {
     const items = [
       { id: 'q-1', text: 'hello' },
-      { id: 'q-2', text: '', attachments: [{ type: 'image' as const, workspace_path: 'inbound/a.png' }] },
+      {
+        id: 'q-2',
+        text: '',
+        attachments: [{ type: 'image' as const, workspace_path: 'inbound/a.png' }],
+      },
     ];
     const parsed = parseMessageQueue(serializeMessageQueue(items));
     expect(parsed.map(i => i.text)).toEqual(['hello', '']);
@@ -330,6 +334,27 @@ describe('main-chat correction queueing', () => {
     expect(restored[0].correction).toBe(true);
     expect(restored[0].pinned).toEqual(pin);
     expect(restored[0].at).toBe(123);
+  });
+  it('preserves ids and correction links, and restore does not reorder', () => {
+    const state = run([
+      { type: 'enqueue', text: '任务 A' },
+      { type: 'enqueue', text: '新话题 B' },
+    ]);
+    const aId = state.items[0].id;
+    const withCorrection = reduceMessageQueue(state, {
+      type: 'enqueue',
+      text: '改一下 A',
+      correction: true,
+      correctsId: aId,
+    });
+    const restored = parseMessageQueue(serializeMessageQueue(withCorrection.items));
+    expect(restored.map(i => i.id)).toEqual(withCorrection.items.map(i => i.id));
+    expect(restored[1].correctsId).toBe(aId);
+    const revived = reduceMessageQueue(initialMessageQueueState(), {
+      type: 'restore',
+      items: restored,
+    });
+    expect(revived.items.map(i => i.text)).toEqual(['任务 A', '改一下 A', '新话题 B']);
   });
   it('main-chat drain ignores the main link but still serializes on busy/turnOpen', () => {
     const state = run([{ type: 'enqueue', text: 'a' }]);

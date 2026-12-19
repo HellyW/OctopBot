@@ -12,9 +12,11 @@
  * history, so the client keeps its own record).
  */
 
+import type { TurnAttachment } from './api/types';
+import { decodeUtf8 } from './api/utf8';
 import type { ChatTurn, SuggestedExpert } from './chat/turn-reducer';
 
-export type { SuggestedExpert };
+export type { SuggestedExpert, TurnAttachment };
 
 /** One existing conversation the router may reuse. */
 export interface RouteCandidateThread {
@@ -68,6 +70,14 @@ export const ROUTE_CANDIDATE_THREADS_PER_EXPERT = 12;
  * so the main chat has a stable identity in the drawer and deep links.
  */
 export const MAIN_CHAT_THREAD_TITLE = '主聊';
+
+/**
+ * Title of the dedicated data thread on the default expert. It carries only
+ * main-chat state snapshot messages (see the snapshot section below) so the
+ * main-chat record syncs across devices through server history; it is not a
+ * conversation and must be filtered out of drawer/routing surfaces.
+ */
+export const MAIN_CHAT_DATA_THREAD_TITLE = '主聊数据';
 
 /** Title of the throwaway classification thread (deleted after each route). */
 export const MAIN_CHAT_ROUTER_THREAD_TITLE = '主聊路由';
@@ -370,12 +380,29 @@ export function heuristicRoute(
 // Main-chat transcript (client-side record of routed exchanges)
 // ---------------------------------------------------------------------------
 
+/**
+ * Lifecycle of one routed exchange. `routing` = being classified, no expert
+ * chosen yet (`agentId`/`threadId` may still be empty strings); `waiting` =
+ * accepted but not yet forwarded (queued behind the running exchange; the
+ * route may likewise still be empty); `running` = forwarded to the expert,
+ * reply streaming or paused (e.g. HITL) — always has agent + thread;
+ * `done` / `failed` are terminal. Records written before the in-flight
+ * states existed only ever carry the terminal pair.
+ */
+export type MainChatEntryStatus = 'routing' | 'waiting' | 'running' | 'done' | 'failed';
+
 /** One routed exchange as recorded locally for the main-chat history. */
 export interface MainChatEntry {
   id: string;
   /** Epoch ms the user sent the message. */
   at: number;
   userText: string;
+  /**
+   * Files/images sent with the message. Load-bearing while routing/waiting:
+   * the message has not reached any expert yet, so a restart or a sync to
+   * another device must be able to re-forward it with its attachments.
+   */
+  attachments?: TurnAttachment[];
   agentId: string;
   agentName: string;
   /** Expert avatar at route time, so the label survives roster changes. */
@@ -387,7 +414,7 @@ export interface MainChatEntry {
   /** True when an existing conversation was reused, false for a new one. */
   reused: boolean;
   assistantText: string;
-  status: 'done' | 'failed';
+  status: MainChatEntryStatus;
   /** The message corrected / supplemented the previous one (same thread). */
   correction?: boolean;
   suggestedExpert?: SuggestedExpert | null;
@@ -415,8 +442,50 @@ function isEntry(value: unknown): value is MainChatEntry {
     typeof entry.threadTitle === 'string' &&
     typeof entry.reused === 'boolean' &&
     typeof entry.assistantText === 'string' &&
-    (entry.status === 'done' || entry.status === 'failed')
+    (entry.status === 'done' ||
+      entry.status === 'failed' ||
+      entry.status === 'running' ||
+      entry.status === 'waiting' ||
+      entry.status === 'routing') &&
+    // In-flight pre-route states may not know their expert/thread yet;
+    // anything that has been forwarded (or finished) must name both.
+    (entry.status === 'routing' ||
+      entry.status === 'waiting' ||
+      (entry.agentId.length > 0 && entry.threadId.length > 0))
   );
+}
+
+/**
+ * Sanitizes stored attachments: only rows with a usable `workspace_path`
+ * survive (that path is what re-forwarding needs); optional string fields
+ * pass through capped, anything else drops. Undefined when none survive.
+ */
+function parseAttachments(raw: unknown): TurnAttachment[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const attachments: TurnAttachment[] = [];
+  for (const item of raw.slice(0, 20)) {
+    if (typeof item !== 'object' || item === null) {
+      continue;
+    }
+    const record = item as Record<string, unknown>;
+    if (typeof record.workspace_path !== 'string' || !record.workspace_path) {
+      continue;
+    }
+    const attachment: TurnAttachment = {
+      type: record.type === 'image' ? 'image' : 'file',
+      workspace_path: record.workspace_path.slice(0, 1000),
+    };
+    for (const field of ['filename', 'media_type', 'url', 'local_uri'] as const) {
+      const value = record[field];
+      if (typeof value === 'string' && value) {
+        attachment[field] = value.slice(0, 1000);
+      }
+    }
+    attachments.push(attachment);
+  }
+  return attachments.length > 0 ? attachments : undefined;
 }
 
 /** Tolerant read of the stored transcript; malformed rows drop out. */
@@ -431,6 +500,7 @@ export function parseMainChatTranscript(raw: unknown): MainChatEntry[] {
     byId.set(entry.id, {
       ...entry,
       userText: entry.userText.slice(0, 4000),
+      attachments: parseAttachments(entry.attachments),
       agentName: entry.agentName.slice(0, 60),
       threadTitle: entry.threadTitle.slice(0, 120),
       assistantText: entry.assistantText.slice(0, 20000),
@@ -466,6 +536,7 @@ export function appendMainChatEntry(
  */
 export function recentRouteContext(entries: MainChatEntry[], limit = 5): string[] {
   return entries
+    .filter(entry => entry.agentId && entry.threadId)
     .slice(-limit)
     .map(
       entry =>
@@ -477,26 +548,40 @@ export function recentRouteContext(entries: MainChatEntry[], limit = 5): string[
 export function mainChatEntriesToTurns(entries: MainChatEntry[]): ChatTurn[] {
   const turns: ChatTurn[] = [];
   for (const entry of entries) {
-    turns.push({ kind: 'user', id: `${entry.id}-u`, text: entry.userText, at: entry.at });
     turns.push({
-      kind: 'route',
-      id: `${entry.id}-r`,
-      agentId: entry.agentId,
-      agentName: entry.agentName,
-      iconName: entry.iconName ?? null,
-      iconUrl: entry.iconUrl ?? null,
-      color: entry.color ?? null,
-      threadId: entry.threadId,
-      threadTitle: entry.threadTitle,
-      reused: entry.reused,
-      suggestedExpert: entry.suggestedExpert ?? null,
-      correction: entry.correction === true,
-      routeReason: entry.routeReason ?? null,
+      kind: 'user',
+      id: `${entry.id}-u`,
+      text: entry.userText,
+      ...(entry.attachments?.length ? { attachments: entry.attachments } : {}),
       at: entry.at,
     });
+    // A routing/waiting entry may not have an expert/thread yet: user turn
+    // only, no route chip pointing nowhere.
+    if (entry.agentId && entry.threadId) {
+      turns.push({
+        kind: 'route',
+        id: `${entry.id}-r`,
+        agentId: entry.agentId,
+        agentName: entry.agentName,
+        iconName: entry.iconName ?? null,
+        iconUrl: entry.iconUrl ?? null,
+        color: entry.color ?? null,
+        threadId: entry.threadId,
+        threadTitle: entry.threadTitle,
+        reused: entry.reused,
+        suggestedExpert: entry.suggestedExpert ?? null,
+        correction: entry.correction === true,
+        routeReason: entry.routeReason ?? null,
+        at: entry.at,
+      });
+    }
     if (entry.status === 'failed') {
       turns.push({ kind: 'error', id: `${entry.id}-e`, text: entry.assistantText });
     } else if (entry.assistantText) {
+      // done, or waiting/running with a partial reply already recorded:
+      // show exactly the text that exists. A waiting/running entry with no
+      // reply yet renders as user + route chip only — never a placeholder
+      // assistant turn the expert has not produced.
       turns.push({
         kind: 'assistant',
         id: `${entry.id}-a`,
@@ -506,6 +591,538 @@ export function mainChatEntriesToTurns(entries: MainChatEntry[]): ChatTurn[] {
     }
   }
   return turns;
+}
+
+// ---------------------------------------------------------------------------
+// Main-chat data snapshot (cross-device sync through a dedicated data thread)
+// ---------------------------------------------------------------------------
+
+/**
+ * The main-chat record lives only on the client, so a second device (or a
+ * reinstall) starts with an empty main chat. To sync it without a server
+ * change, the client periodically writes a snapshot of its main-chat state
+ * as one message in the dedicated data thread ({@link MAIN_CHAT_DATA_THREAD_TITLE})
+ * on the default expert; any client can read that thread's history, extract
+ * the newest snapshot and merge it with its local state. This section is
+ * the pure logic for that: the snapshot shape, its wire encoding (marker +
+ * base64 of UTF-8 JSON, so the payload survives history text extraction
+ * untouched and is trivially recognisable/filterable), extraction from
+ * history texts, merging, and trimming to a sync size budget.
+ */
+
+/** Who is executing right now, as the main-chat header/avatar shows it. */
+export interface MainChatSnapshotExecutor {
+  name: string;
+  iconName: string | null;
+  iconUrl: string | null;
+  color: string | null;
+}
+
+/** A HITL-paused routed turn awaiting an answer on its assigned expert. */
+export interface MainChatSnapshotPendingRouted {
+  agentId: string;
+  threadId: string;
+  entryId: string;
+}
+
+/** Reference to a thread on an expert (e.g. the main-chat thread itself). */
+export interface MainChatThreadRef {
+  agentId: string;
+  threadId: string;
+}
+
+/** A point-in-time copy of everything the main chat needs to restore. */
+export interface MainChatSnapshot {
+  version: 1;
+  /** Epoch ms the snapshot was taken. Primary freshness signal when merging. */
+  updatedAt: number;
+  /**
+   * Monotonic per-writer counter, when the writer keeps one. Breaks
+   * `updatedAt` ties (same-millisecond writes, clock skew) in merge/extract.
+   */
+  revision?: number;
+  entries: MainChatEntry[];
+  /**
+   * Queued-but-unsent main-chat messages. The item shape belongs to the
+   * message-queue module, so items stay `unknown` here and the caller
+   * validates them (e.g. via its queue parser) after a decode.
+   */
+  queue: unknown[];
+  /** Executing expert for the header/avatar, or null when idle. */
+  executor: MainChatSnapshotExecutor | null;
+  /** Route corrections pin to, restored across devices/restarts. */
+  lastPinned: PinnedRoute | null;
+  pendingRouted: MainChatSnapshotPendingRouted | null;
+  /** The dedicated main-chat thread, so other devices adopt the same one. */
+  mainThread: MainChatThreadRef | null;
+}
+
+/** Current (and only) snapshot format version. */
+export const MAIN_CHAT_SNAPSHOT_VERSION = 1;
+
+/**
+ * Prefix of a snapshot message in the data thread, followed by a newline and
+ * the base64 payload. Distinctive enough that no human/model text collides,
+ * and versioned so a future format can coexist in the same thread history.
+ */
+export const MAIN_CHAT_SNAPSHOT_MARKER = 'OCTOPBOT_MAIN_CHAT_STATE_V1';
+
+/** Builds a snapshot with the current version and empty-state defaults. */
+export function createMainChatSnapshot(
+  input: Partial<Omit<MainChatSnapshot, 'version'>> & Pick<MainChatSnapshot, 'entries'>,
+): MainChatSnapshot {
+  return {
+    version: MAIN_CHAT_SNAPSHOT_VERSION,
+    updatedAt: input.updatedAt ?? Date.now(),
+    ...(input.revision !== undefined ? { revision: input.revision } : {}),
+    entries: input.entries,
+    queue: input.queue ?? [],
+    executor: input.executor ?? null,
+    lastPinned: input.lastPinned ?? null,
+    pendingRouted: input.pendingRouted ?? null,
+    mainThread: input.mainThread ?? null,
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function parsePinnedRoute(value: unknown): PinnedRoute | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const { agentId, agentName, threadId, threadTitle } = value;
+  return typeof agentId === 'string' &&
+    agentId &&
+    typeof agentName === 'string' &&
+    typeof threadId === 'string' &&
+    threadId &&
+    typeof threadTitle === 'string'
+    ? { agentId, agentName, threadId, threadTitle }
+    : null;
+}
+
+function parseSnapshotExecutor(value: unknown): MainChatSnapshotExecutor | null {
+  if (!isRecord(value) || typeof value.name !== 'string' || !value.name) {
+    return null;
+  }
+  const nullable = (field: unknown): string | null => (typeof field === 'string' ? field : null);
+  return {
+    name: value.name.slice(0, 60),
+    iconName: nullable(value.iconName),
+    iconUrl: nullable(value.iconUrl),
+    color: nullable(value.color),
+  };
+}
+
+function parsePendingRouted(value: unknown): MainChatSnapshotPendingRouted | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const { agentId, threadId, entryId } = value;
+  return typeof agentId === 'string' &&
+    agentId &&
+    typeof threadId === 'string' &&
+    threadId &&
+    typeof entryId === 'string' &&
+    entryId
+    ? { agentId, threadId, entryId }
+    : null;
+}
+
+function parseThreadRef(value: unknown): MainChatThreadRef | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const { agentId, threadId } = value;
+  return typeof agentId === 'string' && agentId && typeof threadId === 'string' && threadId
+    ? { agentId, threadId }
+    : null;
+}
+
+/**
+ * Tolerant read of an already-parsed snapshot value (local cache, or the
+ * JSON inside a snapshot message). Returns null when the value is not a
+ * v1 snapshot: not an object, `version` not 1, no usable `updatedAt`, or
+ * `entries` not an array. Everything else degrades to its empty state
+ * instead of failing the whole snapshot: malformed entries drop out (same
+ * caps as the local transcript), a non-array `queue` becomes `[]`, and
+ * malformed executor/pin/pending/main-thread values become null. Queue
+ * items pass through untouched for the caller to validate.
+ */
+export function parseMainChatSnapshot(raw: unknown): MainChatSnapshot | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  if (
+    raw.version !== MAIN_CHAT_SNAPSHOT_VERSION ||
+    typeof raw.updatedAt !== 'number' ||
+    !Number.isFinite(raw.updatedAt) ||
+    raw.updatedAt <= 0 ||
+    !Array.isArray(raw.entries)
+  ) {
+    return null;
+  }
+  const snapshot: MainChatSnapshot = {
+    version: MAIN_CHAT_SNAPSHOT_VERSION,
+    updatedAt: raw.updatedAt,
+    entries: parseMainChatTranscript(raw.entries),
+    queue: Array.isArray(raw.queue) ? raw.queue : [],
+    executor: parseSnapshotExecutor(raw.executor),
+    lastPinned: parsePinnedRoute(raw.lastPinned),
+    pendingRouted: parsePendingRouted(raw.pendingRouted),
+    mainThread: parseThreadRef(raw.mainThread),
+  };
+  if (typeof raw.revision === 'number' && Number.isFinite(raw.revision) && raw.revision >= 0) {
+    snapshot.revision = raw.revision;
+  }
+  return snapshot;
+}
+
+// --- Wire encoding: marker + base64(UTF-8(JSON)) ---------------------------
+// React Native/Hermes has no Buffer and no TextEncoder, so UTF-8 encoding
+// and base64 are pure TS here. UTF-8 *decoding* reuses the repo's existing
+// decodeUtf8; base64 decoding is local and strict (the clipboard helper
+// silently skips invalid characters, which would let a corrupt payload
+// decode into different bytes instead of failing).
+
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/** Upper bound on a snapshot payload; far above the capped transcript size. */
+const MAIN_CHAT_SNAPSHOT_MAX_PAYLOAD_CHARS = 16 * 1024 * 1024;
+
+function encodeUtf8(text: string): Uint8Array {
+  const bytes: number[] = [];
+  for (const char of text) {
+    let cp = char.codePointAt(0) ?? 0xfffd;
+    // Lone surrogates have no UTF-8 form; TextEncoder replaces them too.
+    if (cp >= 0xd800 && cp <= 0xdfff) {
+      cp = 0xfffd;
+    }
+    if (cp < 0x80) {
+      bytes.push(cp);
+    } else if (cp < 0x800) {
+      bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+    } else if (cp < 0x10000) {
+      bytes.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    } else {
+      bytes.push(
+        0xf0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3f),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f),
+      );
+    }
+  }
+  return Uint8Array.from(bytes);
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = bytes[i + 1];
+    const c = bytes[i + 2];
+    out += BASE64_ALPHABET[a >> 2];
+    out += BASE64_ALPHABET[((a & 0x03) << 4) | ((b ?? 0) >> 4)];
+    out += b === undefined ? '=' : BASE64_ALPHABET[((b & 0x0f) << 2) | ((c ?? 0) >> 6)];
+    out += c === undefined ? '=' : BASE64_ALPHABET[c & 0x3f];
+  }
+  return out;
+}
+
+/** Strict base64 decode: null on any invalid character or padding. */
+function decodeBase64Strict(payload: string): Uint8Array | null {
+  if (payload.length === 0 || payload.length % 4 !== 0) {
+    return null;
+  }
+  const padding = payload.endsWith('==') ? 2 : payload.endsWith('=') ? 1 : 0;
+  const bytes = new Uint8Array((payload.length / 4) * 3 - padding);
+  let offset = 0;
+  for (let i = 0; i < payload.length; i += 4) {
+    let value = 0;
+    for (let j = 0; j < 4; j += 1) {
+      const char = payload[i + j];
+      if (char === '=') {
+        // Padding only in the final group, only in its last two slots.
+        if (i + 4 !== payload.length || j < 4 - padding) {
+          return null;
+        }
+        value <<= 6;
+      } else {
+        const sextet = BASE64_ALPHABET.indexOf(char);
+        if (sextet < 0) {
+          return null;
+        }
+        value = (value << 6) | sextet;
+      }
+    }
+    if (offset < bytes.length) bytes[offset++] = (value >> 16) & 0xff;
+    if (offset < bytes.length) bytes[offset++] = (value >> 8) & 0xff;
+    if (offset < bytes.length) bytes[offset++] = value & 0xff;
+  }
+  return bytes;
+}
+
+/**
+ * Encodes a snapshot as the data-thread message text:
+ * `MAIN_CHAT_SNAPSHOT_MARKER + '\n' + base64(UTF-8(JSON))`.
+ */
+export function encodeMainChatSnapshotMessage(snapshot: MainChatSnapshot): string {
+  return `${MAIN_CHAT_SNAPSHOT_MARKER}\n${encodeBase64(encodeUtf8(JSON.stringify(snapshot)))}`;
+}
+
+/**
+ * True when a history text is a snapshot message (marker at the start,
+ * ignoring leading whitespace) — for filtering data messages out of any
+ * human-facing rendering of the data thread.
+ */
+export function isMainChatSnapshotMessage(text: string): boolean {
+  return text.trimStart().startsWith(MAIN_CHAT_SNAPSHOT_MARKER);
+}
+
+/**
+ * Decodes a snapshot message back to a snapshot, or null when the text is
+ * not a valid snapshot message: no marker, a corrupt/oversized payload,
+ * non-JSON content, or a snapshot {@link parseMainChatSnapshot} rejects.
+ * Tolerates whitespace/newlines inside the payload (history extraction may
+ * wrap long lines) and text after the payload.
+ */
+export function decodeMainChatSnapshotMessage(text: string): MainChatSnapshot | null {
+  const markerAt = text.indexOf(MAIN_CHAT_SNAPSHOT_MARKER);
+  if (markerAt < 0) {
+    return null;
+  }
+  const rest = text.slice(markerAt + MAIN_CHAT_SNAPSHOT_MARKER.length).replace(/\s+/g, '');
+  const match = /^[A-Za-z0-9+/]+={0,2}/.exec(rest);
+  if (!match || match[0].length > MAIN_CHAT_SNAPSHOT_MAX_PAYLOAD_CHARS) {
+    return null;
+  }
+  const bytes = decodeBase64Strict(match[0]);
+  if (!bytes) {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(decodeUtf8(bytes));
+  } catch {
+    return null;
+  }
+  return parseMainChatSnapshot(parsed);
+}
+
+/**
+ * The newest valid snapshot among data-thread history texts (any order;
+ * non-snapshot and corrupt texts are skipped). "Newest" is by `updatedAt`,
+ * then `revision`, then later position in the list — so a replayed or
+ * out-of-order older snapshot never shadows a fresher one, and equal
+ * snapshots resolve to the last copy in history.
+ */
+export function extractMainChatSnapshot(
+  texts: readonly (string | null | undefined)[],
+): MainChatSnapshot | null {
+  let best: MainChatSnapshot | null = null;
+  for (const text of texts) {
+    if (!text) {
+      continue;
+    }
+    const snapshot = decodeMainChatSnapshotMessage(text);
+    if (!snapshot) {
+      continue;
+    }
+    if (
+      !best ||
+      snapshot.updatedAt > best.updatedAt ||
+      (snapshot.updatedAt === best.updatedAt && (snapshot.revision ?? -1) >= (best.revision ?? -1))
+    ) {
+      best = snapshot;
+    }
+  }
+  return best;
+}
+
+// --- Merging ----------------------------------------------------------------
+
+const STATUS_RANK: Record<MainChatEntryStatus, number> = {
+  routing: 0,
+  waiting: 1,
+  running: 2,
+  failed: 3,
+  done: 4,
+};
+
+function isTerminal(entry: MainChatEntry): boolean {
+  return entry.status === 'done' || entry.status === 'failed';
+}
+
+/**
+ * Picks the surviving copy of one exchange seen in two states. A terminal
+ * copy (done/failed) always beats an in-flight one — the reply finished
+ * somewhere, even if this device last saw it mid-flight. Within the same
+ * class the longer assistant text wins (more of the reply survived);
+ * remaining ties go to the further-along status
+ * (done > failed > running > waiting > routing), then the later `at`,
+ * then `b`. Route/label fields the winner lacks (an unrouted copy has no
+ * expert yet) are filled from the loser, so merging never loses a route
+ * reason/avatar the other copy had.
+ */
+function mergeEntryPair(a: MainChatEntry, b: MainChatEntry): MainChatEntry {
+  const compare = (x: MainChatEntry, y: MainChatEntry): number =>
+    Number(isTerminal(x)) - Number(isTerminal(y)) ||
+    x.assistantText.length - y.assistantText.length ||
+    STATUS_RANK[x.status] - STATUS_RANK[y.status] ||
+    x.at - y.at;
+  const [winner, loser] = compare(a, b) > 0 ? [a, b] : [b, a];
+  const routed = winner.agentId && winner.threadId ? winner : loser;
+  return {
+    ...winner,
+    attachments: winner.attachments?.length ? winner.attachments : loser.attachments,
+    agentId: routed.agentId,
+    agentName: routed.agentName,
+    threadId: routed.threadId,
+    threadTitle: routed.threadTitle,
+    reused: routed.reused,
+    iconName: winner.iconName ?? loser.iconName ?? null,
+    iconUrl: winner.iconUrl ?? loser.iconUrl ?? null,
+    color: winner.color ?? loser.color ?? null,
+    routeReason: winner.routeReason ?? loser.routeReason ?? null,
+    suggestedExpert: winner.suggestedExpert ?? loser.suggestedExpert ?? null,
+    correction: winner.correction === true || loser.correction === true,
+  };
+}
+
+/**
+ * Unions two entry lists by id (see {@link mergeEntryPair} for conflicts),
+ * oldest first, capped at the newest {@link MAIN_CHAT_TRANSCRIPT_LIMIT}.
+ * Neither input is mutated.
+ */
+export function mergeMainChatEntries(
+  a: readonly MainChatEntry[],
+  b: readonly MainChatEntry[],
+): MainChatEntry[] {
+  const byId = new Map<string, MainChatEntry>();
+  for (const entry of [...a, ...b]) {
+    const existing = byId.get(entry.id);
+    byId.set(entry.id, existing ? mergeEntryPair(existing, entry) : entry);
+  }
+  return [...byId.values()].sort((x, y) => x.at - y.at).slice(-MAIN_CHAT_TRANSCRIPT_LIMIT);
+}
+
+/**
+ * Merges two snapshots into one that loses nothing either side knew:
+ * entries union by id; the fresher snapshot (higher `updatedAt`, then
+ * higher `revision`, then `b`) supplies `queue` / `executor` /
+ * `lastPinned` / `pendingRouted` / `mainThread` wholesale — they are
+ * current-state fields, so the fresher copy is the truth even when it is
+ * empty/null (queue drained, executor idle, pin cleared). `updatedAt`
+ * takes the max; `revision` takes the max of the defined revisions and
+ * stays absent when neither side has one.
+ */
+export function mergeMainChatSnapshots(a: MainChatSnapshot, b: MainChatSnapshot): MainChatSnapshot {
+  const fresher =
+    a.updatedAt !== b.updatedAt
+      ? a.updatedAt > b.updatedAt
+        ? a
+        : b
+      : (a.revision ?? -1) > (b.revision ?? -1)
+        ? a
+        : b;
+  const merged: MainChatSnapshot = {
+    version: MAIN_CHAT_SNAPSHOT_VERSION,
+    updatedAt: Math.max(a.updatedAt, b.updatedAt),
+    entries: mergeMainChatEntries(a.entries, b.entries),
+    queue: fresher.queue,
+    executor: fresher.executor,
+    lastPinned: fresher.lastPinned,
+    pendingRouted: fresher.pendingRouted,
+    mainThread: fresher.mainThread,
+  };
+  const revisions = [a.revision, b.revision].filter(
+    (revision): revision is number => revision !== undefined,
+  );
+  if (revisions.length > 0) {
+    merged.revision = Math.max(...revisions);
+  }
+  return merged;
+}
+
+// --- Trimming for sync --------------------------------------------------------
+
+/**
+ * Default encoded-size budget for one snapshot message. The transcript caps
+ * (200 entries × 20k-char answers) can encode to several MB — far more than
+ * one history message should carry — so writers trim before sending.
+ */
+export const MAIN_CHAT_SNAPSHOT_SYNC_MAX_CHARS = 100_000;
+
+/** Encoded length of one JSON value inside the base64 payload, approx. */
+function encodedJsonChars(value: unknown): number {
+  return Math.ceil((encodeUtf8(JSON.stringify(value) ?? 'null').length * 4) / 3) + 1;
+}
+
+/**
+ * Shrinks a snapshot until its encoded message fits `maxChars`, losing the
+ * least valuable data first: oldest entries drop first (the newest
+ * exchanges are the ones another device needs; dropped history still lives
+ * in the experts' own threads, and a later merge with an untrimmed copy
+ * restores it). If the newest entry alone overflows, its assistant text
+ * (then user text) is truncated — merge prefers the longer copy, so an
+ * untrimmed device wins the full text back. Queue items are unsent user
+ * messages, so they are only dropped (oldest first) once entries are gone
+ * and the message still overflows. `updatedAt`/`revision` and the small
+ * state fields are always kept. Returns the input unchanged when it
+ * already fits; never mutates the input.
+ */
+export function trimMainChatSnapshotForSync(
+  snapshot: MainChatSnapshot,
+  maxChars: number = MAIN_CHAT_SNAPSHOT_SYNC_MAX_CHARS,
+): MainChatSnapshot {
+  if (encodeMainChatSnapshotMessage(snapshot).length <= maxChars) {
+    return snapshot;
+  }
+  const overhead = encodeMainChatSnapshotMessage({ ...snapshot, entries: [], queue: [] }).length;
+  const budget = maxChars - overhead;
+  const queue = [...snapshot.queue];
+  const queueSizes = queue.map(encodedJsonChars);
+  const entries = [...snapshot.entries];
+  const entrySizes = entries.map(encodedJsonChars);
+  let used =
+    entrySizes.reduce((sum, size) => sum + size, 0) + queueSizes.reduce((s, n) => s + n, 0);
+  // Drop oldest entries until the estimate fits (keep at least the newest).
+  while (entries.length > 1 && used > budget) {
+    used -= entrySizes.shift() ?? 0;
+    entries.shift();
+  }
+  let trimmed: MainChatSnapshot = { ...snapshot, entries, queue };
+  // The estimate is approximate; verify against the real encoding and keep
+  // shedding oldest entries, then truncating the last entry's texts.
+  while (encodeMainChatSnapshotMessage(trimmed).length > maxChars && trimmed.entries.length > 1) {
+    trimmed = { ...trimmed, entries: trimmed.entries.slice(1) };
+  }
+  if (encodeMainChatSnapshotMessage(trimmed).length > maxChars && trimmed.entries.length === 1) {
+    const only = { ...trimmed.entries[0] };
+    for (const field of ['assistantText', 'userText'] as const) {
+      while (
+        encodeMainChatSnapshotMessage({ ...trimmed, entries: [only] }).length > maxChars &&
+        only[field].length > 0
+      ) {
+        only[field] = only[field].slice(0, Math.floor(only[field].length / 2));
+      }
+    }
+    trimmed = { ...trimmed, entries: [only] };
+  }
+  while (encodeMainChatSnapshotMessage(trimmed).length > maxChars && trimmed.entries.length > 0) {
+    trimmed = { ...trimmed, entries: [] };
+  }
+  while (encodeMainChatSnapshotMessage(trimmed).length > maxChars && trimmed.queue.length > 0) {
+    trimmed = { ...trimmed, queue: trimmed.queue.slice(1) };
+  }
+  if (encodeMainChatSnapshotMessage(trimmed).length > maxChars) {
+    // Pathological budget: keep only the small state fields.
+    trimmed = { ...trimmed, entries: [], queue: [], executor: null };
+  }
+  return trimmed;
 }
 
 /**

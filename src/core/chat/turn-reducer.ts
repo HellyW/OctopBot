@@ -275,12 +275,12 @@ export type ChatTurnAction =
       detail?: string;
     };
 
-export function initialChatTurnState(): ChatTurnState {
+export function initialChatTurnState(seed?: Partial<ChatTurnState>): ChatTurnState {
   return {
-    threadId: null,
-    turns: [],
-    streaming: false,
-    busy: false,
+    threadId: seed?.threadId ?? null,
+    turns: seed?.turns ?? [],
+    streaming: seed?.streaming ?? false,
+    busy: seed?.busy ?? false,
     hitl: null,
     process: emptyProcessCounts(),
     trace: [],

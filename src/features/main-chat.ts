@@ -24,6 +24,7 @@ import type {
 import type { HttpClient } from '@/core/api/http';
 import { ChatSocket } from '@/core/chat/chat-socket';
 import {
+  MAIN_CHAT_DATA_THREAD_TITLE,
   MAIN_CHAT_ROUTER_THREAD_TITLE,
   MAIN_CHAT_THREAD_TITLE,
   buildRouterPrompt,
@@ -53,15 +54,52 @@ import {
   type RoutingIndex,
 } from '@/core/main-chat-index';
 import { readDataCache, writeDataCache } from '@/platform/data-cache';
+import { readDurable, writeDurable } from '@/platform/durable-store';
 
 const MAIN_THREAD_KEY = 'main-chat.thread';
 const TRANSCRIPT_KEY = 'main-chat.transcript';
 /** Classification is a short JSON reply; a slow router must not stall sends. */
 const ROUTER_TIMEOUT_MS = 25_000;
 
-interface StoredMainThread {
+export interface StoredMainThread {
   agentId: string;
   threadId: string;
+}
+
+const mainThreadMemory = new Map<string, StoredMainThread>();
+
+function rememberMainThread(scope: string | null, identity: StoredMainThread): void {
+  if (!scope) return;
+  mainThreadMemory.set(scope, identity);
+  void writeDurable(scope, MAIN_THREAD_KEY, identity);
+  void writeDataCache(scope, MAIN_THREAD_KEY, identity);
+}
+
+/**
+ * Local-only main-chat identity for cache-first entry: memory, then durable
+ * storage, then the legacy expiring cache. No network — the caller can open
+ * the main chat on the first frame and validate in the background.
+ */
+export async function loadStoredMainChatThread(
+  scope: string | null,
+): Promise<StoredMainThread | null> {
+  if (!scope) return null;
+  const memory = mainThreadMemory.get(scope);
+  if (memory) return memory;
+  const durable = await readDurable<StoredMainThread>(scope, MAIN_THREAD_KEY);
+  const stored =
+    durable?.agentId && durable.threadId
+      ? durable
+      : await readDataCache<StoredMainThread>(scope, MAIN_THREAD_KEY);
+  if (stored?.agentId && stored.threadId) {
+    mainThreadMemory.set(scope, stored);
+    return stored;
+  }
+  return null;
+}
+
+export function peekStoredMainChatThread(scope: string | null): StoredMainThread | null {
+  return scope ? (mainThreadMemory.get(scope) ?? null) : null;
 }
 
 /** The default main-chat expert: the configured one, else `main`, else first. */
@@ -109,10 +147,11 @@ async function ensureMainChatThreadInner(
 ): Promise<string> {
   const threads = new ThreadsApi(http);
   if (scope) {
-    const stored = await readDataCache<StoredMainThread>(scope, MAIN_THREAD_KEY);
+    const stored = await loadStoredMainChatThread(scope);
     if (stored && stored.agentId === agentId && stored.threadId) {
       const existing = await threads.list(agentId).catch(() => null);
       if (existing?.some(thread => thread.thread_id === stored.threadId)) {
+        rememberMainThread(scope, stored);
         return stored.threadId;
       }
       if (existing === null) {
@@ -124,8 +163,7 @@ async function ensureMainChatThreadInner(
       // instead of minting duplicates in the drawer.
       const adopted = existing.find(row => row.title?.trim() === MAIN_CHAT_THREAD_TITLE);
       if (adopted) {
-        if (scope)
-          void writeDataCache(scope, MAIN_THREAD_KEY, { agentId, threadId: adopted.thread_id });
+        rememberMainThread(scope, { agentId, threadId: adopted.thread_id });
         return adopted.thread_id;
       }
     }
@@ -134,9 +172,7 @@ async function ensureMainChatThreadInner(
   await threads
     .update(agentId, created.thread_id, { title: MAIN_CHAT_THREAD_TITLE })
     .catch(() => undefined);
-  if (scope) {
-    void writeDataCache(scope, MAIN_THREAD_KEY, { agentId, threadId: created.thread_id });
-  }
+  rememberMainThread(scope, { agentId, threadId: created.thread_id });
   return created.thread_id;
 }
 
@@ -279,7 +315,8 @@ function isIndexableThread(row: ThreadSummary, mainThreadId: string | null): boo
   return (
     row.thread_id !== mainThreadId &&
     title !== MAIN_CHAT_THREAD_TITLE &&
-    title !== MAIN_CHAT_ROUTER_THREAD_TITLE
+    title !== MAIN_CHAT_ROUTER_THREAD_TITLE &&
+    title !== MAIN_CHAT_DATA_THREAD_TITLE
   );
 }
 
@@ -534,6 +571,8 @@ export interface ExpertTurnResult {
   hitlPaused: boolean;
   failed: boolean;
   cancelled?: boolean;
+  /** Watch mode only: subscribe found no active turn (already finished). */
+  inactive?: boolean;
   errorMessage: string | null;
 }
 
@@ -560,6 +599,22 @@ export interface ExpertTurnOptions {
  * thread ids when rendering them somewhere else (the main chat).
  */
 export function runExpertTurn(options: ExpertTurnOptions): Promise<ExpertTurnResult> {
+  return expertTurn(options, true);
+}
+
+/**
+ * Subscribe-only twin of {@link runExpertTurn}: attaches to a turn already
+ * running on the expert thread (main-chat state restore after navigation /
+ * restart) without sending anything. Resolves `inactive` when the subscribe
+ * reply says no turn is active — the caller then reconciles from history.
+ */
+export function watchExpertTurn(
+  options: Omit<ExpertTurnOptions, 'text' | 'attachments' | 'turnFields'>,
+): Promise<ExpertTurnResult> {
+  return expertTurn({ ...options, text: '' }, false);
+}
+
+function expertTurn(options: ExpertTurnOptions, send: boolean): Promise<ExpertTurnResult> {
   return new Promise(resolve => {
     let text = '';
     let threadTitle: string | null = null;
@@ -599,6 +654,12 @@ export function runExpertTurn(options: ExpertTurnOptions): Promise<ExpertTurnRes
             failed: true,
             errorMessage: typeof frame.message === 'string' ? frame.message : null,
           });
+        } else if (
+          !send &&
+          frame.type === 'turn_status' &&
+          (frame as { active?: unknown }).active !== true
+        ) {
+          finish({ hitlPaused: false, failed: false, inactive: true, errorMessage: null });
         }
       },
       onStatus: status => {
@@ -642,6 +703,7 @@ export function runExpertTurn(options: ExpertTurnOptions): Promise<ExpertTurnRes
       .connect()
       .then(() => {
         if (
+          send &&
           !settled &&
           !socket.sendUserTurn({
             ...options.turnFields,
