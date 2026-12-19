@@ -53,6 +53,7 @@ import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
 import { useTabBarFootprint } from '@/platform/tab-bar';
 import { ChatInput, type ChatInputHandle } from '@/components/ChatInput';
 import { AgentAvatar } from '@/components/AgentAvatar';
+import { MainChatAvatar, type AvatarExpert } from '@/components/MainChatAvatar';
 import { AgentRuntimeBanner } from '@/components/AgentRuntimeBanner';
 import { ChatSkeleton, EmptyState } from '@/components/ListStates';
 import {
@@ -588,12 +589,9 @@ export default function ThreadScreen() {
   } | null>(null);
   const [mainRouting, setMainRouting] = useState(false);
   const [createdSuggestions, setCreatedSuggestions] = useState<ReadonlySet<string>>(new Set());
-  const [mainExecutor, setMainExecutor] = useState<{
-    name: string;
-    iconName: string | null;
-    iconUrl: string | null;
-    color: string | null;
-  } | null>(null);
+  const [mainExecutor, setMainExecutor] = useState<AvatarExpert | null>(null);
+  // The expert whose avatar the user pinned for the main chat, if any.
+  const [mainAvatarExpert, setMainAvatarExpert] = useState<AvatarExpert | null>(null);
   const routeAndSendRef = useRef<
     | ((
         text: string,
@@ -1910,12 +1908,13 @@ export default function ThreadScreen() {
     }
   };
   useEffect(() => {
-    if (!mainChat || !user || mainExecutor) return;
+    if (!mainChat || !user) return;
     let live = true;
     void fetchAgents(httpClientRef.current, user)
       .then(agents => {
+        if (!live) return;
         const fallback = resolveDefaultExpert(agents, chatPreferences.mainChatExpertId);
-        if (live && fallback) {
+        if (fallback) {
           setMainExecutor(
             prev =>
               prev ?? {
@@ -1926,13 +1925,28 @@ export default function ThreadScreen() {
               },
           );
         }
+        const choice = chatPreferences.mainChatAvatar;
+        const pinned =
+          choice.kind === 'expert'
+            ? agents.find(agent => agent.agent_id === choice.expertId)
+            : undefined;
+        setMainAvatarExpert(
+          pinned
+            ? {
+                name: pinned.name,
+                iconName: pinned.icon_name,
+                iconUrl: pinned.icon_url,
+                color: pinned.color,
+              }
+            : null,
+        );
       })
       .catch(() => undefined);
     return () => {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mainChat, user]);
+  }, [mainChat, user, chatPreferences.mainChatAvatar]);
   useEffect(() => {
     routeAndSendRef.current = (text, attachments, at, opts) => {
       void routeAndSend(text, attachments, at, opts);
@@ -3332,13 +3346,24 @@ export default function ThreadScreen() {
               testID="main-chat-status"
               style={[styles.mainStatusBar, { backgroundColor: tokens.fill }]}
             >
-              <AgentAvatar
-                name={mainExecutor?.name ?? strings.mainChat.title}
-                iconName={mainExecutor?.iconName ?? null}
-                iconUrl={mainExecutor?.iconUrl ?? null}
-                color={mainExecutor?.color ?? null}
+              <MainChatAvatar
+                choice={chatPreferences.mainChatAvatar}
+                title={strings.mainChat.title}
+                executor={mainExecutor}
+                pinnedExpert={mainAvatarExpert}
+                state={
+                  mainRouting
+                    ? 'routing'
+                    : chat.hitl && mainExecutor
+                      ? 'waiting'
+                      : chat.busy && mainExecutor
+                        ? 'executing'
+                        : 'idle'
+                }
                 size={28}
                 fallbackTextSecondary={tokens.textSecondary}
+                accessibilityLabel={strings.settings.mainChatAvatar}
+                onPress={() => router.push('/settings')}
               />
               <View style={styles.mainStatusText}>
                 <Text

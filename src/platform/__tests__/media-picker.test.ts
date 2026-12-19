@@ -1,15 +1,19 @@
 import * as ImagePicker from 'expo-image-picker';
 import { ImageManipulator } from 'expo-image-manipulator';
-import { getInfoAsync } from 'expo-file-system/legacy';
+import { copyAsync, getInfoAsync } from 'expo-file-system/legacy';
 
-import { MediaPickerError, describeAsset, pickImages } from '../media-picker';
+import { MediaPickerError, describeAsset, pickAvatarImage, pickImages } from '../media-picker';
 
 jest.mock('expo-image-picker', () => ({
   requestCameraPermissionsAsync: jest.fn(),
   launchCameraAsync: jest.fn(),
   launchImageLibraryAsync: jest.fn(),
 }));
-jest.mock('expo-file-system/legacy', () => ({ getInfoAsync: jest.fn() }));
+jest.mock('expo-file-system/legacy', () => ({
+  getInfoAsync: jest.fn(),
+  copyAsync: jest.fn(() => Promise.resolve()),
+  documentDirectory: 'file:///docs/',
+}));
 jest.mock('expo-image-manipulator', () => ({
   ImageManipulator: { manipulate: jest.fn() },
   SaveFormat: { JPEG: 'jpeg', PNG: 'png', WEBP: 'webp' },
@@ -17,6 +21,7 @@ jest.mock('expo-image-manipulator', () => ({
 
 const picker = jest.mocked(ImagePicker);
 const info = jest.mocked(getInfoAsync);
+const copy = jest.mocked(copyAsync);
 const manipulate = jest.mocked(ImageManipulator.manipulate);
 
 /** A manipulator context whose render saves to `savedUri`. */
@@ -186,5 +191,34 @@ describe('pickImages', () => {
       mimeType: 'image/jpeg',
       byteSize: 9,
     });
+  });
+});
+
+describe('pickAvatarImage', () => {
+  beforeEach(() => {
+    jest.resetAllMocks();
+    copy.mockResolvedValue(undefined);
+  });
+
+  it('square-crops one photo and copies it into app storage', async () => {
+    picker.launchImageLibraryAsync.mockResolvedValue({
+      canceled: false,
+      assets: [{ uri: 'file:///cache/pick.jpg', fileName: 'pick.jpg' }],
+    } as ImagePicker.ImagePickerResult);
+    const uri = await pickAvatarImage();
+    expect(picker.launchImageLibraryAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ allowsEditing: true, aspect: [1, 1] }),
+    );
+    expect(copy).toHaveBeenCalledWith({
+      from: 'file:///cache/pick.jpg',
+      to: expect.stringMatching(/^file:\/\/\/docs\/main-chat-avatar-\d+\.jpg$/),
+    });
+    expect(uri).toMatch(/^file:\/\/\/docs\/main-chat-avatar-\d+\.jpg$/);
+  });
+
+  it('resolves null on cancel', async () => {
+    picker.launchImageLibraryAsync.mockResolvedValue({ canceled: true, assets: null });
+    await expect(pickAvatarImage()).resolves.toBeNull();
+    expect(copy).not.toHaveBeenCalled();
   });
 });

@@ -14,6 +14,13 @@ export type SpeechSpeed = 'slow' | 'normal' | 'fast';
 /** Display order of the speaking-speed choices. */
 export const SPEECH_SPEEDS: readonly SpeechSpeed[] = ['slow', 'normal', 'fast'];
 
+/**
+ * Main-chat avatar: follow the executing expert (default), pin one expert's
+ * avatar, or a photo picked on this device (copied into app storage).
+ */
+export type MainChatAvatar =
+  { kind: 'default' } | { kind: 'expert'; expertId: string } | { kind: 'photo'; uri: string };
+
 export interface ChatPreferences {
   /** Haptics as a reply starts, finishes or asks for a decision. */
   replyHaptics: boolean;
@@ -35,6 +42,8 @@ export interface ChatPreferences {
    * answers whatever no other expert fits. Null = the server's `main`.
    */
   mainChatExpertId: string | null;
+  /** Main-chat avatar choice; device-local like the rest. */
+  mainChatAvatar: MainChatAvatar;
 }
 
 export const DEFAULT_CHAT_PREFERENCES: ChatPreferences = {
@@ -45,6 +54,7 @@ export const DEFAULT_CHAT_PREFERENCES: ChatPreferences = {
   speechSpeed: 'normal',
   mainChatEnabled: true,
   mainChatExpertId: null,
+  mainChatAvatar: { kind: 'default' },
 };
 
 /** Storage key for the serialized preferences. */
@@ -77,6 +87,20 @@ export function speechRate(speed: SpeechSpeed): number {
 
 function isSpeechSpeed(value: unknown): value is SpeechSpeed {
   return typeof value === 'string' && (SPEECH_SPEEDS as readonly string[]).includes(value);
+}
+
+function parseMainChatAvatar(value: unknown): MainChatAvatar {
+  if (typeof value !== 'object' || value === null) {
+    return DEFAULT_CHAT_PREFERENCES.mainChatAvatar;
+  }
+  const stored = value as Record<string, unknown>;
+  if (stored.kind === 'expert' && typeof stored.expertId === 'string' && stored.expertId) {
+    return { kind: 'expert', expertId: stored.expertId };
+  }
+  if (stored.kind === 'photo' && typeof stored.uri === 'string' && stored.uri) {
+    return { kind: 'photo', uri: stored.uri };
+  }
+  return DEFAULT_CHAT_PREFERENCES.mainChatAvatar;
 }
 
 function isTextSize(value: unknown): value is ChatTextSize {
@@ -127,6 +151,7 @@ export function parseChatPreferences(raw: string | null | undefined): ChatPrefer
       typeof stored.mainChatExpertId === 'string' && stored.mainChatExpertId
         ? stored.mainChatExpertId
         : null,
+    mainChatAvatar: parseMainChatAvatar(stored.mainChatAvatar),
   };
 }
 

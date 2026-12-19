@@ -17,6 +17,7 @@ describe('parseChatPreferences', () => {
       speechSpeed: 'normal',
       mainChatEnabled: true,
       mainChatExpertId: null,
+      mainChatAvatar: { kind: 'default' },
     });
     expect(parseChatPreferences(null)).toEqual(DEFAULT_CHAT_PREFERENCES);
     expect(parseChatPreferences('')).toEqual(DEFAULT_CHAT_PREFERENCES);
@@ -31,6 +32,7 @@ describe('parseChatPreferences', () => {
       speechSpeed: 'fast' as const,
       mainChatEnabled: false,
       mainChatExpertId: 'coder',
+      mainChatAvatar: { kind: 'photo', uri: 'file:///docs/avatar.jpg' } as const,
     };
     expect(parseChatPreferences(serializeChatPreferences(prefs))).toEqual(prefs);
   });
@@ -54,6 +56,35 @@ describe('parseChatPreferences', () => {
       ...DEFAULT_CHAT_PREFERENCES,
       textSize: 'large',
     });
+  });
+});
+
+describe('mainChatAvatar parsing', () => {
+  it('keeps expert and photo choices', () => {
+    expect(
+      parseChatPreferences(JSON.stringify({ mainChatAvatar: { kind: 'expert', expertId: 'a1' } }))
+        .mainChatAvatar,
+    ).toEqual({ kind: 'expert', expertId: 'a1' });
+    expect(
+      parseChatPreferences(
+        JSON.stringify({ mainChatAvatar: { kind: 'photo', uri: 'file:///x.jpg' } }),
+      ).mainChatAvatar,
+    ).toEqual({ kind: 'photo', uri: 'file:///x.jpg' });
+  });
+
+  it('falls back to default for malformed choices', () => {
+    for (const bad of [
+      { kind: 'expert' },
+      { kind: 'expert', expertId: '' },
+      { kind: 'photo', uri: 3 },
+      { kind: 'nope' },
+      'photo',
+      null,
+    ]) {
+      expect(parseChatPreferences(JSON.stringify({ mainChatAvatar: bad })).mainChatAvatar).toEqual({
+        kind: 'default',
+      });
+    }
   });
 });
 

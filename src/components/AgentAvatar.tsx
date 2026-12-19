@@ -5,7 +5,7 @@ import { SvgXml } from 'react-native-svg';
 import { ServerIcon, hasServerIcon } from '@/platform/server-icon';
 import { useAuth } from '@/features/auth';
 import { UI_FONT, useTokens } from '@/theme';
-import { isSvgUrl } from '@/utils/avatar-url';
+import { isSvgUrl, resolveAvatarUrl } from '@/utils/avatar-url';
 import { tintHex } from '@/utils/color';
 
 // SvgXml logs parse failures via console.error by default (a red LogBox
@@ -81,11 +81,7 @@ export function AgentAvatar({
   const brandTint = tintHex(color, 0.14);
   const fg = brandTint && color ? color : fallbackTextSecondary;
 
-  const resolvedUrl = iconUrl
-    ? iconUrl.startsWith('http')
-      ? iconUrl
-      : `${baseUrl ?? ''}${iconUrl}`
-    : null;
+  const resolvedUrl = resolveAvatarUrl(iconUrl, baseUrl);
   const isSvg = resolvedUrl ? isSvgUrl(resolvedUrl) : false;
 
   const [svg, setSvg] = useState<{ url: string; xml: string } | null>(null);

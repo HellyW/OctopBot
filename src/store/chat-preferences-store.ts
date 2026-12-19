@@ -34,6 +34,7 @@ function apply({ value, persist }: ChatPreferencesChange): void {
     speechSpeed: value.speechSpeed,
     mainChatEnabled: value.mainChatEnabled,
     mainChatExpertId: value.mainChatExpertId,
+    mainChatAvatar: value.mainChatAvatar,
   });
   if (persist && storage) {
     void storage
@@ -72,6 +73,7 @@ export function useChatPreferences(): Omit<ChatPreferencesStoreState, 'hydrate'>
       speechSpeed: s.speechSpeed,
       mainChatEnabled: s.mainChatEnabled,
       mainChatExpertId: s.mainChatExpertId,
+      mainChatAvatar: s.mainChatAvatar,
       update: s.update,
     })),
   );

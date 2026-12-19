@@ -185,3 +185,44 @@ export async function pickImages(
     throw new MediaPickerError('unavailable');
   }
 }
+
+/**
+ * Picks one square-cropped avatar photo and copies it into app storage, so
+ * the choice survives cache purges (picker URIs live in cache). Resolves
+ * null on cancel; rejects with `MediaPickerError` like `pickImages`. When
+ * the copy is unavailable the picker URI is returned as a best effort.
+ */
+export async function pickAvatarImage(): Promise<string | null> {
+  try {
+    const ImagePicker = loadImagePicker();
+    const result = await ImagePicker.launchImageLibraryAsync({
+      ...PICKER_OPTIONS,
+      allowsEditing: true,
+      aspect: [1, 1],
+    });
+    if (result.canceled || result.assets.length === 0) {
+      return null;
+    }
+    const asset = result.assets[0];
+    try {
+      const fs =
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- optional legacy module, loaded only when it exists
+        require('expo-file-system/legacy') as typeof import('expo-file-system/legacy');
+      if (fs.documentDirectory) {
+        const ext = extensionOf(asset.fileName ?? '') ?? extensionOf(asset.uri) ?? 'jpg';
+        // Unique name each pick: the avatar Image caches by URI.
+        const target = `${fs.documentDirectory}main-chat-avatar-${Date.now()}.${ext}`;
+        await fs.copyAsync({ from: asset.uri, to: target });
+        return target;
+      }
+    } catch {
+      // Fall through to the picker URI below.
+    }
+    return asset.uri;
+  } catch (cause) {
+    if (cause instanceof MediaPickerError) {
+      throw cause;
+    }
+    throw new MediaPickerError('unavailable');
+  }
+}

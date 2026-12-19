@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, View } from 'react-native';
+import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Check } from '@/platform/icons';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRouter } from 'expo-router';
 
 import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
 import { PressableScale } from '@/components/PressableScale';
+import { MainChatAvatar } from '@/components/MainChatAvatar';
 import { SegmentedControl } from '@/components/SegmentedControl';
 import { SettingsRow, SettingsSection, SettingsSwitchRow } from '@/components/Settings';
 import { ttsRouteFor, VoiceApi } from '@/core/api/voice';
@@ -23,6 +24,7 @@ import type { AppRelease } from '@/core/update-check';
 import { checkForUpdate, downloadUrlFor } from '@/platform/app-update';
 import { expoSecureStorage } from '@/platform/secure-store';
 import { useChatPreferences } from '@/features/chat-preferences-context';
+import { pickAvatarImage } from '@/platform/media-picker';
 import { useVoiceCallSettings } from '@/features/voice-call-settings-context';
 import { useNotifications } from '@/features/notifications-context';
 import { stopReadAloud } from '@/features/read-aloud';
@@ -39,7 +41,7 @@ import { openAppPage, openAppSettings } from '@/platform/linking';
 import { clearLocalCache, localCacheSize } from '@/platform/local-cache';
 import { needsBackgroundExemption } from '@/platform/notifications';
 import { voiceCallAudioSupported } from '@/platform/voice-call-audio';
-import { layout, palettes, useTheme, useTokens, useReadableGutters } from '@/theme';
+import { layout, palettes, typeScale, useTheme, useTokens, useReadableGutters } from '@/theme';
 import { isLightColor } from '@/utils/color';
 import type { UserThemeMode } from '@/theme/ThemeProvider';
 
@@ -433,16 +435,104 @@ export function SettingsScreen() {
                     chatPreferences.update({ mainChatExpertId: null });
                   }}
                 />
-                {agents.map((agent, index) => (
+                {agents.map(agent => (
                   <SettingsRow
                     key={agent.agent_id}
                     title={agent.name}
                     selected={chatPreferences.mainChatExpertId === agent.agent_id}
-                    last={index === agents.length - 1}
                     testID={`settings-main-chat-expert-${agent.agent_id}`}
                     onPress={() => {
                       haptics.selection();
                       chatPreferences.update({ mainChatExpertId: agent.agent_id });
+                    }}
+                  />
+                ))}
+                <View style={styles.avatarPreview}>
+                  <MainChatAvatar
+                    choice={chatPreferences.mainChatAvatar}
+                    title={strings.mainChat.title}
+                    executor={(() => {
+                      const fallback =
+                        agents.find(a => a.agent_id === chatPreferences.mainChatExpertId) ??
+                        agents.find(a => a.agent_id === 'main') ??
+                        agents[0];
+                      return fallback
+                        ? {
+                            name: fallback.name,
+                            iconName: fallback.icon_name,
+                            iconUrl: fallback.icon_url,
+                            color: fallback.color,
+                          }
+                        : null;
+                    })()}
+                    pinnedExpert={(() => {
+                      const choice = chatPreferences.mainChatAvatar;
+                      const pinned =
+                        choice.kind === 'expert'
+                          ? agents.find(a => a.agent_id === choice.expertId)
+                          : undefined;
+                      return pinned
+                        ? {
+                            name: pinned.name,
+                            iconName: pinned.icon_name,
+                            iconUrl: pinned.icon_url,
+                            color: pinned.color,
+                          }
+                        : null;
+                    })()}
+                    size={44}
+                    fallbackTextSecondary={tokens.textSecondary}
+                  />
+                  <Text style={[typeScale.body, { color: tokens.textBody }]}>
+                    {strings.settings.mainChatAvatar}
+                  </Text>
+                </View>
+                <SettingsRow
+                  title={strings.settings.mainChatAvatarDefault}
+                  selected={chatPreferences.mainChatAvatar.kind === 'default'}
+                  testID="settings-main-chat-avatar-default"
+                  onPress={() => {
+                    haptics.selection();
+                    chatPreferences.update({ mainChatAvatar: { kind: 'default' } });
+                  }}
+                />
+                <SettingsRow
+                  title={strings.settings.mainChatAvatarPhoto}
+                  value={
+                    chatPreferences.mainChatAvatar.kind === 'photo'
+                      ? strings.settings.mainChatAvatarPhotoCurrent
+                      : undefined
+                  }
+                  selected={chatPreferences.mainChatAvatar.kind === 'photo'}
+                  testID="settings-main-chat-avatar-photo"
+                  onPress={() => {
+                    haptics.selection();
+                    void pickAvatarImage()
+                      .then(uri => {
+                        if (uri) {
+                          chatPreferences.update({ mainChatAvatar: { kind: 'photo', uri } });
+                        }
+                      })
+                      .catch(() => {
+                        Alert.alert(strings.settings.mainChatAvatarFailed);
+                      });
+                  }}
+                />
+                {agents.map((agent, index) => (
+                  <SettingsRow
+                    key={`avatar-${agent.agent_id}`}
+                    title={strings.settings.mainChatAvatarExpert(agent.name)}
+                    selected={
+                      chatPreferences.mainChatAvatar.kind === 'expert' &&
+                      chatPreferences.mainChatAvatar.expertId === agent.agent_id
+                    }
+                    last={index === agents.length - 1}
+                    testID={`settings-main-chat-avatar-${agent.agent_id}`}
+                    onPress={() => {
+                      haptics.selection();
+                      chatPreferences.update({
+                        mainChatAvatar: { kind: 'expert', expertId: agent.agent_id },
+                      });
                     }}
                   />
                 ))}
@@ -674,6 +764,13 @@ const styles = StyleSheet.create({
   },
   controlRow: {
     padding: 12,
+  },
+  avatarPreview: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
   },
   swatchRow: {
     flexDirection: 'row',
