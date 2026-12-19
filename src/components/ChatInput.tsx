@@ -98,6 +98,8 @@ interface ChatInputProps {
   options?: ReactNode;
   /** Lets the screen focus the field (e.g. to keep refining a plan). */
   inputRef?: RefObject<ComponentRef<typeof TextInput> | null>;
+  /** Field placeholder; defaults to the chat-home wording. */
+  placeholder?: string;
 }
 
 // Module scope: layout-animation builders are not rebuilt per render. Only
@@ -141,6 +143,7 @@ export function ChatInput({
   menuItems,
   options,
   inputRef,
+  placeholder,
 }: ChatInputProps) {
   const t = useTokens();
   const { t: strings } = useI18n();
@@ -588,7 +591,7 @@ export function ChatInput({
                 ? strings.voice.listening
                 : voice.transcribing
                   ? strings.voice.transcribing
-                  : strings.chatHome.inputPlaceholder
+                  : (placeholder ?? strings.chatHome.inputPlaceholder)
             }
             placeholderTextColor={t.textPlaceholder}
             selectionColor={t.controlTint}

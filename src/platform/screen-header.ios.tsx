@@ -60,6 +60,7 @@ export function ScreenHeader({
   onMore,
   onCall,
   callLabel,
+  hidden,
 }: ScreenHeaderProps) {
   const navigation = useNavigation();
   const { t: strings } = useI18n();
@@ -79,7 +80,7 @@ export function ScreenHeader({
     // history behind it needs one drawn by hand.
     const needsFallbackBack = Boolean(onBack) && !navigation.canGoBack();
     navigation.setOptions({
-      headerShown: true,
+      headerShown: !hidden,
       headerTransparent: false,
       headerShadowVisible: false,
       headerTitleAlign: 'center',
@@ -215,6 +216,7 @@ export function ScreenHeader({
     strings.a11y.back,
     strings.a11y.menu,
     strings.a11y.more,
+    hidden,
     t.textBody,
     t.textPrimary,
     t.textSecondary,

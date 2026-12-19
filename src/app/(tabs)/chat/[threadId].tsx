@@ -54,6 +54,7 @@ import { useTabBarFootprint } from '@/platform/tab-bar';
 import { ChatInput, type ChatInputHandle } from '@/components/ChatInput';
 import { AgentAvatar } from '@/components/AgentAvatar';
 import { MainChatAvatar, type AvatarExpert } from '@/components/MainChatAvatar';
+import { MainChatHeader } from '@/components/MainChatHeader';
 import { AgentRuntimeBanner } from '@/components/AgentRuntimeBanner';
 import { ChatSkeleton, EmptyState } from '@/components/ListStates';
 import {
@@ -2961,7 +2962,7 @@ export default function ThreadScreen() {
                 strings.mainChat.routedTo(item.agentName, item.threadTitle, item.reused)
               }，${strings.mainChat.openThread}`}
               testID={`main-chat-route-${item.agentId}`}
-              style={[styles.routeRow, { backgroundColor: tokens.fill }]}
+              style={styles.routeRow}
               onPress={() => {
                 haptics.selection();
                 router.push({
@@ -2994,7 +2995,7 @@ export default function ThreadScreen() {
                 accessibilityRole="button"
                 accessibilityLabel={strings.mainChat.noExpertFits(suggestion.name)}
                 testID="main-chat-create-expert"
-                style={[styles.routeRow, { backgroundColor: tokens.fill }]}
+                style={styles.routeRow}
                 onPress={() => {
                   Alert.alert(
                     strings.mainChat.createExpert,
@@ -3308,49 +3309,32 @@ export default function ThreadScreen() {
 
   return (
     <View style={[styles.screen, { backgroundColor: tokens.bg }]}>
-      <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
+      <SafeAreaView edges={mainChat ? ['top'] : TOP_EDGES} style={styles.safe}>
         {/* The composer rests above the tab bar and rides the keyboard. */}
         <KeyboardInsetView
           restingInset={tabBarFootprint}
           gap={layout.keyboardGap}
           style={styles.fill}
         >
-          <ScreenHeader
-            title={params.title ?? internalPrompt ?? strings.chat.agentName}
-            subtitle={headerSubtitle ?? notice ?? undefined}
-            onMenu={openDrawer}
-            onCall={
-              voiceCallAudioSupported && callSettings.ready
-                ? () => {
-                    haptics.impact('light');
-                    void dial();
-                  }
-                : undefined
-            }
-            callLabel={strings.call.start}
-            onMore={() => {
-              haptics.selection();
-              setShareMenuOpen(true);
-            }}
-            onCompose={() => {
-              haptics.selection();
-              markFreshChatRise();
-              navigation.setOptions?.({ animation: 'none' });
-              // The chat stack is anchored on its home, so it is always under
-              // this thread.
-              router.dismissTo('/chat');
-            }}
-          />
           {mainChat ? (
-            <View
-              testID="main-chat-status"
-              style={[styles.mainStatusBar, { backgroundColor: tokens.fill }]}
-            >
-              <MainChatAvatar
-                choice={chatPreferences.mainChatAvatar}
+            <>
+              <ScreenHeader hidden />
+              <MainChatHeader
                 title={strings.mainChat.title}
-                executor={mainExecutor}
-                pinnedExpert={mainAvatarExpert}
+                status={
+                  headerSubtitle ??
+                  notice ??
+                  (mainRouting
+                    ? strings.mainChat.statusRouting
+                    : chat.hitl && mainExecutor
+                      ? strings.mainChat.statusWaiting(mainExecutor.name)
+                      : chat.busy && mainExecutor
+                        ? strings.mainChat.statusExecuting(mainExecutor.name)
+                        : strings.mainChat.statusIdle) +
+                    (queue.items.length > 0
+                      ? strings.mainChat.statusQueued(queue.items.length)
+                      : '')
+                }
                 state={
                   mainRouting
                     ? 'routing'
@@ -3360,36 +3344,52 @@ export default function ThreadScreen() {
                         ? 'executing'
                         : 'idle'
                 }
-                size={28}
-                fallbackTextSecondary={tokens.textSecondary}
-                accessibilityLabel={strings.settings.mainChatAvatar}
-                onPress={() => router.push('/settings')}
+                choice={chatPreferences.mainChatAvatar}
+                executor={mainExecutor}
+                pinnedExpert={mainAvatarExpert}
+                onMenu={openDrawer}
+                onCall={
+                  voiceCallAudioSupported && callSettings.ready
+                    ? () => {
+                        haptics.impact('light');
+                        void dial();
+                      }
+                    : undefined
+                }
+                callLabel={strings.call.start}
+                onMore={() => setShareMenuOpen(true)}
+                onIdentity={() => router.push('/settings')}
+                identityLabel={strings.settings.mainChatAvatar}
               />
-              <View style={styles.mainStatusText}>
-                <Text
-                  style={[styles.mainStatusTitle, { color: tokens.textBody }]}
-                  numberOfLines={1}
-                >
-                  {strings.mainChat.title}
-                </Text>
-                <Text
-                  style={[styles.mainStatusSub, { color: tokens.textSecondary }]}
-                  numberOfLines={1}
-                >
-                  {(mainRouting
-                    ? strings.mainChat.statusRouting
-                    : chat.hitl && mainExecutor
-                      ? strings.mainChat.statusWaiting(mainExecutor.name)
-                      : chat.busy && mainExecutor
-                        ? strings.mainChat.statusExecuting(mainExecutor.name)
-                        : strings.mainChat.statusIdle) +
-                    (queue.items.length > 0
-                      ? strings.mainChat.statusQueued(queue.items.length)
-                      : '')}
-                </Text>
-              </View>
-            </View>
-          ) : null}
+            </>
+          ) : (
+            <ScreenHeader
+              title={params.title ?? internalPrompt ?? strings.chat.agentName}
+              subtitle={headerSubtitle ?? notice ?? undefined}
+              onMenu={openDrawer}
+              onCall={
+                voiceCallAudioSupported && callSettings.ready
+                  ? () => {
+                      haptics.impact('light');
+                      void dial();
+                    }
+                  : undefined
+              }
+              callLabel={strings.call.start}
+              onMore={() => {
+                haptics.selection();
+                setShareMenuOpen(true);
+              }}
+              onCompose={() => {
+                haptics.selection();
+                markFreshChatRise();
+                navigation.setOptions?.({ animation: 'none' });
+                // The chat stack is anchored on its home, so it is always under
+                // this thread.
+                router.dismissTo('/chat');
+              }}
+            />
+          )}
           {searchOpen ? (
             <ThreadSearchBar
               query={searchQuery}
@@ -3450,6 +3450,24 @@ export default function ThreadScreen() {
               ListEmptyComponent={
                 historyStatus === 'loading' ? (
                   <ChatSkeleton testID="chat-history-loading" />
+                ) : mainChat ? (
+                  <View testID="main-chat-empty" style={styles.mainEmpty}>
+                    <MainChatAvatar
+                      choice={chatPreferences.mainChatAvatar}
+                      title={strings.mainChat.title}
+                      executor={mainExecutor}
+                      pinnedExpert={mainAvatarExpert}
+                      state="idle"
+                      size={76}
+                      fallbackTextSecondary={tokens.textSecondary}
+                    />
+                    <Text style={[styles.mainEmptyTitle, { color: tokens.textPrimary }]}>
+                      {strings.mainChat.greeting}
+                    </Text>
+                    <Text style={[styles.mainEmptyHint, { color: tokens.textSecondary }]}>
+                      {strings.mainChat.hint}
+                    </Text>
+                  </View>
                 ) : undefined
               }
               onScrollToIndexFailed={info => {
@@ -3632,6 +3650,7 @@ export default function ThreadScreen() {
               canSend={!runtime.blocked}
               // Voice conversation needs the server to speak the replies too.
               onVoiceMode={readAloud.available ? () => setVoiceMode(true) : undefined}
+              placeholder={mainChat ? strings.mainChat.inputPlaceholder : undefined}
               menuItems={composerOptions.items}
               options={composerOptions.sheets}
             />
@@ -4472,7 +4491,7 @@ const styles = StyleSheet.create({
   },
   content: {
     paddingHorizontal: layout.screenMargin,
-    paddingTop: 24,
+    paddingTop: 16,
     paddingBottom: 24,
   },
   turnSeparator: { height: 20 },
@@ -4497,30 +4516,23 @@ const styles = StyleSheet.create({
     minHeight: layout.hitTarget,
     borderRadius: layout.hitTarget / 2,
     ...continuousCorners,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    marginVertical: 4,
+    paddingHorizontal: 2,
+    paddingVertical: 4,
+    marginVertical: 2,
     maxWidth: '100%',
   },
   routeText: {
-    ...typeScale.subheadline,
+    ...typeScale.footnote,
     flexShrink: 1,
   },
-  mainStatusBar: {
-    flexDirection: 'row',
+  mainEmpty: {
     alignItems: 'center',
     gap: 10,
-    alignSelf: 'center',
-    borderRadius: layout.hitTarget / 2,
-    ...continuousCorners,
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    marginVertical: 6,
-    maxWidth: '92%',
+    paddingTop: 72,
+    paddingHorizontal: 32,
   },
-  mainStatusText: { flexShrink: 1 },
-  mainStatusTitle: { ...typeScale.footnote, fontWeight: '600' },
-  mainStatusSub: { ...typeScale.caption1 },
+  mainEmptyTitle: { ...typeScale.title2, textAlign: 'center', marginTop: 8 },
+  mainEmptyHint: { ...typeScale.subheadline, textAlign: 'center' },
   footer: { gap: 20, marginTop: 20 },
   aiCaption: { ...typeScale.caption2, textAlign: 'center', paddingTop: 2 },
   assistantBlock: {

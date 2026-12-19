@@ -49,6 +49,8 @@ export interface ScreenHeaderProps {
   /** Phone button, first in the trailing group: a voice call with this expert. */
   onCall?: () => void;
   callLabel?: string;
+  /** No bar at all: the screen draws its own chrome (the main chat). */
+  hidden?: boolean;
 }
 
 /**
@@ -70,8 +72,12 @@ export function ScreenHeader({
   onMore,
   onCall,
   callLabel,
+  hidden,
 }: ScreenHeaderProps) {
   const t = useTokens();
+  if (hidden) {
+    return null;
+  }
   const ComposeIcon =
     composeSymbol in COMPOSE_ICONS
       ? COMPOSE_ICONS[composeSymbol as ComposeSymbol]
