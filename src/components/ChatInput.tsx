@@ -329,14 +329,16 @@ export function ChatInput({
       unsubscribe();
     };
   }, [onPickImages]);
-  const showPasteOffer = pasteOffered && !!onPickImages && !streaming && !voice.busy;
+  const showPasteOffer = pasteOffered && !!onPickImages && !voice.busy;
   const dismissPasteOffer = () => {
     pasteDismissed.current = true;
     setPasteOffered(false);
   };
 
   const submit = () => {
-    if (!composing || !canSend || !attachmentsReady || streaming || voice.busy) {
+    // Streaming does not block sending: the screen queues the message
+    // behind the running reply (continuous conversation / corrections).
+    if (!composing || !canSend || !attachmentsReady || voice.busy) {
       return;
     }
     haptics.impact('light');
@@ -370,7 +372,7 @@ export function ChatInput({
   const swapEntering = reduceMotion ? undefined : SWAP_IN;
 
   const trailing = (() => {
-    if (streaming) {
+    if (streaming && !composing) {
       return (
         <Animated.View key="stop" entering={swapEntering}>
           <IconButton
@@ -574,7 +576,7 @@ export function ChatInput({
           <AttachButton
             onPick={onPickImages}
             settings={menuItems}
-            disabled={streaming || voice.busy}
+            disabled={voice.busy}
           />
         ) : null}
         <View style={[styles.inputWrap, SYSTEM_CHROME ? styles.inputWrapSystem : null]}>

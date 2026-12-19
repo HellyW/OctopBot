@@ -67,16 +67,18 @@ export function readChatStack(root: NavStateLike | undefined): ChatStackInfo | n
 /**
  * How the drawer opens a conversation:
  * - `close`: it is the conversation already on screen — only the drawer goes.
+ * - `focus`: it is already on top of the chat stack, but another tab is on
+ *   screen — switch back to the chat tab to reveal it.
  * - `replace`: another conversation is on screen — swap it out.
  * - `rebase`: a conversation sits on top of the chat stack behind another
  *   tab — go back to the chat home first, then open the new one.
  * - `push`: the chat home is on top — open the conversation over it.
  */
-export type ThreadOpenPlan = 'close' | 'replace' | 'rebase' | 'push';
+export type ThreadOpenPlan = 'close' | 'focus' | 'replace' | 'rebase' | 'push';
 
 export function planThreadOpen(stack: ChatStackInfo | null, alreadyOpen: boolean): ThreadOpenPlan {
   if (alreadyOpen) {
-    return 'close';
+    return stack && !stack.chatFocused ? 'focus' : 'close';
   }
   if (!stack?.threadOnTop) {
     return 'push';

@@ -84,6 +84,10 @@ describe('planThreadOpen', () => {
     expect(planThreadOpen({ chatFocused: true, threadOnTop: true }, true)).toBe('close');
   });
 
+  it('focuses the chat tab when the open conversation is behind another tab', () => {
+    expect(planThreadOpen({ chatFocused: false, threadOnTop: true }, true)).toBe('focus');
+  });
+
   it('swaps out another conversation on screen', () => {
     expect(planThreadOpen({ chatFocused: true, threadOnTop: true }, false)).toBe('replace');
   });

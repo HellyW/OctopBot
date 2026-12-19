@@ -54,6 +54,11 @@ export function consumeFreshChatRise(): boolean {
   return true;
 }
 
+/** A conversation was entered: the blank-chat hold has served its purpose. */
+export function clearBlankChat(): void {
+  stayOnBlankChat = false;
+}
+
 /** Drop a pending new-chat so the next open resumes the bound conversation. */
 export function resetChatEntry(): void {
   freshChatRisePending = false;

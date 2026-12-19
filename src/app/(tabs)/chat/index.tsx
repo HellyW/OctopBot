@@ -146,13 +146,30 @@ export default function ChatHomeScreen() {
         clearAttachments();
         discardDraft();
         setFreshKey(key => key + 1);
+        if (!requestedAgent && !mainChatEnabled) {
+          // Compose from a conversation wrote its expert as last-used;
+          // the blank home opens on that expert, not a stale pick.
+          void readLastAgentId().then(last => {
+            if (last) {
+              setAgents(prev => {
+                const found = prev.find(a => a.agent_id === last);
+                if (found) {
+                  setSelected(found);
+                }
+                return prev;
+              });
+            }
+          });
+        }
         return;
       }
-      if (wantsBlankChat() && !requestedAgent) {
+      // The main chat always wins over a stale blank-chat hold: there is
+      // one entry point and it is the main conversation.
+      if (wantsBlankChat() && !requestedAgent && !mainChatEnabled) {
         setHoldForResume(false);
         return;
       }
-      if (!requestedAgent && settledBlankAgent.current) {
+      if (!requestedAgent && settledBlankAgent.current && !mainChatEnabled) {
         setHoldForResume(false);
         return;
       }
@@ -279,6 +296,14 @@ export default function ChatHomeScreen() {
       strings.mainChat.title,
     ]),
   );
+
+  // Switching the main chat on/off re-picks the expert for the new mode
+  // instead of leaving the other mode's pick in the selector.
+  const [appliedMainChat, setAppliedMainChat] = useState(mainChatEnabled);
+  if (appliedMainChat !== mainChatEnabled) {
+    setAppliedMainChat(mainChatEnabled);
+    setSelected(null);
+  }
 
   // Load roster, restore the last-used expert (falls back to `main`).
   useEffect(() => {
@@ -480,7 +505,8 @@ export default function ChatHomeScreen() {
     handedOffIds?.forEach(id => attachmentFlow.remove(id));
     if (mainChatEnabled) {
       // Send into the one main chat; it routes the message from there.
-      const fallback = selected;
+      const fallback =
+        resolveDefaultExpert(agents, chatPreferences.mainChatExpertId) ?? selected;
       void (async () => {
         const mainThreadId = await ensureMainChatThread(
           httpClient,
@@ -522,10 +548,37 @@ export default function ChatHomeScreen() {
   // dials as soon as it opens (the call's tasks land in that conversation).
   const startCall = () => {
     if (!selected) {
-      setPickerOpen(true);
+      if (!mainChatEnabled) {
+        setPickerOpen(true);
+      }
       return;
     }
     haptics.impact('light');
+    if (mainChatEnabled) {
+      // The call belongs to the main chat: its tasks route like messages.
+      const fallback =
+        resolveDefaultExpert(agents, chatPreferences.mainChatExpertId) ?? selected;
+      void (async () => {
+        const mainThreadId = await ensureMainChatThread(
+          httpClient,
+          cacheScope(baseUrl, user?.id ?? null),
+          fallback.agent_id,
+        ).catch(() => null);
+        router.push({
+          pathname: '/chat/[threadId]',
+          params: {
+            threadId: 'open',
+            agent: fallback.agent_id,
+            ...(mainThreadId ? { thread: mainThreadId } : {}),
+            main: '1',
+            title: strings.mainChat.title,
+            [CHAT_ENTER_PARAM]: CHAT_ENTER_INSTANT,
+            [CALL_ON_OPEN_PARAM]: '1',
+          },
+        });
+      })();
+      return;
+    }
     router.push({
       pathname: '/chat/[threadId]',
       params: {

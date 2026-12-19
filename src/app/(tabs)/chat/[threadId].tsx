@@ -170,7 +170,8 @@ import { HitlCallSummary, HitlPolicyNotice, HitlSessionChoices } from '@/feature
 import { HitlQuestionStepper } from '@/features/chat-question-card';
 import { useNotifications } from '@/features/notifications-context';
 import { useDeviceTools } from '@/features/device-tools-context';
-import { markFreshChatRise } from '@/features/chat-entry';
+import { clearBlankChat, markFreshChatRise } from '@/features/chat-entry';
+import { writeLastAgentId } from '@/features/last-agent-store';
 import {
   loadMainChatTranscript,
   loadPendingRouted,
@@ -349,7 +350,15 @@ export default function ThreadScreen() {
     /** `1` = the one main chat: messages route to experts per message. */
     main?: string;
   }>();
-  const mainChat = params.main === '1';
+  // The route only asks for the main chat; the setting decides. Turning the
+  // main chat off in Settings must take effect even on a main-chat screen
+  // already in the stack (and on a forged/stale `main=1` deep link): the
+  // screen falls back to a plain expert conversation, compose included.
+  useEffect(() => {
+    clearBlankChat();
+  }, []);
+  const mainChatRequested = params.main === '1';
+  const mainChat = mainChatRequested && chatPreferences.mainChatEnabled;
   const internalPrompt =
     typeof params.prompt === 'string' && params.prompt.trim().length > 0 ? params.prompt : null;
   // Consume once so remount / StrictMode cannot re-send the home handoff.
@@ -3020,7 +3029,7 @@ export default function ThreadScreen() {
                 size={24}
                 fallbackTextSecondary={tokens.textSecondary}
               />
-              <Text style={[styles.routeText, { color: tokens.textSecondary }]} numberOfLines={1}>
+              <Text style={[styles.routeText, { color: tokens.textSecondary }]} numberOfLines={2}>
                 {(item.correction ? strings.mainChat.correctionChip : '') +
                   strings.mainChat.routedTo(item.agentName, item.threadTitle, item.reused) +
                   (item.routeReason ? ` · ${item.routeReason}` : '')}
@@ -3257,12 +3266,19 @@ export default function ThreadScreen() {
 
   const speakerName =
     drawerGroups.find(group => group.agentId === agentId)?.name ?? strings.chat.speakerAssistant;
+  // A main-chat route opened with the main chat switched off is just the
+  // default expert's conversation: name it for the expert, not the main chat.
+  const displayTitle =
+    mainChatRequested && !mainChat
+      ? speakerName
+      : (params.title ?? internalPrompt ?? strings.chat.agentName);
 
   // Voice call: the expert on the line, and the thread its tasks run in.
   const callGroup = drawerGroups.find(group => group.agentId === agentId);
   const callExpert = {
     agentId,
-    name: callGroup?.name ?? params.title ?? strings.chat.agentName,
+    // In the main chat the call's identity is the main chat itself.
+    name: mainChat ? strings.mainChat.title : (callGroup?.name ?? displayTitle),
     iconName: callGroup?.iconName,
     iconUrl: callGroup?.iconUrl,
     color: callGroup?.color,
@@ -3401,7 +3417,7 @@ export default function ThreadScreen() {
             </>
           ) : (
             <ScreenHeader
-              title={params.title ?? internalPrompt ?? strings.chat.agentName}
+              title={displayTitle}
               subtitle={headerSubtitle ?? notice ?? undefined}
               onMenu={openDrawer}
               onCall={
@@ -3419,6 +3435,8 @@ export default function ThreadScreen() {
               }}
               onCompose={() => {
                 haptics.selection();
+                // The blank home opens on this conversation's expert.
+                void writeLastAgentId(agentId);
                 markFreshChatRise();
                 navigation.setOptions?.({ animation: 'none' });
                 // The chat stack is anchored on its home, so it is always under
@@ -3594,7 +3612,7 @@ export default function ThreadScreen() {
           />
           {voiceMode ? (
             <VoiceModeScreen
-              title={params.title ?? internalPrompt ?? strings.chat.agentName}
+              title={displayTitle}
               turns={chat.turns}
               busy={chat.busy}
               waitingOnUser={chat.hitl !== null}
@@ -3606,7 +3624,7 @@ export default function ThreadScreen() {
           ) : null}
           <View style={[styles.inputWrap, gutters]}>
             <AgentRuntimeBanner
-              agentName={params.title ?? strings.chat.agentName}
+              agentName={displayTitle}
               phase={runtime.phase}
               lastError={runtime.lastError}
               canManage={runtime.canManage}
@@ -3707,7 +3725,13 @@ export default function ThreadScreen() {
       <ActionSheet
         visible={shareMenuOpen}
         title={shareAvailable ? strings.chat.shareConversation : strings.a11y.more}
-        message={shareActive ? strings.chat.shareHintActive : strings.chat.shareHintNew}
+        message={
+          shareAvailable
+            ? shareActive
+              ? strings.chat.shareHintActive
+              : strings.chat.shareHintNew
+            : undefined
+        }
         items={shareMenuItems}
         cancelLabel={strings.common.cancel}
         dismissLabel={strings.a11y.closeSheet}
@@ -4527,6 +4551,9 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   content: {
+    // flexGrow lets the empty state centre itself in the viewport
+    // (Muse-style) instead of hugging the top under the header.
+    flexGrow: 1,
     paddingHorizontal: layout.screenMargin,
     paddingTop: 16,
     paddingBottom: 24,
@@ -4563,10 +4590,13 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   mainEmpty: {
+    flex: 1,
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 10,
-    paddingTop: 72,
     paddingHorizontal: 32,
+    // Optical centre sits a little above true centre, clear of the composer.
+    paddingBottom: 72,
   },
   mainEmptyTitle: { ...typeScale.title2, textAlign: 'center', marginTop: 8 },
   mainEmptyHint: { ...typeScale.subheadline, textAlign: 'center' },

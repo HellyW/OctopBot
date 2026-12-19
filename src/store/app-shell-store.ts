@@ -331,6 +331,11 @@ export const useAppShellStore = create<AppShellStoreState>((set, get) => ({
     if (plan === 'close') {
       return;
     }
+    if (plan === 'focus') {
+      // Already on top of the chat stack behind another tab: reveal it.
+      router.navigate('/chat');
+      return;
+    }
     const href = {
       pathname: '/chat/[threadId]',
       params: {

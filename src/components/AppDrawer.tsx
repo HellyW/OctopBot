@@ -74,6 +74,8 @@ import {
   useTokens,
 } from '@/theme';
 import { remoteExpertTag } from '@/utils/remote-expert';
+import { MAIN_CHAT_ROUTER_THREAD_TITLE, MAIN_CHAT_THREAD_TITLE } from '@/core/main-chat';
+import { useChatPreferencesStore } from '@/store/chat-preferences-store';
 
 /** A touch that travels further than this (pt) is a drag, not a tap. */
 const TAP_SLOP = 10;
@@ -252,7 +254,6 @@ export function AppDrawer({
     return () => clearInterval(timer);
   }, [visible]);
   const searching = query.trim().length > 0;
-  const unreadTotal = countUnreadThreads(groups);
   const searchRef = useRef<ComponentRef<typeof SearchField>>(null);
   // The rename prompt lives here, not in the row: typing in it must not be
   // able to refilter the row away, and the prompt with it. The target
@@ -268,9 +269,28 @@ export function AppDrawer({
     searchRef.current?.blur();
     Keyboard.dismiss();
   };
+  const mainChatEnabled = useChatPreferencesStore(s => s.mainChatEnabled);
+  // The main-chat and router threads are machinery: the main chat is
+  // reached through the 对话/主聊 nav row above, never as a thread row that
+  // could be renamed, pinned or deleted out from under the routing.
+  const visibleGroups = useMemo(
+    () =>
+      groups
+        .map(group => ({
+          ...group,
+          items: group.items.filter(
+            item =>
+              item.title !== MAIN_CHAT_THREAD_TITLE &&
+              item.title !== MAIN_CHAT_ROUTER_THREAD_TITLE,
+          ),
+        }))
+        .filter(group => group.items.length > 0 || group.threadsLoaded !== true),
+    [groups],
+  );
+  const unreadTotal = countUnreadThreads(visibleGroups);
   const shownGroups = useMemo(
-    () => filterThreadGroups(groups, query, strings.chat.newThread),
-    [groups, query, strings.chat.newThread],
+    () => filterThreadGroups(visibleGroups, query, strings.chat.newThread),
+    [visibleGroups, query, strings.chat.newThread],
   );
 
   // Pre-mounted closed so the first drag follows the finger without a
@@ -460,7 +480,7 @@ export function AppDrawer({
               <View style={[styles.menuList, searching ? styles.hidden : null]}>
                 <NavRow
                   icon={<MessagesSquare size={20} color={t.textBody} />}
-                  label={strings.tabs.chat}
+                  label={mainChatEnabled ? strings.mainChat.title : strings.tabs.chat}
                   accessibilityLabel={
                     unreadTotal > 0 ? strings.a11y.unreadTab(strings.tabs.chat) : undefined
                   }
@@ -581,6 +601,10 @@ export function AppDrawer({
                             key={item.threadId}
                             thread={item}
                             title={title}
+                            active={
+                              activeChat?.agentId === group.agentId &&
+                              activeChat?.threadId === item.threadId
+                            }
                             onOpen={() => onThreadPress(group, { ...item, title })}
                             onPin={() => onThreadPin(group, item)}
                             onRename={() => {

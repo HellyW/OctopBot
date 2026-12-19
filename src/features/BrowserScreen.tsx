@@ -823,7 +823,11 @@ export function BrowserScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: tokens.bg }]}>
       <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
-        {!fullscreen ? (
+        {fullscreen ? (
+          // iOS owns the navigation bar: hiding it takes an explicit
+          // hidden header, unmounting alone leaves the bar up.
+          <ScreenHeader hidden />
+        ) : (
           <ScreenHeader
             title={strings.browser.title}
             subtitle={
@@ -837,7 +841,7 @@ export function BrowserScreen() {
             }
             onBack={() => router.back()}
           />
-        ) : null}
+        )}
         {phase === 'unavailable' || phase === 'failed' ? (
           <View style={styles.center}>
             <Text style={[styles.centerTitle, { color: tokens.textPrimary }]}>

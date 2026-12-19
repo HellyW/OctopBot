@@ -8,6 +8,8 @@
  * Otherwise a conversation with content beats a blank "New Chat".
  */
 
+import { MAIN_CHAT_ROUTER_THREAD_TITLE, MAIN_CHAT_THREAD_TITLE } from '../main-chat';
+
 const BLANK_TITLE = 'New Chat';
 
 export interface ThreadResumeCandidate {
@@ -84,10 +86,18 @@ export function sortThreadsForResume<T extends ThreadResumeCandidate>(threads: r
 export function pickPreferredThread<T extends ThreadResumeCandidate>(
   threads: readonly T[],
 ): T | null {
-  if (threads.length === 0) {
+  // The main-chat and router threads are machinery, not conversations to
+  // resume: with the main chat off they must not hijack the expert's entry
+  // (an empty thread titled 主聊), and with it on the main chat is entered
+  // through its own path, never through resume.
+  const resumable = threads.filter(thread => {
+    const title = displayTitle(thread.title);
+    return title !== MAIN_CHAT_THREAD_TITLE && title !== MAIN_CHAT_ROUTER_THREAD_TITLE;
+  });
+  if (resumable.length === 0) {
     return null;
   }
-  const ordered = sortThreadsForResume(threads);
+  const ordered = sortThreadsForResume(resumable);
   return (
     ordered.find(thread => thread.is_active) ??
     ordered.find(thread => hasActivity(thread) && displayTitle(thread.title) !== BLANK_TITLE) ??

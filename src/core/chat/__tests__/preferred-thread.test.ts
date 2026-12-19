@@ -63,6 +63,20 @@ describe('pickPreferredThread', () => {
     expect(picked?.thread_id).toBe('pinned');
   });
 
+  it('never resumes the main-chat or router machinery threads', () => {
+    expect(
+      pickPreferredThread([
+        thread({ thread_id: 'main', title: '主聊', is_active: true, last_active: 900 }),
+        thread({ thread_id: 'router', title: '主聊路由', last_active: 800 }),
+      ]),
+    ).toBeNull();
+    const picked = pickPreferredThread([
+      thread({ thread_id: 'main', title: '主聊', is_active: true, last_active: 900 }),
+      thread({ thread_id: 'real', title: 'Deploy notes', has_messages: true, last_active: 100 }),
+    ]);
+    expect(picked?.thread_id).toBe('real');
+  });
+
   it('falls back to the newest empty thread when every row is blank', () => {
     const picked = pickPreferredThread([
       thread({ thread_id: 'older', created_at: 10 }),
