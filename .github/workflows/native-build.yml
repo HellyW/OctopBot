@@ -326,7 +326,7 @@ jobs:
         env:
           OCTOPBOT_USE_CCACHE: '1'
           OCTOPBOT_SKIP_DSYM: '1'
-          EXPO_IOS_BUILD_NU
+          EXPO_IOS_BUILD_NUMBER: ${{ github.run_number }}
           IOS_EXPORT_METHOD: ${{ secrets.IOS_EXPORT_METHOD || 'ad-hoc' }}
         run: bash ./scripts/build-ios-ipa.sh
 
