@@ -810,9 +810,9 @@ function ThreadScreenInner({
     mainAvatarFlashTimer.current = setTimeout(() => setMainAvatarFlash(null), 2600);
   };
   const [createdSuggestions, setCreatedSuggestions] = useState<ReadonlySet<string>>(new Set());
-  // Fork extension (alpha.31): entries the user already gave route
-  // feedback on — the light right/wrong row then disappears.
-  const [routeFeedbackGiven, setRouteFeedbackGiven] = useState<ReadonlySet<string>>(new Set());
+  // Fork extension (alpha.39): the right/wrong verdict lives on the
+  // entry itself (routeFeedback), so the buttons keep their selected
+  // state across re-entry and stay re-selectable.
   // Fork extension (alpha.33): a route choice the user ignored stays on
   // the bubble for a late pick (reassign + resend), never blocking.
   const [pendingRouteChoices, setPendingRouteChoices] = useState<
@@ -3655,6 +3655,33 @@ function ThreadScreenInner({
     if (entry) changeExpertForEntry(entry);
   };
 
+  // Fork extension (alpha.39): set/re-select the right/wrong verdict on
+  // an entry. Persists with the entry; stats/samples record only on an
+  // actual change, so re-tapping the selected side is a no-op.
+  const setEntryRouteFeedback = (entry: MainChatEntry, verdict: 'right' | 'wrong', at: number) => {
+    if (entry.routeFeedback === verdict) return;
+    mainTranscriptRef.current = mainTranscriptRef.current.map(row =>
+      row.id === entry.id ? { ...row, routeFeedback: verdict, routeFeedbackAt: at } : row,
+    );
+    persistMainStateRef.current();
+    dispatch({
+      type: 'historyLoaded',
+      threadId: existingThreadId ?? threadRef.current ?? 'main-chat-local',
+      turns: mainChatEntriesToTurns(mainTranscriptRef.current),
+      hitl: chatRef.current.hitl,
+      turnActive: chatRef.current.busy,
+    });
+    if (verdict === 'right') {
+      recordCorrectionSample(entry.userText, entry.agentId, entry.agentName);
+    }
+    recordRouteFeedbackEvent({
+      kind: verdict,
+      agentId: entry.agentId,
+      agentName: entry.agentName,
+      at,
+    });
+    if (verdict === 'wrong') openRouteAdjust(entry.id);
+  };
   const stop = () => {
     if (chatRef.current.stopRequested) {
       return;
@@ -4630,73 +4657,65 @@ function ThreadScreenInner({
                 })()
               : null}
             {(() => {
-              // Fork extension (alpha.31): light right/wrong feedback
-              // once the reply finished. Right reinforces this expert
-              // for similar messages; wrong opens the adjust panel.
+              // Fork extension (alpha.39): right/wrong verdict with
+              // selected/unselected states, persisted on the entry and
+              // re-selectable. Right reinforces this expert for similar
+              // messages; wrong opens the adjust panel.
               const entry = item.entryId
                 ? mainTranscriptRef.current.find(row => row.id === item.entryId)
                 : undefined;
-              if (
-                !entry ||
-                entry.status !== 'done' ||
-                !item.entryId ||
-                routeFeedbackGiven.has(item.entryId)
-              ) {
+              if (!entry || entry.status !== 'done' || !item.entryId) {
                 return null;
               }
               const entryId = item.entryId;
+              const verdict = entry.routeFeedback ?? null;
+              const renderVerdict = (side: 'right' | 'wrong') => {
+                const selected = verdict === side;
+                const faded = verdict !== null && !selected;
+                const tone = side === 'right' ? tokens.success : tokens.danger;
+                const soft = side === 'right' ? tokens.successSoft : tokens.dangerSoft;
+                const label =
+                  side === 'right'
+                    ? strings.mainChat.feedbackRight
+                    : strings.mainChat.feedbackWrong;
+                const Icon = side === 'right' ? Check : CircleX;
+                return (
+                  <PressableScale
+                    accessibilityRole="button"
+                    accessibilityLabel={label}
+                    accessibilityState={{ selected }}
+                    testID={`main-chat-feedback-${side}-${entryId}`}
+                    hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+                    style={[
+                      styles.routeFeedbackButton,
+                      selected
+                        ? { backgroundColor: tone, borderColor: tone }
+                        : { backgroundColor: soft, borderColor: tone, opacity: faded ? 0.45 : 1 },
+                    ]}
+                    onPress={() => setEntryRouteFeedback(entry, side, Date.now())}
+                  >
+                    <Icon
+                      size={13}
+                      strokeWidth={selected ? 3 : 2.5}
+                      color={selected ? tokens.textInverse : tone}
+                    />
+                    <Text
+                      style={[
+                        styles.routeFeedbackText,
+                        selected
+                          ? { color: tokens.textInverse, fontWeight: '700' }
+                          : { color: tokens.textPrimary },
+                      ]}
+                    >
+                      {label}
+                    </Text>
+                  </PressableScale>
+                );
+              };
               return (
                 <View style={styles.routeFeedbackRow}>
-                  <PressableScale
-                    accessibilityRole="button"
-                    accessibilityLabel={strings.mainChat.feedbackRight}
-                    testID={`main-chat-feedback-right-${entryId}`}
-                    hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
-                    style={[
-                      styles.routeFeedbackButton,
-                      { backgroundColor: tokens.successSoft, borderColor: tokens.success },
-                    ]}
-                    onPress={() => {
-                      recordCorrectionSample(entry.userText, entry.agentId, entry.agentName);
-                      recordRouteFeedbackEvent({
-                        kind: 'right',
-                        agentId: entry.agentId,
-                        agentName: entry.agentName,
-                        at: Date.now(),
-                      });
-                      setRouteFeedbackGiven(prev => new Set(prev).add(entryId));
-                    }}
-                  >
-                    <Check size={13} strokeWidth={2.5} color={tokens.success} />
-                    <Text style={[styles.routeFeedbackText, { color: tokens.textPrimary }]}>
-                      {strings.mainChat.feedbackRight}
-                    </Text>
-                  </PressableScale>
-                  <PressableScale
-                    accessibilityRole="button"
-                    accessibilityLabel={strings.mainChat.feedbackWrong}
-                    testID={`main-chat-feedback-wrong-${entryId}`}
-                    hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
-                    style={[
-                      styles.routeFeedbackButton,
-                      { backgroundColor: tokens.dangerSoft, borderColor: tokens.danger },
-                    ]}
-                    onPress={() => {
-                      recordRouteFeedbackEvent({
-                        kind: 'wrong',
-                        agentId: entry.agentId,
-                        agentName: entry.agentName,
-                        at: Date.now(),
-                      });
-                      setRouteFeedbackGiven(prev => new Set(prev).add(entryId));
-                      openRouteAdjust(entryId);
-                    }}
-                  >
-                    <CircleX size={13} color={tokens.danger} />
-                    <Text style={[styles.routeFeedbackText, { color: tokens.textPrimary }]}>
-                      {strings.mainChat.feedbackWrong}
-                    </Text>
-                  </PressableScale>
+                  {renderVerdict('right')}
+                  {renderVerdict('wrong')}
                 </View>
               );
             })()}

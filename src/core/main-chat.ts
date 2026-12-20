@@ -806,6 +806,14 @@ export interface MainChatEntry {
   suggestedExpert?: SuggestedExpert | null;
   /** Why this expert/conversation was chosen, shown on the route chip. */
   routeReason?: string | null;
+  /**
+   * Fork extension (alpha.39): the user's right/wrong verdict on this
+   * routing, persisted with the entry so the feedback buttons keep
+   * their selected state across re-entry; re-selectable.
+   */
+  routeFeedback?: 'right' | 'wrong' | null;
+  /** Epoch ms the verdict was last set; merge keeps the fresher one. */
+  routeFeedbackAt?: number;
 }
 
 /** Bounded so the local record stays small; older exchanges drop off. */
@@ -902,6 +910,14 @@ export function parseMainChatTranscript(raw: unknown): MainChatEntry[] {
         typeof entry.routeReason === 'string' && entry.routeReason.trim()
           ? entry.routeReason.trim().slice(0, 120)
           : null,
+      routeFeedback:
+        entry.routeFeedback === 'right' || entry.routeFeedback === 'wrong'
+          ? entry.routeFeedback
+          : null,
+      routeFeedbackAt:
+        typeof entry.routeFeedbackAt === 'number' && Number.isFinite(entry.routeFeedbackAt)
+          ? entry.routeFeedbackAt
+          : undefined,
     });
   }
   return [...byId.values()].sort((a, b) => a.at - b.at).slice(-MAIN_CHAT_TRANSCRIPT_LIMIT);
@@ -1498,6 +1514,12 @@ function mergeEntryPair(a: MainChatEntry, b: MainChatEntry): MainChatEntry {
     routeReason: winner.routeReason ?? loser.routeReason ?? null,
     suggestedExpert: winner.suggestedExpert ?? loser.suggestedExpert ?? null,
     correction: winner.correction === true || loser.correction === true,
+    // Fork extension (alpha.39): the fresher verdict wins, whichever
+    // copy carries it — re-selecting on one device must not be undone
+    // by an older snapshot merging back.
+    ...((winner.routeFeedbackAt ?? 0) >= (loser.routeFeedbackAt ?? 0)
+      ? { routeFeedback: winner.routeFeedback ?? null, routeFeedbackAt: winner.routeFeedbackAt }
+      : { routeFeedback: loser.routeFeedback ?? null, routeFeedbackAt: loser.routeFeedbackAt }),
   };
 }
 

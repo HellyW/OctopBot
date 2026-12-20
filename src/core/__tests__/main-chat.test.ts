@@ -167,6 +167,7 @@ describe('main-chat transcript', () => {
         suggestedExpert: null,
         correction: false,
         routeReason: null,
+        routeFeedback: null,
       },
     ]);
     const many = Array.from({ length: 205 }, (_, i) => entry(`e${i}`));
@@ -518,6 +519,17 @@ describe('main-chat snapshot', () => {
   });
 });
 
+describe('route feedback persistence (alpha.39)', () => {
+  it('round-trips the verdict and drops invalid values', () => {
+    const judged = { ...entry('a'), routeFeedback: 'wrong' as const, routeFeedbackAt: 123 };
+    expect(parseMainChatTranscript([judged])[0].routeFeedback).toBe('wrong');
+    expect(parseMainChatTranscript([judged])[0].routeFeedbackAt).toBe(123);
+    const bogus = { ...entry('b'), routeFeedback: 'maybe', routeFeedbackAt: 'soon' };
+    expect(parseMainChatTranscript([bogus])[0].routeFeedback).toBeNull();
+    expect(parseMainChatTranscript([bogus])[0].routeFeedbackAt).toBeUndefined();
+  });
+});
+
 describe('mergeMainChatEntries', () => {
   it('unions by id, oldest first, capped', () => {
     const a = [entry('a'), { ...entry('b'), at: entry('b').at + 1000 }];
@@ -530,6 +542,16 @@ describe('mergeMainChatEntries', () => {
     const merged = mergeMainChatEntries(many, []);
     expect(merged).toHaveLength(200);
     expect(merged[0].id).toBe('e50');
+  });
+
+  it('keeps the fresher route verdict when merging (alpha.39)', () => {
+    const right = { ...entry('a'), routeFeedback: 'right' as const, routeFeedbackAt: 100 };
+    const wrong = { ...entry('a'), routeFeedback: 'wrong' as const, routeFeedbackAt: 200 };
+    expect(mergeMainChatEntries([right], [wrong])[0].routeFeedback).toBe('wrong');
+    expect(mergeMainChatEntries([wrong], [right])[0].routeFeedback).toBe('wrong');
+    const none = entry('a');
+    expect(mergeMainChatEntries([none], [right])[0].routeFeedback).toBe('right');
+    expect(mergeMainChatEntries([right], [none])[0].routeFeedback).toBe('right');
   });
 
   it('terminal beats in-flight even with shorter text', () => {
