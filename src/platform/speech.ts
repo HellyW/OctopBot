@@ -38,6 +38,9 @@ export interface SpeechResult {
 export interface SpeechSessionOptions {
   /** BCP-47 language tag, e.g. `zh-CN` / `en-US`. */
   lang: string;
+  /** Fork extension (alpha.33): ASR biasing terms (expert names,
+   * jargon) via contextualStrings where the platform supports it. */
+  hotwords?: string[];
   onResult: (result: SpeechResult) => void;
   onError: (code: string, message: string) => void;
   onEnd: () => void;
@@ -187,6 +190,7 @@ export const speech: SpeechRecognizer = {
 
     mod.start({
       lang: options.lang,
+      ...(options.hotwords?.length ? { contextualStrings: options.hotwords } : {}),
       interimResults: true,
       continuous: false,
       addsPunctuation: true,

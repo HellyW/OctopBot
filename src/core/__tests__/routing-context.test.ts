@@ -1,15 +1,20 @@
 import type { MainChatEntry, MainChatRouteDecision } from '../main-chat';
 import {
+  TOPIC_SEGMENT_KEYWORD_LIMIT,
+  TOPIC_SEGMENT_LIMIT,
   applyContextFallback,
   bestRelatedContext,
   contextRelation,
   mostSimilarContext,
   previousRouteContext,
   recentRouteContexts,
+  topicSegmentToContext,
+  topicSegments,
   type PreviousRouteContext,
 } from '../routing-context';
 
 const NOW = 1_800_000_000_000;
+const DAY = 86_400_000;
 
 function entry(overrides: Partial<MainChatEntry> = {}): MainChatEntry {
   return {
@@ -73,9 +78,7 @@ describe('contextRelation', () => {
   });
 
   it('marks strong topical overlap as related', () => {
-    expect(contextRelation('qBittorrent 的 missingFiles 校验要等多久', previous)).toBe(
-      'related',
-    );
+    expect(contextRelation('qBittorrent 的 missingFiles 校验要等多久', previous)).toBe('related');
   });
 
   it('does not bind a clear new topic to the previous exchange', () => {
@@ -173,12 +176,12 @@ describe('applyContextFallback', () => {
       at: NOW - 3_600_000,
     };
     // Even a weak overlap beats a context-free default; newest wins ties.
-    expect(mostSimilarContext('积存金的事再想想', [previous, goldSegment], 'default')?.agentId).toBe(
-      'gold-expert',
-    );
-    expect(mostSimilarContext('完全无关的新问题', [previous, goldSegment], 'default')?.agentId).toBe(
-      'nas-expert',
-    );
+    expect(
+      mostSimilarContext('积存金的事再想想', [previous, goldSegment], 'default')?.agentId,
+    ).toBe('gold-expert');
+    expect(
+      mostSimilarContext('完全无关的新问题', [previous, goldSegment], 'default')?.agentId,
+    ).toBe('nas-expert');
     // No context (or only default context) -> null, caller uses default.
     expect(mostSimilarContext('新问题', [], 'default')).toBeNull();
     expect(
@@ -191,5 +194,137 @@ describe('applyContextFallback', () => {
     expect(applyContextFallback(defaultFallback, '那恢复了呢', prevDefault, 'default')).toBe(
       defaultFallback,
     );
+  });
+});
+
+describe('topicSegments (alpha.33 long-term retention)', () => {
+  const goldOld = (overrides: Partial<MainChatEntry> = {}): MainChatEntry =>
+    entry({
+      id: 'gold-1',
+      at: NOW - 60 * DAY,
+      userText: '工银积存金成本 839，补仓线定多少',
+      agentId: 'gold-expert',
+      agentName: '黄金专家',
+      threadId: 'thread-gold',
+      threadTitle: '积存金',
+      assistantText: '积存金补仓看 720-730，790 以上不追。',
+      ...overrides,
+    });
+
+  it('keeps segments far beyond the 24h window and still matches them', () => {
+    const entries = [goldOld(), entry({ id: 'recent', at: NOW - 60_000 })];
+    // The 24h context has forgotten the gold thread entirely…
+    expect(recentRouteContexts(entries, NOW).map(row => row.threadId)).toEqual(['thread-nas']);
+    // …but the topic segment survives and claims a returning message.
+    const segments = topicSegments(entries, NOW);
+    expect(segments.map(row => row.threadId)).toEqual(['thread-nas', 'thread-gold']);
+    const hit = bestRelatedContext('积存金补仓线到了吗', segments);
+    expect(hit?.threadId).toBe('thread-gold');
+    expect(hit?.agentId).toBe('gold-expert');
+    // Generic in/out: the hit is a full TopicSegment, keywords intact.
+    expect(hit?.keywords).toContain('积存');
+    // And it drives the context fallback end to end.
+    const decision = applyContextFallback(
+      defaultFallback,
+      '积存金补仓线到了吗',
+      segments,
+      'default',
+    );
+    expect(decision.agentId).toBe('gold-expert');
+    expect(decision.threadId).toBe('thread-gold');
+  });
+
+  it('merges one thread into one segment, most recent exchange naming it', () => {
+    const segments = topicSegments(
+      [
+        goldOld({ id: 'g1', at: NOW - 60 * DAY }),
+        goldOld({
+          id: 'g2',
+          at: NOW - 30 * DAY,
+          userText: '积存金又跌了，要不要补仓',
+          threadTitle: '积存金补仓',
+          assistantText: '先看金价到没到补仓线。',
+        }),
+        entry({ id: 'unrouted', agentId: '', threadId: '', at: NOW - DAY }),
+      ],
+      NOW,
+    );
+    expect(segments).toHaveLength(1);
+    const [segment] = segments;
+    expect(segment.exchanges).toBe(2);
+    expect(segment.at).toBe(NOW - 30 * DAY);
+    expect(segment.threadTitle).toBe('积存金补仓');
+    expect(segment.agentId).toBe('gold-expert');
+    // Keywords aggregate across the merged exchanges, bounded.
+    expect(segment.keywords).toContain('积存');
+    expect(segment.keywords).toContain('补仓');
+    expect(segment.keywords.length).toBeLessThanOrEqual(TOPIC_SEGMENT_KEYWORD_LIMIT);
+    // Both user texts ride along (chronological), latest reply kept.
+    expect(segment.userText).toContain('成本');
+    expect(segment.userText).toContain('又跌了');
+    expect(segment.assistantText).toContain('补仓线');
+  });
+
+  it('caps the set at the limit, most recently active first', () => {
+    const entries = Array.from({ length: TOPIC_SEGMENT_LIMIT + 5 }, (_, i) =>
+      entry({
+        id: `e${i}`,
+        at: NOW - (TOPIC_SEGMENT_LIMIT + 5 - i) * DAY,
+        userText: `话题编号 topic${i} 的讨论`,
+        agentId: `agent-${i}`,
+        threadId: `thread-${i}`,
+        threadTitle: `话题 ${i}`,
+      }),
+    );
+    const segments = topicSegments(entries, NOW);
+    expect(segments).toHaveLength(TOPIC_SEGMENT_LIMIT);
+    expect(segments[0].threadId).toBe(`thread-${TOPIC_SEGMENT_LIMIT + 4}`);
+    expect(segments[segments.length - 1].threadId).toBe('thread-5');
+    // An explicit smaller limit is honoured; zero means none.
+    expect(topicSegments(entries, NOW, 3)).toHaveLength(3);
+    expect(topicSegments(entries, NOW, 0)).toEqual([]);
+    expect(topicSegments([], NOW)).toEqual([]);
+  });
+
+  it('bounds segment text and keyword counts', () => {
+    const long = '存储池告警硬盘阵列'.repeat(200);
+    const [segment] = topicSegments([entry({ userText: long, assistantText: long })], NOW);
+    expect(segment.userText.length).toBeLessThanOrEqual(800);
+    expect(segment.assistantText.length).toBeLessThanOrEqual(1200);
+    expect(segment.keywords.length).toBeLessThanOrEqual(TOPIC_SEGMENT_KEYWORD_LIMIT);
+  });
+
+  it('topicSegmentToContext strips segment extras', () => {
+    const [segment] = topicSegments([goldOld()], NOW);
+    const context = topicSegmentToContext(segment);
+    expect(context).toEqual({
+      agentId: 'gold-expert',
+      agentName: '黄金专家',
+      threadId: 'thread-gold',
+      threadTitle: '积存金',
+      userText: segment.userText,
+      assistantText: segment.assistantText,
+      at: NOW - 60 * DAY,
+    });
+    expect('keywords' in context).toBe(false);
+  });
+
+  it('a segment keyword alone can carry the match when texts moved on', () => {
+    // The three most recent exchanges are terse, so the segment's
+    // kept texts carry no topic words; only the aggregated keywords
+    // remember what the thread is about.
+    const terse = (id: string, days: number) =>
+      goldOld({ id, at: NOW - days * DAY, userText: '好的知道了', assistantText: '嗯。' });
+    const segments = topicSegments(
+      [
+        goldOld({ id: 'g1', at: NOW - 60 * DAY }),
+        terse('g2', 59),
+        terse('g3', 58),
+        terse('g4', 57),
+      ],
+      NOW,
+    );
+    expect(segments[0].userText).not.toContain('积存');
+    expect(bestRelatedContext('积存金补仓线到了吗', segments)?.threadId).toBe('thread-gold');
   });
 });

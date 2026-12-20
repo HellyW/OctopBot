@@ -382,3 +382,46 @@ describe('alpha.32 cascade + capability + context (decideRoute)', () => {
     expect(correct / specialistCases.length).toBeGreaterThanOrEqual(0.9);
   });
 });
+
+describe('classifier expert exclusion', () => {
+  it('never selects the classifier expert, by name or id', () => {
+    const withClassifier: RouteCandidateExpert[] = [
+      ...roster,
+      {
+        agentId: 'classifier-1',
+        name: '主聊路由 · 分类',
+        description: '系统专家：仅供主聊分配消息，请勿手动对话',
+        topics: ['黄金', '基金', '积存金', '补仓', '挂载', '存储池'],
+        threads: [],
+      },
+    ];
+    for (const message of ['黄金积存金现在能补仓吗', '存储池告警挂载掉线']) {
+      const byName = decideRoute({
+        message,
+        candidates: withClassifier,
+        defaultAgentId: 'main',
+        contextSegments: [],
+        classifierDecision: null,
+      });
+      expect(byName.decision?.agentId).not.toBe('classifier-1');
+      const byId = decideRoute({
+        message,
+        candidates: withClassifier.map(row =>
+          row.agentId === 'classifier-1' ? { ...row, name: '改名了' } : row,
+        ),
+        defaultAgentId: 'main',
+        contextSegments: [],
+        classifierAgentId: 'classifier-1',
+        classifierDecision: {
+          agentId: 'classifier-1',
+          threadId: null,
+          reason: null,
+          confidence: 0.95,
+          suggestedExpert: null,
+          source: 'router',
+        },
+      });
+      expect(byId.decision?.agentId).not.toBe('classifier-1');
+    }
+  });
+});

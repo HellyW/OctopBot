@@ -24,6 +24,8 @@ const BROWSER_STT = 'browser';
 export { speechLocaleFromUi };
 
 export interface VoiceInputHandlers {
+  /** ASR biasing terms for system recognition (expert names, jargon). */
+  hotwords?: string[];
   /** Fired when a capture session begins (before any transcript). */
   onStart?: () => void;
   /** Partial transcript while the system recognizer is still refining. */
@@ -183,6 +185,7 @@ export function useVoiceInput(handlers: VoiceInputHandlers) {
     handlersRef.current.onStart?.();
     speech.start({
       lang: language,
+      hotwords: handlersRef.current.hotwords,
       onResult: ({ transcript, isFinal }) => {
         if (isFinal) {
           handlersRef.current.onText(transcript);

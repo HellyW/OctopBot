@@ -55,7 +55,17 @@ import {
 } from '@/core/main-chat-index';
 // Fork extension (alpha.31): context-aware routing — the previous
 // expert, not the default, is the fallback for continuations.
-import { contextRelation, recentRouteContexts } from '@/core/routing-context';
+import {
+  contextRelation,
+  recentRouteContexts,
+  topicSegments,
+} from '@/core/routing-context';
+import {
+  getCachedDecision,
+  parseRoutingCache,
+  putCachedDecision,
+  serializeRoutingCache,
+} from '@/core/routing-cache';
 import type { RouteChoice } from '@/core/routing-feedback';
 // Fork extension (alpha.32): routing core — one decision entry; this
 // module only collects inputs (index, profiles, samples) and presents
@@ -84,6 +94,12 @@ import {
 } from '@/core/semantic-routing';
 // Fork extension: reassignment learning (expert-first corrections).
 import type { RoutingCorrection } from '@/core/routing-corrections';
+import { buildExpertCreateBody } from '@/core/expert-create';
+import {
+  buildVoiceCorrectionPrompt,
+  parseVoiceCorrection,
+  shouldCorrectVoiceText,
+} from '@/core/voice-correction';
 import { readDurable, writeDurable } from '@/platform/durable-store';
 
 const MAIN_THREAD_KEY = 'main-chat.thread';
@@ -266,6 +282,7 @@ export function savePendingRouted(scope: string | null, pending: PendingRouted |
  */
 const ROUTING_INDEX_KEY = 'main-chat.routing-index';
 const EXPERT_PROFILES_KEY = 'routing-expert-profiles';
+const ROUTING_CACHE_KEY = 'routing-classification-cache';
 const ROUTING_INDEX_TTL_MS = 10 * 60_000;
 const indexMemory = new Map<string, RoutingIndex>();
 const indexWrites = new Map<string, Promise<void>>();
@@ -522,6 +539,13 @@ async function refreshRoutingIndex(
  * stale or when the roster changed. Concurrent callers share one build.
  * A persisted copy that fails validation is discarded and rebuilt.
  */
+/** Drops the in-memory routing index so the next route rebuilds it —
+ * called after an expert is created, so the new expert is immediately
+ * routable with a full profile instead of waiting out the TTL. */
+export function invalidateRoutingIndex(scope: string | null): void {
+  if (scope) indexMemory.delete(scope);
+}
+
 export function ensureRoutingIndex(
   http: HttpClient,
   scope: string | null,
@@ -616,6 +640,22 @@ function withRosterProfiles(index: RoutingIndex, agents: AgentSummary[]): Routin
  * expert profiles (and triggers the one-time system asset download) so
  * semantic recall on the send path only embeds the message itself.
  */
+/** Background profile refresh (alpha.33): invalidate + warm. Triggers:
+ * classifier-expert init (first index build scans every expert's
+ * config/memory), new expert created, roster/config drift (index
+ * roster check), periodic TTL revalidation, correction samples
+ * reaching a threshold. Never blocks a send; a failed refresh keeps
+ * the previous index/profiles (stale-while-revalidate). */
+export function refreshExpertProfiles(
+  http: HttpClient,
+  scope: string | null,
+  agents: AgentSummary[],
+  mainThreadId: string | null,
+): void {
+  invalidateRoutingIndex(scope);
+  warmMainChatRoutingIndex(http, scope, agents, mainThreadId);
+}
+
 export function warmMainChatRoutingIndex(
   http: HttpClient,
   scope: string | null,
@@ -979,8 +1019,175 @@ function expertTurn(options: ExpertTurnOptions, send: boolean): Promise<ExpertTu
   });
 }
 
+/** Dedicated classifier expert (Wilson 2026-12-20): classification
+ * runs on its own expert — configured once for structured JSON output —
+ * instead of borrowing the default expert's history. Its long-term
+ * routing memory (correction/profile summary) is kept in local cache
+ * and folded into the classification prompt; the server exposes no
+ * workspace-file write API, so nothing is written server-side beyond
+ * creating the expert itself. Creation failure falls back to the
+ * default expert and never blocks a send. */
+export { CLASSIFIER_EXPERT_NAME } from '@/core/routing/decide';
+import { CLASSIFIER_EXPERT_NAME } from '@/core/routing/decide';
+const CLASSIFIER_EXPERT_KEY = 'routing-classifier-expert';
+const CLASSIFIER_MEMORY_KEY = 'routing-classifier-memory';
+
+export interface ClassifierExpertRecord {
+  agentId: string;
+  name: string;
+  createdAt: number;
+}
+
+export async function readClassifierExpertRecord(
+  scope: string | null,
+): Promise<ClassifierExpertRecord | null> {
+  if (!scope) return null;
+  const raw = await readDataCache<unknown>(scope, CLASSIFIER_EXPERT_KEY).catch(() => null);
+  if (raw && typeof raw === 'object') {
+    const row = raw as Partial<ClassifierExpertRecord>;
+    if (typeof row.agentId === 'string' && row.agentId) {
+      return {
+        agentId: row.agentId,
+        name: typeof row.name === 'string' ? row.name : CLASSIFIER_EXPERT_NAME,
+        createdAt: typeof row.createdAt === 'number' ? row.createdAt : 0,
+      };
+    }
+  }
+  return null;
+}
+
+/** Clears the local record; the next classification recreates it. */
+export async function forgetClassifierExpert(scope: string | null): Promise<void> {
+  if (scope) await writeDataCache(scope, CLASSIFIER_EXPERT_KEY, null);
+}
+
+async function ensureClassifierExpert(
+  http: HttpClient,
+  scope: string | null,
+  agents: AgentSummary[],
+): Promise<string | null> {
+  const record = await readClassifierExpertRecord(scope);
+  if (record && agents.some(agent => agent.agent_id === record.agentId)) {
+    return record.agentId;
+  }
+  const existing = agents.find(agent => agent.name === CLASSIFIER_EXPERT_NAME);
+  if (existing) {
+    if (scope) {
+      void writeDataCache(scope, CLASSIFIER_EXPERT_KEY, {
+        agentId: existing.agent_id,
+        name: existing.name,
+        createdAt: Date.now(),
+      } satisfies ClassifierExpertRecord);
+    }
+    return existing.agent_id;
+  }
+  try {
+    const api = new AgentsApi(http);
+    const created = await api.create(
+      buildExpertCreateBody({
+        name: CLASSIFIER_EXPERT_NAME,
+        description: '系统专家：仅供主聊分配消息，请勿手动对话',
+        rolePrompt: [
+          '你是主聊的路由分类专家，只做专家分配判断，不回答用户问题。',
+          '只输出一个 JSON 对象（agent_id/thread_id/reason/confidence/thread_confidence/evidence/no_match/suggested_expert），不要解释、不要寒暄、不要 markdown 代码块。',
+          '分配三条原则：1) 先根据上下文，消息可能延续上文某段对话；2) 先分配专家、再分配会话，旧会话相似不能跨专家抢任务；3) 没有合适专家时判断是否值得新建专家并建议，否则交给上下文最相似的专家，默认专家只作最后兜底。',
+          'confidence 填真实把握（0-1），evidence 填可核查依据原词。判断保守、稳定、低随机：同类问题给一致结论，绝不瞎分配。',
+        ].join('\n'),
+      }),
+    );
+    await api.start(created.agent_id).catch(() => undefined);
+    if (scope) {
+      // Initial routing memory (local; server has no workspace write
+      // API): rules + the format correction/profile summaries take.
+      void writeDataCache(scope, CLASSIFIER_MEMORY_KEY, {
+        updatedAt: Date.now(),
+        note: '路由规则：先上下文、先专家后会话、无合适专家先问建新专家。样本沉淀格式：用户改派倾向（专家×次数）、专家画像关键词。',
+      });
+    }
+    if (scope) {
+      void writeDataCache(scope, CLASSIFIER_EXPERT_KEY, {
+        agentId: created.agent_id,
+        name: created.name,
+        createdAt: Date.now(),
+      } satisfies ClassifierExpertRecord);
+    }
+    return created.agent_id;
+  } catch {
+    return null;
+  }
+}
+
+/** Light voice-transcript correction (alpha.33) on the classifier
+ * expert (default fallback), throwaway thread, 8s budget. Any
+ * failure/timeout returns null and the caller keeps the raw text —
+ * sending is never blocked. */
+export async function correctVoiceText(
+  deps: {
+    http: HttpClient;
+    baseUrl: string;
+    scope?: string | null;
+    token: () => string | null;
+  },
+  defaultAgentId: string,
+  agents: AgentSummary[],
+  rawText: string,
+  hotwords: string[],
+): Promise<string | null> {
+  if (!shouldCorrectVoiceText(rawText)) return null;
+  const threads = new ThreadsApi(deps.http);
+  const classifierId =
+    (await ensureClassifierExpert(deps.http, deps.scope ?? null, agents).catch(() => null)) ??
+    defaultAgentId;
+  let threadId: string | null = null;
+  try {
+    const created = await threads.create(classifierId);
+    threadId = created.thread_id;
+    const result = await runExpertTurn({
+      baseUrl: deps.baseUrl,
+      token: deps.token,
+      agentId: classifierId,
+      threadId,
+      text: buildVoiceCorrectionPrompt(rawText, hotwords),
+      turnFields: { conversation_mode: 'ask' },
+      timeoutMs: 8_000,
+    });
+    if (result.failed || result.hitlPaused) return null;
+    const corrected = parseVoiceCorrection(rawText, result.text);
+    return corrected !== rawText ? corrected : null;
+  } catch {
+    return null;
+  } finally {
+    if (threadId) void threads.removeQuietly(classifierId, threadId);
+  }
+}
+
+/** Routing long-term memory summary folded into classification. */
+async function classifierMemoryNote(
+  scope: string | null,
+  corrections: readonly RoutingCorrection[] | undefined,
+): Promise<string> {
+  const lines: string[] = [];
+  if (corrections?.length) {
+    const byExpert = new Map<string, number>();
+    for (const row of corrections) {
+      byExpert.set(row.agentName, (byExpert.get(row.agentName) ?? 0) + 1);
+    }
+    lines.push(
+      `用户历史改派倾向：${[...byExpert.entries()].map(([name, n]) => `${name}×${n}`).join('、')}`,
+    );
+  }
+  if (scope && lines.length) {
+    void writeDataCache(scope, CLASSIFIER_MEMORY_KEY, {
+      updatedAt: Date.now(),
+      note: lines.join('\n'),
+    });
+  }
+  return lines.join('\n');
+}
+
 /**
- * Classifies one message with the default expert in a throwaway thread
+ * Classifies one message in a throwaway thread on the classifier
+ * expert (default expert as fallback)
  * (deleted afterwards so routing never pollutes its conversation list).
  * Any failure — timeout, unparseable reply, invented ids — returns null and
  * the caller uses the local heuristic instead.
@@ -989,6 +1196,7 @@ async function classifyWithDefaultExpert(
   deps: {
     http: HttpClient;
     baseUrl: string;
+    scope?: string | null;
     token: () => string | null;
     registerCancel?: (cancel: () => void) => void;
     isCancelled?: () => boolean;
@@ -997,30 +1205,41 @@ async function classifyWithDefaultExpert(
   message: string,
   candidates: RouteCandidateExpert[],
   transcript: MainChatEntry[],
+  agents: AgentSummary[] = [],
+  corrections?: readonly RoutingCorrection[],
 ): Promise<MainChatRouteDecision | null> {
   const threads = new ThreadsApi(deps.http);
+  // Dedicated classifier expert first; default expert is the fallback
+  // when it cannot be created/found. Either way the throwaway thread
+  // is deleted afterwards and swept if a kill leaves it behind.
+  const classifierId =
+    (await ensureClassifierExpert(deps.http, deps.scope ?? null, agents).catch(() => null)) ??
+    defaultAgentId;
+  const memoryNote = await classifierMemoryNote(deps.scope ?? null, corrections);
   let routerThreadId: string | null = null;
   let titleUpdate: Promise<void> = Promise.resolve();
   try {
-    const created = await threads.create(defaultAgentId);
+    const created = await threads.create(classifierId);
     routerThreadId = created.thread_id;
     // Title is only a machinery marker for drawer/index filtering; it
     // must not serialize ahead of the classification turn.
     titleUpdate = threads
-      .update(defaultAgentId, routerThreadId, { title: MAIN_CHAT_ROUTER_THREAD_TITLE })
+      .update(classifierId, routerThreadId, { title: MAIN_CHAT_ROUTER_THREAD_TITLE })
       .then(() => undefined)
       .catch(() => undefined);
     const result = await runExpertTurn({
       baseUrl: deps.baseUrl,
       token: deps.token,
-      agentId: defaultAgentId,
+      agentId: classifierId,
       threadId: routerThreadId,
-      text: buildRouterPrompt(
-        message,
-        candidates,
-        recentRouteContext(transcript, 5, Date.now()),
-        defaultAgentId,
-      ),
+      text:
+        (memoryNote ? `${memoryNote}\n` : '') +
+        buildRouterPrompt(
+          message,
+          candidates,
+          recentRouteContext(transcript, 5, Date.now()),
+          defaultAgentId,
+        ),
       turnFields: { conversation_mode: 'ask' },
       timeoutMs: ROUTER_TIMEOUT_MS,
       registerCancel: deps.registerCancel,
@@ -1043,8 +1262,8 @@ async function classifyWithDefaultExpert(
       // are filtered from drawer/index, and the next classification
       // sweeps any that a killed app left behind.
       const threadId = routerThreadId;
-      void titleUpdate.then(() => threads.removeQuietly(defaultAgentId, threadId));
-      sweepRouterThreads(deps.http, defaultAgentId, threadId);
+      void titleUpdate.then(() => threads.removeQuietly(classifierId, threadId));
+      sweepRouterThreads(deps.http, classifierId, threadId);
     }
   }
 }
@@ -1148,7 +1367,15 @@ export async function routeMainChatMessage(
   // Recent context segments (newest first): a message may continue any
   // of them, not just the latest — routing returns it to that segment's
   // expert and original thread.
-  const contextSegments = recentRouteContexts(input.transcript);
+  const recentSegments = recentRouteContexts(input.transcript);
+  // Long-term topic segments (bounded 20) let a far-back topic resume;
+  // recent segments rank first for follow-up pinning.
+  const contextSegments = [
+    ...recentSegments,
+    ...topicSegments(input.transcript).filter(
+      segment => !recentSegments.some(row => row.threadId === segment.threadId),
+    ),
+  ];
   const previousContext = contextSegments[0] ?? null;
   if (isFollowUpMessage(input.message) || contextRelation(input.message, previousContext) === 'followup') {
     const last = previousContext;
@@ -1174,7 +1401,7 @@ export async function routeMainChatMessage(
   const index = await ensureRoutingIndex(
     deps.http,
     deps.scope ?? null,
-    input.agents,
+    input.agents.filter(agent => agent.name !== CLASSIFIER_EXPERT_NAME),
     input.mainThreadId,
   ).catch((): RoutingIndex => ({
     version: ROUTING_INDEX_VERSION,
@@ -1214,6 +1441,8 @@ export async function routeMainChatMessage(
     corrections: input.corrections,
     feedbackStats: input.feedbackStats,
     hasAttachments: input.hasAttachments,
+    classifierAgentId:
+      (await readClassifierExpertRecord(deps.scope ?? null))?.agentId ?? null,
   };
   let routed = decideRoute(decideInput);
   if (routed.needsClassifier) {
@@ -1256,13 +1485,59 @@ export async function routeMainChatMessage(
       const narrowed = semantic
         ? narrowRouterCandidates(candidates, semantic, input.defaultExpert.agent_id)
         : candidates;
-      const classifierDecision = await classifyWithDefaultExpert(
-        deps,
-        input.defaultExpert.agent_id,
+      // Classification cache: same-topic messages reuse the expert
+      // choice for 7 days instead of paying a classifier turn.
+      const roster = narrowed.map(row => ({
+        agentId: row.agentId,
+        name: row.name,
+        description: row.description,
+      }));
+      const cacheScopeKey = deps.scope ?? null;
+      const cachedEntries = cacheScopeKey
+        ? parseRoutingCache(await readDataCache<unknown>(cacheScopeKey, ROUTING_CACHE_KEY))
+        : [];
+      const cached = getCachedDecision(
+        cachedEntries,
         input.message,
-        narrowed,
-        input.transcript,
+        roster,
+        input.defaultExpert.agent_id,
       );
+      let classifierDecision: MainChatRouteDecision | null;
+      if (cached) {
+        classifierDecision = cached.decision;
+        if (cacheScopeKey) {
+          void writeDataCache(
+            cacheScopeKey,
+            ROUTING_CACHE_KEY,
+            serializeRoutingCache(cached.entries),
+          );
+        }
+      } else {
+        classifierDecision = await classifyWithDefaultExpert(
+          deps,
+          input.defaultExpert.agent_id,
+          input.message,
+          narrowed,
+          input.transcript,
+          input.agents,
+          input.corrections,
+        );
+        if (classifierDecision && cacheScopeKey) {
+          void writeDataCache(
+            cacheScopeKey,
+            ROUTING_CACHE_KEY,
+            serializeRoutingCache(
+              putCachedDecision(
+                cachedEntries,
+                input.message,
+                roster,
+                classifierDecision,
+                input.defaultExpert.agent_id,
+              ),
+            ),
+          );
+        }
+      }
       routed = decideRoute({ ...decideInput, classifierDecision });
     }
   }

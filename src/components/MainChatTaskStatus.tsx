@@ -30,12 +30,15 @@ export function MainChatTaskStatus({
   waiting,
   queued,
   held,
+  parallel = 0,
 }: {
   routing: boolean;
   busy: boolean;
   waiting: boolean;
   queued: number;
   held: boolean;
+  /** In-flight subtasks of a parallel group (alpha.33 summary). */
+  parallel?: number;
 }) {
   const t = useTokens();
   const { t: strings } = useI18n();
@@ -159,6 +162,7 @@ export function MainChatTaskStatus({
   // expert; repeating it here only added noise.
   const trailing = [
     showTimer && view.totalLabel !== null ? strings.mainChat.taskTotal(view.totalLabel) : null,
+    parallel > 1 ? strings.mainChat.taskParallel(parallel) : null,
     queued > 0 ? strings.mainChat.taskQueued(queued) : null,
     held ? strings.mainChat.taskHeld : null,
   ]

@@ -11,6 +11,8 @@
  * The boost is deliberately small and capped: a correction is evidence,
  * not a rule. It may break a near-tie toward the corrected expert, but it
  * must never overpower a clear remit match elsewhere （宁可兜底不要错分）.
+ * Samples also age: weight halves every 90 days and expires past 180
+ * ({@link correctionAgeWeight}), judged against an injectable `now`.
  * Callers add {@link correctionBoost} to the heuristic score, or consult
  * {@link bestCorrectionAgent} for a standalone signal. `main-chat.ts`
  * must not import this module (it is imported here for tokenisation);
@@ -38,6 +40,16 @@ export const CORRECTION_KEYWORD_LIMIT = 12;
 export const CORRECTION_BOOST_MAX = 0.35;
 /** Minimum boost for {@link bestCorrectionAgent} to name an expert. */
 export const CORRECTION_BOOST_MIN = 0.18;
+/**
+ * Sample ageing (alpha.33): a correction's weight halves every 90 days
+ * of wall-clock age and expires outright past 180 days. Who owned a
+ * topic half a year ago is stale evidence — remits, experts and the
+ * user's own habits move on — so old samples fade instead of voting
+ * forever at near-full strength.
+ */
+export const CORRECTION_HALF_LIFE_MS = 90 * 86_400_000;
+/** Samples older than this (strictly) no longer count at all. */
+export const CORRECTION_MAX_AGE_MS = 180 * 86_400_000;
 
 /**
  * Filler beyond `GENERIC_TOKENS` in main-chat: request scaffolding and
@@ -231,11 +243,22 @@ const FILLER_PHRASES = [
  */
 const FUNCTION_CHARS = new Set('的了是我你他她它这那没不也又再被和与或而之其为以于怎么哪谁啥');
 
-export function extractCorrectionKeywords(text: string): string[] {
+/**
+ * Strips request-scaffolding phrases before tokenising. Shared with
+ * the classification cache (`routing-cache.ts`), whose message
+ * fingerprint must not change when only the scaffolding does — and
+ * must not mint cross-boundary noise bigrams （我看/看这） from it.
+ */
+export function stripRoutingFillerPhrases(text: string): string {
   let cleaned = text;
   for (const phrase of FILLER_PHRASES) {
     cleaned = cleaned.split(phrase).join(' ');
   }
+  return cleaned;
+}
+
+export function extractCorrectionKeywords(text: string): string[] {
+  const cleaned = stripRoutingFillerPhrases(text);
   const lower = cleaned.toLowerCase();
   const ranked = [...distinctiveTokens(cleaned)]
     .filter(
@@ -298,32 +321,42 @@ export function makeCorrection(
 }
 
 /**
- * Recency weight in [0.85, 1]: the newest sample in the set weighs
- * fully, older ones decay slightly (half-life ~30 days, floored so an
- * old-but-unique correction still counts). Relative to the set's newest
- * sample rather than a wall clock, so the boost is a pure function of
- * the stored samples.
+ * Age weight in [0, 1] of a sample made at `at`, judged at `now`:
+ * 1 when fresh, halving every {@link CORRECTION_HALF_LIFE_MS}
+ * (90 days → 0.5, 180 days → 0.25), and 0 once older than
+ * {@link CORRECTION_MAX_AGE_MS} — expired samples are inert, however
+ * many of them agree. A sample timestamped in the future (clock skew)
+ * counts as fresh rather than vanishing.
  */
-function recencyWeight(at: number, newestAt: number): number {
-  const ageDays = Math.max(0, newestAt - at) / 86_400_000;
-  return 0.85 + 0.15 * Math.exp(-ageDays / 30);
+export function correctionAgeWeight(at: number, now: number): number {
+  const ageMs = now - at;
+  if (ageMs > CORRECTION_MAX_AGE_MS) {
+    return 0;
+  }
+  return 0.5 ** (Math.max(0, ageMs) / CORRECTION_HALF_LIFE_MS);
 }
 
 /**
  * Score boost in [0, {@link CORRECTION_BOOST_MAX}] that past corrections
  * give `agentId` for `text`. Each of the expert's samples contributes
  * by the fraction of its keywords the message hits, weighted by
- * recency; multiple samples combine with diminishing returns (each next
- * counts half), so repeating one correction cannot stack past the cap
- * and a single weak keyword overlap stays negligible.
+ * {@link correctionAgeWeight} at `now` (injectable for tests; the
+ * wall clock by default, so stored samples genuinely fade and expire
+ * in production); multiple samples combine with diminishing returns
+ * (each next counts half), so repeating one correction cannot stack
+ * past the cap and a single weak keyword overlap stays negligible.
  */
 export function correctionBoost(
   corrections: readonly RoutingCorrection[],
   text: string,
   agentId: string,
+  now: number = Date.now(),
 ): number {
   const mine = corrections.filter(
-    correction => correction.agentId === agentId && correction.keywords.length > 0,
+    correction =>
+      correction.agentId === agentId &&
+      correction.keywords.length > 0 &&
+      correctionAgeWeight(correction.at, now) > 0,
   );
   if (mine.length === 0) {
     return 0;
@@ -333,7 +366,6 @@ export function correctionBoost(
     return 0;
   }
   const lower = text.toLowerCase();
-  const newestAt = Math.max(...corrections.map(correction => correction.at));
   const contributions = mine
     .map(correction => {
       const hits = correction.keywords.filter(
@@ -344,7 +376,7 @@ export function correctionBoost(
         return 0;
       }
       const hitRatio = hits / correction.keywords.length;
-      return CORRECTION_BOOST_MAX * hitRatio * recencyWeight(correction.at, newestAt);
+      return CORRECTION_BOOST_MAX * hitRatio * correctionAgeWeight(correction.at, now);
     })
     .filter(value => value > 0)
     .sort((a, b) => b - a);
@@ -364,9 +396,11 @@ export function correctionBoost(
 export function bestCorrectionAgent(
   corrections: readonly RoutingCorrection[],
   text: string,
+  now: number = Date.now(),
 ): { agentId: string; agentName: string; boost: number } | null {
   const byAgent = new Map<string, RoutingCorrection>();
   for (const correction of corrections) {
+    if (correctionAgeWeight(correction.at, now) === 0) continue;
     const known = byAgent.get(correction.agentId);
     if (!known || correction.at > known.at) {
       byAgent.set(correction.agentId, correction);
@@ -374,7 +408,7 @@ export function bestCorrectionAgent(
   }
   let best: { agentId: string; agentName: string; boost: number; at: number } | null = null;
   for (const latest of byAgent.values()) {
-    const boost = correctionBoost(corrections, text, latest.agentId);
+    const boost = correctionBoost(corrections, text, latest.agentId, now);
     if (
       boost >= CORRECTION_BOOST_MIN &&
       (!best || boost > best.boost || (boost === best.boost && latest.at > best.at))

@@ -100,6 +100,9 @@ interface ChatInputProps {
   inputRef?: RefObject<ComponentRef<typeof TextInput> | null>;
   /** Field placeholder; defaults to the chat-home wording. */
   placeholder?: string;
+  /** Fork extension (alpha.33): ASR biasing terms + light correction. */
+  voiceHotwords?: string[];
+  onVoiceCorrect?: (text: string) => Promise<string | null>;
 }
 
 // Module scope: layout-animation builders are not rebuilt per render. Only
@@ -144,6 +147,8 @@ export function ChatInput({
   options,
   inputRef,
   placeholder,
+  voiceHotwords,
+  onVoiceCorrect,
 }: ChatInputProps) {
   const t = useTokens();
   const { t: strings } = useI18n();
@@ -280,7 +285,13 @@ export function ChatInput({
     }
   };
 
+  const [voiceCorrection, setVoiceCorrection] = useState<{
+    raw: string;
+    corrected: string;
+    base: string;
+  } | null>(null);
   const voice = useVoiceInput({
+    hotwords: voiceHotwords,
     onStart: () => {
       baseBeforeVoice.current = text;
     },
@@ -289,6 +300,24 @@ export function ChatInput({
     },
     onText: spoken => {
       mergeVoice(spoken, false);
+      // Light correction preview: raw text is already in the field and
+      // sendable; a corrected version replaces it when it lands, with
+      // one tap back to the original. Failure/timeout keeps the raw.
+      if (onVoiceCorrect && spoken.trim()) {
+        const base = baseBeforeVoice.current;
+        void onVoiceCorrect(spoken)
+          .then(corrected => {
+            if (corrected && corrected !== spoken) {
+              const joined = base
+                ? `${base}${base.endsWith(' ') ? '' : ' '}${corrected}`
+                : corrected;
+              applyText(joined);
+              baseBeforeVoice.current = joined;
+              setVoiceCorrection({ raw: spoken, corrected, base });
+            }
+          })
+          .catch(() => undefined);
+      }
     },
   });
 
@@ -515,6 +544,29 @@ export function ChatInput({
       }
     >
       {options}
+      {voiceCorrection ? (
+        <View style={styles.pasteRow}>
+          <Text style={[styles.failedHint, { color: t.textSecondary }]}>
+            {strings.voice.corrected}
+          </Text>
+          <PressableScale
+            accessibilityRole="button"
+            accessibilityLabel={strings.voice.useOriginal}
+            testID="composer-voice-use-original"
+            onPress={() => {
+              const { raw, base } = voiceCorrection;
+              const joined = base ? `${base}${base.endsWith(' ') ? '' : ' '}${raw}` : raw;
+              applyText(joined);
+              baseBeforeVoice.current = joined;
+              setVoiceCorrection(null);
+            }}
+          >
+            <Text style={[styles.failedHint, { color: t.accent }]}>
+              {strings.voice.useOriginal}
+            </Text>
+          </PressableScale>
+        </View>
+      ) : null}
       {hasPending ? (
         <ScrollView
           horizontal

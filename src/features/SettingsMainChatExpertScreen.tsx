@@ -4,6 +4,11 @@ import { StyleSheet, Text, View } from 'react-native';
 import { SettingsRow, SettingsSection } from '@/components/Settings';
 import { cacheScope } from '@/core/data-cache';
 import { feedbackSummary, parseFeedbackStats } from '@/core/routing-strategy';
+import {
+  forgetClassifierExpert,
+  readClassifierExpertRecord,
+  type ClassifierExpertRecord,
+} from '@/features/main-chat';
 import { useAuth } from '@/features/auth';
 import { useChatPreferences } from '@/features/chat-preferences-context';
 import { SettingsPage, useAgents } from '@/features/settings-shared';
@@ -32,6 +37,7 @@ export function SettingsMainChatExpertScreen() {
   // null until the cache read lands, so the empty state never flashes
   // ahead of real data.
   const [feedback, setFeedback] = useState<FeedbackRow[] | null>(null);
+  const [classifier, setClassifier] = useState<ClassifierExpertRecord | null>(null);
   const scope = cacheScope(baseUrl, user?.id ?? null);
   // Signed out (no scope) there is nothing recorded to show.
   const shownFeedback = scope ? feedback : [];
@@ -41,6 +47,9 @@ export function SettingsMainChatExpertScreen() {
       return;
     }
     let cancelled = false;
+    void readClassifierExpertRecord(scope).then(row => {
+      if (!cancelled) setClassifier(row);
+    });
     void readDataCache<unknown>(scope, FEEDBACK_STATS_KEY)
       .then(raw => {
         if (!cancelled) {
@@ -73,12 +82,14 @@ export function SettingsMainChatExpertScreen() {
             chatPreferences.update({ mainChatExpertId: null });
           }}
         />
-        {agents.map((agent, index) => (
+        {agents
+          .filter(agent => agent.name !== '主聊路由 · 分类')
+          .map((agent, index, visible) => (
           <SettingsRow
             key={agent.agent_id}
             title={agent.name}
             selected={chatPreferences.mainChatExpertId === agent.agent_id}
-            last={index === agents.length - 1}
+            last={index === visible.length - 1}
             testID={`settings-main-chat-expert-${agent.agent_id}`}
             onPress={() => {
               haptics.selection();
@@ -86,6 +97,28 @@ export function SettingsMainChatExpertScreen() {
             }}
           />
         ))}
+      </SettingsSection>
+      <SettingsSection
+        title={strings.settings.classifierExpertTitle}
+        footer={strings.settings.classifierExpertFooter}
+      >
+        <SettingsRow
+          title={
+            classifier
+              ? strings.settings.classifierExpertBody(classifier.name)
+              : strings.settings.classifierExpertNone
+          }
+          testID="settings-classifier-expert"
+        />
+        <SettingsRow
+          title={strings.settings.classifierExpertRebuild}
+          last
+          testID="settings-classifier-expert-rebuild"
+          onPress={() => {
+            haptics.selection();
+            void forgetClassifierExpert(scope).then(() => setClassifier(null));
+          }}
+        />
       </SettingsSection>
       {shownFeedback !== null ? (
         <SettingsSection

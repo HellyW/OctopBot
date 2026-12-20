@@ -70,6 +70,8 @@ export interface DecideRouteInput {
   classifierDecision?: MainChatRouteDecision | null;
   /** Prebuilt keyword index over `candidates` (performance). */
   keywordIndex?: ExpertKeywordIndex;
+  /** Dedicated classifier expert id — never a routing candidate. */
+  classifierAgentId?: string | null;
 }
 
 export interface DecideRouteResult {
@@ -85,8 +87,8 @@ export interface DecideRouteResult {
 }
 
 /** Ranked local scores with capability bonus, for the choice prompt. */
-function rankedForChoice(input: DecideRouteInput) {
-  return scoreHeuristicExperts(input.message, [...input.candidates])
+function rankedForChoice(input: DecideRouteInput, roster: readonly RouteCandidateExpert[]) {
+  return scoreHeuristicExperts(input.message, [...roster])
     .map(row => ({
       agentId: row.expert.agentId,
       name: row.expert.name,
@@ -96,9 +98,16 @@ function rankedForChoice(input: DecideRouteInput) {
     .sort((a, b) => b.score - a.score);
 }
 
+/** The classifier expert must never be selected (dead loop). Excluded
+ * by id AND by its system name marker, whichever is known. */
+export const CLASSIFIER_EXPERT_NAME = '主聊路由 · 分类';
+
 export function decideRoute(input: DecideRouteInput): DecideRouteResult {
-  const { message, candidates, defaultAgentId } = input;
-  const roster = [...candidates];
+  const { message, defaultAgentId } = input;
+  const roster = input.candidates.filter(
+    row =>
+      row.agentId !== input.classifierAgentId && row.name !== CLASSIFIER_EXPERT_NAME,
+  );
   let decision: MainChatRouteDecision | null = null;
   let corrected = false;
 
@@ -169,7 +178,7 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
   const choice =
     !input.hasAttachments && !corrected && decision.source !== 'followup' && !decision.suggestedExpert
       ? shouldAskRouteChoice({
-          ranked: rankedForChoice(input),
+          ranked: rankedForChoice(input, roster),
           defaultAgentId,
           confidence: calibratedConfidence,
           chosenAgentId: decision.agentId,
