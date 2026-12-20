@@ -1,16 +1,16 @@
 /**
- * Fork extension (alpha.31): context-aware routing.
+ * Fork extension (alpha.31, priority strengthened alpha.40):
+ * context-aware routing.
  *
- * Wilson's rule (2026-12-20): a message often only makes sense against
- * the previous exchange, so the fallback expert is the PREVIOUS expert,
- * not the configured default. The default expert is the fallback only
- * when there is no usable previous exchange.
- *
- * Expert-first still holds: context is an input to expert matching, not
- * a hijack. A decision that confidently names another expert (clear new
- * domain) stands; context only replaces a would-be default fallback,
- * and pins pure follow-ups / anaphoric continuations to the previous
- * expert's thread.
+ * Wilson's rule (2026-12-20, restated after real-device misses): the
+ * highest routing priority is the previous / recent context experts,
+ * NOT the default expert and not a fresh domain guess. A short
+ * follow-up, an anaphoric reference, or a continuation action on the
+ * previous exchange's output （先生成文件，再「把文件发我」) stays with
+ * that expert + thread. Only strong explicit new-topic evidence — a
+ * long, self-contained message another expert owns with very high
+ * confidence, or an explicit topic-change marker — breaks the pin.
+ * The default expert is the fallback only with no usable context.
  */
 
 import {
@@ -235,6 +235,57 @@ const ANAPHORIC_LEAD =
 const ELLIPTICAL_NE = /^那[^，。；]{0,24}呢[。？?！! ]*$/;
 const TRAILING_NE = /呢[。？?！! ]*$/;
 
+// alpha.40 continuation actions: the message operates on the previous
+// exchange's output instead of naming a new task. The real-device miss
+// was 「先让专家生成文件，再让他把文件发我」 switching experts at the
+// hand-off: 「把文件发我」 has no anaphoric lead and shares at most one
+// token with the previous exchange, so every layer treated it as a
+// fresh task and a keyword/classifier pick elsewhere won.
+const HANDOFF_ACTION =
+  /(发给我|发我|发出来|发过来|发到这里|贴出来|给我看看|给我看一下|再发一遍|重新发|send (it|that|the file) (to me|here))/i;
+const ARTIFACT_REFERENCE =
+  /(刚才|刚刚|上面|前面|之前|上一步|生成|做好的|写好的|那个|这个|这份|那份|该).{0,12}(文件|报告|文档|结果|表格|图片|压缩包|链接|代码|方案|内容)/;
+const REFERENT_ACTION = /^(把|将).{0,24}(发|给|传|贴|导出|下载|打开|改|删|保存|整理)/;
+const NEXT_STEP_ACTION =
+  /^(继续|接着|然后|下一步|改一下|调整一下|优化一下|完善一下|补充一下|检查一下|验证一下|确认一下|导出一下|保存下来|整理一下|再(改|调|优化|完善|补充|检查|生成|发|试|做一遍|看看))/;
+// Status ellipsis: asks about the previous task's state, names nothing.
+const STATUS_ELLIPSIS =
+  /^(好了吗|好了没|弄好了吗|处理完了吗|完成了吗|结果呢|结果怎么样|怎么样了|还没好吗|进度呢|到哪一步了)[。？?！! ]*$/;
+const ANAPHORIC_ANYWHERE =
+  /(刚才|刚刚|上面|前面|上文|之前说的|你说的|你刚才|那个|这个|这些|那些|它)/;
+// Explicit topic change: the user says this is a new matter, so the
+// context pin must not claim it even when it is short.
+const NEW_TOPIC_MARKER =
+  /(换个话题|换个问题|换一件事|新问题|另外问|顺便问|问个别的|问个其他|与上文无关| unrelated)/i;
+
+/** True when the user explicitly marks a topic change. */
+export function hasExplicitNewTopicMarker(message: string): boolean {
+  return NEW_TOPIC_MARKER.test(message.trim());
+}
+
+/**
+ * True when a short message continues the previous exchange: an
+ * anaphoric reference, a hand-off of its output （把文件发我）, or a
+ * next-step action on it （再改一下格式）. Such messages carry no
+ * standalone topic — their owner is the context expert, and fresh
+ * classification only invents a wrong one. Length-capped so a long
+ * self-contained task that merely mentions 「这个」 still routes on
+ * its own merits; an explicit topic-change marker always wins.
+ */
+export function isContinuationMessage(message: string): boolean {
+  const trimmed = message.trim();
+  if (!trimmed || trimmed.length > 60) return false;
+  if (hasExplicitNewTopicMarker(trimmed)) return false;
+  if (isFollowUpMessage(trimmed)) return true;
+  if (HANDOFF_ACTION.test(trimmed) && trimmed.length <= 40) return true;
+  if (ARTIFACT_REFERENCE.test(trimmed)) return true;
+  if (REFERENT_ACTION.test(trimmed) && trimmed.length <= 40) return true;
+  if (NEXT_STEP_ACTION.test(trimmed) && trimmed.length <= 40) return true;
+  if (STATUS_ELLIPSIS.test(trimmed)) return true;
+  if (trimmed.length <= 40 && ANAPHORIC_ANYWHERE.test(trimmed)) return true;
+  return false;
+}
+
 /**
  * How a message relates to the previous exchange:
  * - `followup`: no topic of its own (pure continuation / anaphora /
@@ -252,7 +303,10 @@ export function contextRelation(
 ): ContextRelation {
   const trimmed = message.trim();
   if (!trimmed || !previous) return 'new';
-  if (isFollowUpMessage(trimmed)) return 'followup';
+  if (hasExplicitNewTopicMarker(trimmed)) return 'new';
+  // Continuation actions （把文件发我 / 再改一下） pin exactly like pure
+  // follow-ups: they operate on the previous exchange's output.
+  if (isContinuationMessage(trimmed)) return 'followup';
   const previousText = `${previous.userText} ${previous.assistantText.slice(0, 2000)}`;
   const matched = matchedDistinctiveTokens(trimmed, previousText);
   const messageTokens = distinctiveTokens(trimmed);
@@ -346,29 +400,94 @@ export function mostSimilarContext<T extends PreviousRouteContext>(
 }
 
 /**
- * Applies the context fallback to a routing decision: when the decision
- * would park the message on the default expert (no expert clearly won)
- * but the message continues an earlier exchange, that segment's expert
- * answers in its original thread instead. A decision naming another
- * expert is never overridden — a clear new domain beats context.
- * Without a related segment the decision stands (default fallback).
+ * The context segment that claims a message under context priority
+ * (alpha.40), or null when the message stands on its own:
+ * - follow-up / continuation → the latest segment (anaphora and
+ *   hand-offs refer to the most recent exchange);
+ * - related → the best related segment, which may be an older one.
  */
-export function applyContextFallback<T extends PreviousRouteContext>(
+export function contextPriorityTarget<T extends PreviousRouteContext>(
+  message: string,
+  contexts: readonly T[],
+): { context: T; relation: 'followup' | 'related' } | null {
+  if (contexts.length === 0 || hasExplicitNewTopicMarker(message)) return null;
+  const latest = contexts[0];
+  const relation = contextRelation(message, latest);
+  if (relation === 'followup') {
+    // Anaphora with topic words （那积存金补仓线呢） may point at an
+    // older segment, not the latest: when an older segment matches
+    // the message's topic tokens clearly better than the latest, the
+    // message returns there (Wilson: 和哪段相关回哪个专家）.
+    const related = bestRelatedContext(message, contexts);
+    if (related && related !== latest) {
+      const olderMatched = matchedDistinctiveTokens(
+        message.trim(),
+        contextMatchText(related),
+      ).length;
+      const latestMatched = matchedDistinctiveTokens(
+        message.trim(),
+        contextMatchText(latest),
+      ).length;
+      if (olderMatched >= 2 && olderMatched > latestMatched + 1) {
+        return { context: related, relation: 'followup' };
+      }
+    }
+    return { context: latest, relation };
+  }
+  const related = bestRelatedContext(message, contexts);
+  if (related) return { context: related, relation: 'related' };
+  if (relation === 'related') return { context: latest, relation };
+  return null;
+}
+
+/** Confidence a rival expert needs, on a long self-contained message,
+ * to break a merely-related context claim (alpha.40). Follow-ups and
+ * continuations are never broken this way. */
+export const CONTEXT_BREAK_CONFIDENCE = 0.92;
+
+/**
+ * Applies context priority to a routing decision (alpha.40, Wilson:
+ * 上一个/上几个专家优先级最高，而不是默认专家）. When the message
+ * continues an earlier exchange, that segment's expert answers in its
+ * original thread — overriding not only a default parking but also a
+ * keyword/semantic/classifier pick of another expert, which is how
+ * 「把文件发我」 used to switch experts mid-task. The only escape is
+ * strong explicit new-topic evidence: a long (>40 chars),
+ * self-contained message a rival expert owns at
+ * >= {@link CONTEXT_BREAK_CONFIDENCE}, and even then only against a
+ * merely-related claim, never a follow-up/continuation pin. A
+ * correction-sample decision (`pinned`) is the user's own word and
+ * also stands.
+ */
+export function applyContextPriority<T extends PreviousRouteContext>(
   decision: MainChatRouteDecision,
   message: string,
   previous: T | readonly T[] | null,
   defaultAgentId: string,
 ): MainChatRouteDecision {
-  if (decision.agentId !== defaultAgentId) return decision;
   const contexts: readonly T[] =
     previous === null ? [] : Array.isArray(previous) ? previous : [previous];
   if (contexts.length === 0) return decision;
-  const latest = contexts[0];
-  const target =
-    contextRelation(message, latest) === 'followup'
-      ? latest
-      : bestRelatedContext(message, contexts);
-  if (!target || target.agentId === defaultAgentId) return decision;
+  const claim = contextPriorityTarget(message, contexts);
+  if (!claim) return decision;
+  const { context: target, relation } = claim;
+  if (decision.agentId === target.agentId) {
+    // Same expert: keep the decision, but a follow-up belongs in the
+    // original thread even if the classifier opened a fresh one.
+    if (relation === 'followup' && decision.threadId !== target.threadId) {
+      return { ...decision, threadId: target.threadId, source: 'followup' };
+    }
+    return decision;
+  }
+  if (decision.source === 'pinned') return decision;
+  if (
+    relation === 'related' &&
+    decision.agentId !== defaultAgentId &&
+    message.trim().length > 40 &&
+    (decision.confidence ?? 0) >= CONTEXT_BREAK_CONFIDENCE
+  ) {
+    return decision;
+  }
   return {
     agentId: target.agentId,
     threadId: target.threadId,
@@ -380,3 +499,6 @@ export function applyContextFallback<T extends PreviousRouteContext>(
     source: 'followup',
   };
 }
+
+/** Back-compat name: the fallback is now full context priority. */
+export const applyContextFallback = applyContextPriority;

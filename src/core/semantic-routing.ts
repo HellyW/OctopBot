@@ -166,6 +166,7 @@ export function narrowRouterCandidates(
   ranked: readonly SemanticExpertScore[],
   defaultAgentId: string,
   limit = 12,
+  keepAgentIds: readonly string[] = [],
 ): RouteCandidateExpert[] {
   if (ranked.length === 0 || candidates.length <= limit) {
     return [...candidates];
@@ -176,7 +177,10 @@ export function narrowRouterCandidates(
   if ((ranked[0]?.score ?? 0) < 0.5) {
     return [...candidates];
   }
-  const keep = new Set<string>([defaultAgentId]);
+  // Context experts are always kept (alpha.40): narrowing must never
+  // hide the previous expert from the classifier, or a continuation
+  // becomes unassignable to its owner.
+  const keep = new Set<string>([defaultAgentId, ...keepAgentIds]);
   // Keyword contenders first: a concrete local match outranks semantic
   // filler, which previously filled every slot and dropped them.
   const byKeyword = [...candidates].sort((a, b) => (b.localScore ?? 0) - (a.localScore ?? 0));

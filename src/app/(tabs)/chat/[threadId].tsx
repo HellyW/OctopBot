@@ -67,6 +67,7 @@ import {
   type BubbleImage,
 } from '@/components/ChatPieces';
 import { SelectTextSheet } from '@/components/SelectTextSheet';
+import { RouteAdjustSheet } from '@/features/RouteAdjustSheet';
 import { createMarkdownParser, useMarkdownRules, type MdRules } from '@/components/MarkdownRules';
 import { IconButton } from '@/components/IconButton';
 import { ImageViewer } from '@/components/ImageViewer';
@@ -159,11 +160,7 @@ import { draftKey } from '@/core/drafts';
 import { diagnoseMainChatHealth } from '@/core/main-chat-health';
 import { splitSubtasks } from '@/core/subtasks';
 // Fork extension (alpha.34): multi-expert collaboration plan.
-import {
-  buildStepForwardText,
-  planCollaboration,
-  summarizeStepResult,
-} from '@/core/collaboration';
+import { buildStepForwardText, planCollaboration, summarizeStepResult } from '@/core/collaboration';
 import {
   makeCorrection,
   mergeCorrections,
@@ -173,7 +170,6 @@ import {
 // Fork extension (alpha.32): routing feedback stats (calibration +
 // settings summary), recorded beside correction samples.
 import {
-  isClassifierExpertName,
   parseFeedbackStats,
   recordRouteFeedback,
   serializeFeedbackStats,
@@ -236,6 +232,7 @@ import {
   saveMainChatTranscript,
   savePendingRouted,
   correctVoiceText,
+  learnFromRouteFeedback,
   refreshExpertProfiles,
   warmMainChatRoutingIndex,
   watchExpertTurn,
@@ -253,9 +250,6 @@ import {
   type MainChatStateSnapshot,
 } from '@/features/main-chat-state';
 import {
-  MAIN_CHAT_DATA_THREAD_TITLE,
-  MAIN_CHAT_ROUTER_THREAD_TITLE,
-  MAIN_CHAT_THREAD_TITLE,
   activeMainChatEntries,
   appendMainChatEntry,
   isCorrectionMessage,
@@ -818,6 +812,8 @@ function ThreadScreenInner({
   const [pendingRouteChoices, setPendingRouteChoices] = useState<
     ReadonlyMap<string, { agentId: string; name: string }[]>
   >(new Map());
+  // Fork extension (alpha.40): manual route adjustment sheet target.
+  const [routeAdjustEntry, setRouteAdjustEntry] = useState<MainChatEntry | null>(null);
   const [mainExecutor, setMainExecutor] = useState<AvatarExpert | null>(
     seedSnapshot?.executor ?? null,
   );
@@ -2698,9 +2694,7 @@ function ThreadScreenInner({
             };
             setCreatedSuggestions(prev => new Set(prev).add(suggestion.name));
           } catch {
-            routedTarget = contextFallbackTarget(
-              stringsRef.current.mainChat.expertCreateFailed,
-            );
+            routedTarget = contextFallbackTarget(stringsRef.current.mainChat.expertCreateFailed);
           }
         } else if (!accepted) {
           const declined = parseDeclinedSuggestions(
@@ -2711,20 +2705,12 @@ function ThreadScreenInner({
             'declined-expert-suggestions',
             serializeDeclinedSuggestions(recordDecline(declined, suggestion, Date.now())),
           );
-          routedTarget = contextFallbackTarget(
-            stringsRef.current.mainChat.newExpertDeclinedReason,
-          );
+          routedTarget = contextFallbackTarget(stringsRef.current.mainChat.newExpertDeclinedReason);
         }
       }
-      if (
-        !active.cancelled &&
-        target.suggestedExpert &&
-        routedTarget === target
-      ) {
+      if (!active.cancelled && target.suggestedExpert && routedTarget === target) {
         // No new expert needed/offered: most similar context expert.
-        routedTarget = contextFallbackTarget(
-          stringsRef.current.mainChat.newExpertDeclinedReason,
-        );
+        routedTarget = contextFallbackTarget(stringsRef.current.mainChat.newExpertDeclinedReason);
       }
       if (active.cancelled) {
         const waiting = mainTranscriptRef.current.find(row => row.id === entryId);
@@ -3273,9 +3259,7 @@ function ThreadScreenInner({
           for (const step of plan.steps) {
             const before = new Set(mainTranscriptRef.current.map(row => row.id));
             await sendNow(buildStepForwardText(step, results), undefined, {});
-            const entry = [...mainTranscriptRef.current]
-              .reverse()
-              .find(row => !before.has(row.id));
+            const entry = [...mainTranscriptRef.current].reverse().find(row => !before.has(row.id));
             results.push({
               stepId: step.id,
               agentName: entry?.agentName,
@@ -3466,9 +3450,7 @@ function ThreadScreenInner({
     const scope = cacheScope(baseUrl, user.id);
     if (!scope) return;
     void (async () => {
-      const existing = parseCorrections(
-        await readDataCache<unknown>(scope, 'routing-corrections'),
-      );
+      const existing = parseCorrections(await readDataCache<unknown>(scope, 'routing-corrections'));
       const merged = mergeCorrections(
         existing,
         makeCorrection(userText, agentId, agentName, Date.now()),
@@ -3500,6 +3482,38 @@ function ThreadScreenInner({
       );
     })();
   };
+  // Fork extension (alpha.40): every verdict / manual switch becomes
+  // a classifier lesson (persisted immediately, classifier re-classifies
+  // and enriches in the background). Fire-and-forget.
+  const recordRouteLesson = (input: {
+    kind: 'right' | 'wrong' | 'reassign' | 'manual-thread';
+    message: string;
+    fromAgentId?: string;
+    fromAgentName?: string;
+    toAgentId: string;
+    toAgentName: string;
+    threadId?: string | null;
+    threadTitle?: string;
+    verdictLabel: string;
+  }) => {
+    if (!user) return;
+    const scope = cacheScope(baseUrl, user.id);
+    if (!scope) return;
+    const scopeKey: string = scope;
+    void (async () => {
+      const agents = await fetchAgents(httpClientRef.current, user).catch(() => []);
+      await learnFromRouteFeedback(
+        {
+          http: httpClientRef.current,
+          baseUrl: baseUrl ?? '',
+          scope: scopeKey,
+          token: () => tokenRef.current,
+        },
+        input,
+        agents,
+      );
+    })().catch(() => undefined);
+  };
   const resendPinned = useCallback((userText: string, pinned: PinnedRoute) => {
     if (chatRef.current.busy) {
       dispatchQueue({ type: 'enqueue', text: userText, at: Date.now(), correction: true, pinned });
@@ -3509,150 +3523,70 @@ function ThreadScreenInner({
     // sendNow is a stable-enough screen closure; deps omitted on purpose.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const changeExpertForEntry = (entry: MainChatEntry) => {
-    if (!user) return;
-    void (async () => {
-      const agents = await fetchAgents(httpClientRef.current, user).catch(() => []);
-      const others = agents
-        .filter(agent => agent.agent_id !== entry.agentId && !isClassifierExpertName(agent.name))
-        .slice(0, 8);
-      if (others.length === 0) return;
-      Alert.alert(stringsRef.current.mainChat.reassign, entry.userText.slice(0, 80), [
-        ...others.map(agent => ({
-          text: stringsRef.current.mainChat.reassignTo(agent.name),
-          onPress: () => {
-            recordCorrectionSample(entry.userText, agent.agent_id, agent.name);
-            recordRouteFeedbackEvent({
-              kind: 'reassign',
-              agentId: entry.agentId,
-              agentName: entry.agentName,
-              toAgentId: agent.agent_id,
-              toAgentName: agent.name,
-              at: Date.now(),
-            });
-            void (async () => {
-              const thread = await new ThreadsApi(httpClientRef.current)
-                .create(agent.agent_id)
-                .catch(() => null);
-              if (!thread) return;
-              resendPinned(entry.userText, {
-                agentId: agent.agent_id,
-                agentName: agent.name,
-                threadId: thread.thread_id,
-                threadTitle: '',
-              });
-            })();
-          },
-        })),
-        { text: stringsRef.current.common.cancel, style: 'cancel' as const },
-      ]);
-    })();
-  };
-  const changeConversationForEntry = (entry: MainChatEntry) => {
-    void (async () => {
-      const threads = await new ThreadsApi(httpClientRef.current)
-        .list(entry.agentId, 30)
-        .catch(() => []);
-      const others = threads
-        .filter(
-          thread =>
-            thread.thread_id !== entry.threadId &&
-            thread.title?.trim() !== MAIN_CHAT_THREAD_TITLE &&
-            thread.title?.trim() !== MAIN_CHAT_DATA_THREAD_TITLE &&
-            thread.title?.trim() !== MAIN_CHAT_ROUTER_THREAD_TITLE,
-        )
-        .slice(0, 8);
-      Alert.alert(
-        stringsRef.current.mainChat.changeConversation,
-        entry.userText.slice(0, 80),
-        [
-          ...others.map(thread => ({
-            text: (thread.title?.trim() || thread.thread_id).slice(0, 40),
-            onPress: () => {
-              recordCorrectionSample(entry.userText, entry.agentId, entry.agentName);
-              resendPinned(entry.userText, {
-                agentId: entry.agentId,
-                agentName: entry.agentName,
-                threadId: thread.thread_id,
-                threadTitle: thread.title?.trim() ?? '',
-              });
-            },
-          })),
-          {
-            text: stringsRef.current.mainChat.newConversation,
-            onPress: () => {
-              recordCorrectionSample(entry.userText, entry.agentId, entry.agentName);
-              void (async () => {
-                const thread = await new ThreadsApi(httpClientRef.current)
-                  .create(entry.agentId)
-                  .catch(() => null);
-                if (!thread) return;
-                resendPinned(entry.userText, {
-                  agentId: entry.agentId,
-                  agentName: entry.agentName,
-                  threadId: thread.thread_id,
-                  threadTitle: '',
-                });
-              })();
-            },
-          },
-          { text: stringsRef.current.common.cancel, style: 'cancel' as const },
-        ],
-      );
-    })();
-  };
+  // Fork extension (alpha.40): the adjust panel is a sheet listing
+  // EVERY expert and, per expert, EVERY conversation plus new —
+  // the old Alert menus truncated both lists to 8 and could only
+  // start a new conversation under another expert.
   const openRouteAdjust = (entryId: string | undefined) => {
     if (!mainChat || !user || !entryId) return;
     const entry = mainTranscriptRef.current.find(row => row.id === entryId);
     if (!entry || !entry.agentId) return;
-    Alert.alert(stringsRef.current.mainChat.adjustRoute, entry.userText.slice(0, 80), [
-      {
-        text: stringsRef.current.mainChat.openConversation,
-        onPress: () => {
-          router.push({
-            pathname: '/chat/[threadId]',
-            params: {
-              threadId: 'open',
-              agent: entry.agentId,
-              thread: entry.threadId,
-              title: entry.threadTitle || entry.agentName,
-            },
-          });
-        },
-      },
-      {
-        text: stringsRef.current.mainChat.changeExpert,
-        onPress: () => changeExpertForEntry(entry),
-      },
-      {
-        text: stringsRef.current.mainChat.changeConversation,
-        onPress: () => changeConversationForEntry(entry),
-      },
-      {
-        text: stringsRef.current.mainChat.newConversation,
-        onPress: () => {
-          recordCorrectionSample(entry.userText, entry.agentId, entry.agentName);
-          void (async () => {
-            const thread = await new ThreadsApi(httpClientRef.current)
-              .create(entry.agentId)
-              .catch(() => null);
-            if (!thread) return;
-            resendPinned(entry.userText, {
-              agentId: entry.agentId,
-              agentName: entry.agentName,
-              threadId: thread.thread_id,
-              threadTitle: '',
-            });
-          })();
-        },
-      },
-      { text: stringsRef.current.common.cancel, style: 'cancel' as const },
-    ]);
+    setRouteAdjustEntry(entry);
   };
-  const reassignEntry = (entryId: string | undefined) => {
-    if (!mainChat || !user || !entryId) return;
-    const entry = mainTranscriptRef.current.find(row => row.id === entryId);
-    if (entry) changeExpertForEntry(entry);
+  const reassignEntry = openRouteAdjust;
+  const handleRouteAdjustPick = (
+    entry: MainChatEntry,
+    agent: { agent_id: string; name: string },
+    thread: { thread_id: string; title: string | null } | null,
+  ) => {
+    recordCorrectionSample(entry.userText, agent.agent_id, agent.name);
+    recordRouteLesson({
+      kind:
+        agent.agent_id !== entry.agentId
+          ? 'reassign'
+          : thread && thread.thread_id !== entry.threadId
+            ? 'manual-thread'
+            : 'right',
+      message: entry.userText,
+      fromAgentId: entry.agentId,
+      fromAgentName: entry.agentName,
+      toAgentId: agent.agent_id,
+      toAgentName: agent.name,
+      threadId: thread?.thread_id ?? null,
+      threadTitle: thread?.title?.trim() ?? '',
+      verdictLabel: '用户手动切换专家/会话',
+    });
+    if (agent.agent_id !== entry.agentId) {
+      recordRouteFeedbackEvent({
+        kind: 'reassign',
+        agentId: entry.agentId,
+        agentName: entry.agentName,
+        toAgentId: agent.agent_id,
+        toAgentName: agent.name,
+        at: Date.now(),
+      });
+    }
+    if (thread) {
+      resendPinned(entry.userText, {
+        agentId: agent.agent_id,
+        agentName: agent.name,
+        threadId: thread.thread_id,
+        threadTitle: thread.title?.trim() ?? '',
+      });
+      return;
+    }
+    void (async () => {
+      const created = await new ThreadsApi(httpClientRef.current)
+        .create(agent.agent_id)
+        .catch(() => null);
+      if (!created) return;
+      resendPinned(entry.userText, {
+        agentId: agent.agent_id,
+        agentName: agent.name,
+        threadId: created.thread_id,
+        threadTitle: '',
+      });
+    })();
   };
 
   // Fork extension (alpha.39): set/re-select the right/wrong verdict on
@@ -3674,6 +3608,20 @@ function ThreadScreenInner({
     if (verdict === 'right') {
       recordCorrectionSample(entry.userText, entry.agentId, entry.agentName);
     }
+    recordRouteLesson({
+      kind: verdict,
+      message: entry.userText,
+      fromAgentId: entry.agentId,
+      fromAgentName: entry.agentName,
+      // 'wrong' alone does not name the correct expert yet; the adjust
+      // pick records the reassign lesson with the target. The wrong
+      // lesson still teaches the classifier what NOT to pick.
+      toAgentId: verdict === 'right' ? entry.agentId : '',
+      toAgentName: verdict === 'right' ? entry.agentName : '',
+      threadId: verdict === 'right' ? entry.threadId : null,
+      threadTitle: verdict === 'right' ? entry.threadTitle : '',
+      verdictLabel: verdict === 'right' ? '用户确认分对了' : '用户判定分错了',
+    });
     recordRouteFeedbackEvent({
       kind: verdict,
       agentId: entry.agentId,
@@ -5470,9 +5418,7 @@ function ThreadScreenInner({
               onVoiceCorrect={
                 mainChat && user && baseUrl
                   ? async spoken => {
-                      const agents = await fetchAgents(httpClientRef.current, user).catch(
-                        () => [],
-                      );
+                      const agents = await fetchAgents(httpClientRef.current, user).catch(() => []);
                       return correctVoiceText(
                         {
                           http: httpClientRef.current,
@@ -5522,6 +5468,37 @@ function ThreadScreenInner({
         testID="share-actions"
       />
       {fileViewer ? <ImageViewer image={fileViewer} onClose={() => setFileViewer(null)} /> : null}
+      <RouteAdjustSheet
+        visible={routeAdjustEntry !== null}
+        target={
+          routeAdjustEntry
+            ? {
+                userText: routeAdjustEntry.userText,
+                agentId: routeAdjustEntry.agentId,
+                agentName: routeAdjustEntry.agentName,
+                threadId: routeAdjustEntry.threadId,
+              }
+            : null
+        }
+        loadAgents={() => (user ? fetchAgents(httpClientRef.current, user) : Promise.resolve([]))}
+        loadThreads={agentId => new ThreadsApi(httpClientRef.current).list(agentId, 200)}
+        onPick={(agent, thread) => {
+          if (routeAdjustEntry) handleRouteAdjustPick(routeAdjustEntry, agent, thread);
+        }}
+        onOpenCurrent={() => {
+          if (!routeAdjustEntry) return;
+          router.push({
+            pathname: '/chat/[threadId]',
+            params: {
+              threadId: 'open',
+              agent: routeAdjustEntry.agentId,
+              thread: routeAdjustEntry.threadId,
+              title: routeAdjustEntry.threadTitle || routeAdjustEntry.agentName,
+            },
+          });
+        }}
+        onClose={() => setRouteAdjustEntry(null)}
+      />
       <SelectTextSheet
         visible={selectSheet.open}
         text={selectSheet.text}

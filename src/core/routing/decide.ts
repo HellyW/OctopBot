@@ -18,13 +18,38 @@
  *    caller asks the user); otherwise the most similar context expert
  *    answers, not the default. Default only with no context.
  *
+ * Priority model (alpha.40, Wilson: 上一个/上几个专家优先级最高）:
+ *   user correction sample
+ *   > context expert (follow-up / continuation pin; related claim)
+ *   > topic expert (remit/keyword/semantic/classifier winner)
+ *   > capability expert (device/files/web bonus inside topic scoring)
+ *   > default expert (only with no context and no topic owner).
+ * Escapes from the context tier, all explicit: naming another expert,
+ * a topic-change marker, or — against a merely-related claim only —
+ * a long self-contained message a rival owns at >= 0.92 confidence.
+ *
+ * Why context used to lose (root cause, alpha.40): every layer below
+ * scored the message standalone. The keyword cascade could decide
+ * before context was consulted; semantic narrowing could hide the
+ * previous expert from the classifier roster; the classifier prompt
+ * called context "not a hijack" and let a fresh domain guess win;
+ * the confidence-gate fusion rescued specialist picks over the
+ * default; the classification cache replayed a stale expert for
+ * similar wording; and the final context fallback only replaced a
+ * default parking, never a rival pick. Short continuations
+ * （把文件发我） share ~one token with the previous exchange, so no
+ * overlap threshold ever fired. The fix is structural, not a bigger
+ * bonus: continuation detection pins before the cascade, context
+ * priority overrides after it, the cache and narrowing exempt
+ * context, and the prompt states the same priority.
+ *
  * Cascade (alpha.32): correction samples > keyword cascade > semantic
  * recall > classifier > heuristic fallback. Cheap layers decide only
  * on clear evidence; anything ambiguous escalates. The classifier is a
  * network turn owned by the caller: `decideRoute` first runs without
  * it and reports `needsClassifier`, then the caller re-runs with the
  * classifier's raw decision and the core applies the confidence gate,
- * calibration and context fallback. Every input is bounded (context
+ * calibration and context priority. Every input is bounded (context
  * segments, candidate roster, samples), so decision cost does not grow
  * with history length.
  */
@@ -37,8 +62,13 @@ import {
   type MainChatRouteDecision,
   type RouteCandidateExpert,
 } from '../main-chat';
-import { applyContextFallback, type PreviousRouteContext } from '../routing-context';
+import {
+  applyContextPriority,
+  contextPriorityTarget,
+  type PreviousRouteContext,
+} from '../routing-context';
 import { bestCorrectionAgent, type RoutingCorrection } from '../routing-corrections';
+import { decisiveLesson, type RoutingLesson } from '../routing-lessons';
 import { shouldAskRouteChoice, type RouteChoice } from '../routing-feedback';
 import {
   calibrateConfidence,
@@ -57,6 +87,8 @@ export interface DecideRouteInput {
   contextSegments: readonly PreviousRouteContext[];
   /** Past user reassignments (bounded sample set). */
   corrections?: readonly RoutingCorrection[];
+  /** Classifier self-learning lessons (alpha.40), bounded set. */
+  lessons?: readonly RoutingLesson[];
   /** Per-expert right/wrong/reassign stats for calibration. */
   feedbackStats?: RoutingFeedbackStats;
   /** Attachments pin the message to the default expert's workspace. */
@@ -108,17 +140,50 @@ export function isClassifierExpertName(name: string | null | undefined): boolean
 export function decideRoute(input: DecideRouteInput): DecideRouteResult {
   const { message, defaultAgentId } = input;
   const roster = input.candidates.filter(
-    row =>
-      row.agentId !== input.classifierAgentId && !isClassifierExpertName(row.name),
+    row => row.agentId !== input.classifierAgentId && !isClassifierExpertName(row.name),
   );
   let decision: MainChatRouteDecision | null = null;
   let corrected = false;
+  // Context claim over the recent segments; only honoured when the
+  // claiming expert still exists on the roster.
+  const rawClaim = input.hasAttachments
+    ? null
+    : contextPriorityTarget(message, input.contextSegments);
+  // Explicitly naming another expert （让理财参谋把文件发我） is the
+  // strongest new-topic evidence there is: it breaks the context pin
+  // and the cascade's named-hit path assigns the named expert.
+  const squash = (value: string) => value.toLowerCase().replace(/\s+/g, '');
+  const squashedMessage = squash(message);
+  const namesOtherExpert =
+    rawClaim !== null &&
+    roster.some(
+      row =>
+        row.agentId !== rawClaim.context.agentId &&
+        squash(row.name).length >= 2 &&
+        squashedMessage.includes(squash(row.name)),
+    );
+  const contextClaim =
+    rawClaim && !namesOtherExpert && roster.some(row => row.agentId === rawClaim.context.agentId)
+      ? rawClaim
+      : null;
 
   // A past reassignment of a similar message outranks every automatic
   // signal — the user already told us who owns this.
   const correction = input.corrections?.length
     ? bestCorrectionAgent(input.corrections, message)
     : null;
+  const lesson = input.lessons?.length ? decisiveLesson(message, input.lessons) : null;
+  const lessonDecision: MainChatRouteDecision | null =
+    lesson && !input.hasAttachments && roster.some(row => row.agentId === lesson.toAgentId)
+      ? {
+          agentId: lesson.toAgentId,
+          threadId: lesson.threadId,
+          reason: `按分类教训，交给${lesson.toAgentName}`,
+          confidence: 0.93,
+          suggestedExpert: null,
+          source: 'heuristic',
+        }
+      : null;
   if (
     correction &&
     correction.agentId !== defaultAgentId &&
@@ -134,12 +199,31 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
       suggestedExpert: null,
       source: 'heuristic',
     };
+  } else if (lessonDecision) {
+    // A decisive lesson is the user's own prior verdict on this scene
+    // (alpha.40 self-learning): same tier as a correction sample,
+    // including its conversation when the lesson names one.
+    corrected = true;
+    decision = lessonDecision;
   } else if (input.hasAttachments) {
     decision = heuristicRoute(
       message,
       roster.filter(row => row.agentId === defaultAgentId),
       defaultAgentId,
     );
+  } else if (contextClaim?.relation === 'followup') {
+    // Context priority (alpha.40): a follow-up / continuation action
+    // （把文件发我） belongs to the previous expert + thread outright.
+    // It never reaches the cascade or classifier — fresh classification
+    // of a message with no standalone topic only invents a switch.
+    decision = {
+      agentId: contextClaim.context.agentId,
+      threadId: contextClaim.context.threadId,
+      reason: `延续上文，交给${contextClaim.context.agentName}`,
+      suggestedExpert: null,
+      confidence: 0.95,
+      source: 'followup',
+    };
   } else if (roster.length > 1) {
     // Cascade: keyword layer, then semantic recall, then classifier.
     decision = cascadeRouteDecision(message, roster, defaultAgentId, {
@@ -163,9 +247,17 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
   }
   decision ??= heuristicRoute(message, roster, defaultAgentId);
 
-  // Rule 1/3: context fallback replaces a would-be default parking.
-  if (!input.hasAttachments) {
-    decision = applyContextFallback(decision, message, [...input.contextSegments], defaultAgentId);
+  // Context priority (alpha.40): a related message stays with its
+  // context expert unless a rival owns a long self-contained message
+  // at very high confidence; this overrides default parkings and
+  // ordinary classifier/cascade picks alike.
+  if (!input.hasAttachments && !corrected && !namesOtherExpert) {
+    decision = applyContextPriority(
+      decision,
+      message,
+      input.contextSegments.filter(segment => roster.some(row => row.agentId === segment.agentId)),
+      defaultAgentId,
+    );
   }
 
   const calibratedConfidence = calibrateConfidence(
@@ -179,7 +271,10 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
   // pending new-expert suggestion. Low *calibrated* confidence counts:
   // an expert the user keeps reassigning away from earns the prompt.
   const choice =
-    !input.hasAttachments && !corrected && decision.source !== 'followup' && !decision.suggestedExpert
+    !input.hasAttachments &&
+    !corrected &&
+    decision.source !== 'followup' &&
+    !decision.suggestedExpert
       ? shouldAskRouteChoice({
           ranked: rankedForChoice(input, roster),
           defaultAgentId,
@@ -202,9 +297,7 @@ export function applyRouteChoicePick(
   const candidate = candidates.find(row => row.agentId === pickedAgentId);
   return {
     agentId: pickedAgentId,
-    threadId: candidate
-      ? (pickSimilarThread(message, candidate.threads)?.threadId ?? null)
-      : null,
+    threadId: candidate ? (pickSimilarThread(message, candidate.threads)?.threadId ?? null) : null,
     reason: null,
     suggestedExpert: null,
     confidence: decision.confidence ?? null,

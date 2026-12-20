@@ -134,14 +134,14 @@ export function buildRouterPrompt(
   // the default plus the strongest local contenders, then name-sort the
   // survivors so position still carries no ranking signal.
   const selected =
-    experts.length <= 16
+    experts.length <= 24
       ? experts
       : [
           ...experts.filter(expert => expert.agentId === defaultAgentId),
           ...[...experts]
             .filter(expert => expert.agentId !== defaultAgentId)
             .sort((a, b) => (b.localScore ?? 0) - (a.localScore ?? 0))
-            .slice(0, 15),
+            .slice(0, 23),
         ];
   const roster = [...selected]
     .sort((a, b) => a.name.localeCompare(b.name) || a.agentId.localeCompare(b.agentId))
@@ -149,23 +149,23 @@ export function buildRouterPrompt(
       agent_id: expert.agentId,
       name: clean(expert.name, 60),
       is_default: defaultAgentId !== undefined && expert.agentId === defaultAgentId,
-      description: clean(expert.description ?? '', 240),
-      capabilities: (expert.capabilities ?? []).slice(0, 8).map(row => clean(row, 80)),
-      topics: (expert.topics ?? []).slice(0, 12).map(row => clean(row, 32)),
+      description: clean(expert.description ?? '', 400),
+      capabilities: (expert.capabilities ?? []).slice(0, 12).map(row => clean(row, 120)),
+      topics: (expert.topics ?? []).slice(0, 16).map(row => clean(row, 48)),
       thread_count: expert.threadCount ?? expert.threads.length,
       recent_conversations: (expert.recentConversationTitles ?? [])
-        .slice(0, 5)
+        .slice(0, 8)
         .map(row => clean(row, 60)),
       threads: expert.threads.slice(0, ROUTE_CANDIDATE_THREADS_PER_EXPERT).map(thread => ({
         thread_id: thread.threadId,
         title: clean(thread.title, 80),
-        summary: clean(thread.summary ?? '', 120),
-        keywords: (thread.keywords ?? []).slice(0, 6).map(row => clean(row, 32)),
+        summary: clean(thread.summary ?? '', 240),
+        keywords: (thread.keywords ?? []).slice(0, 10).map(row => clean(row, 48)),
       })),
     }));
   const context =
     recentContext.length > 0
-      ? `\n最近的主聊上下文（JSON 数组，仅供判断话题延续）：\n${JSON.stringify(recentContext.slice(-5).map(line => clean(line, 120)))}\n`
+      ? `\n最近的主聊上下文（JSON 数组，仅供判断话题延续）：\n${JSON.stringify(recentContext.slice(-10).map(line => clean(line, 320)))}\n`
       : '';
   return [
     '你是主聊的消息路由器。只做分类，不要回答消息本身，不要调用任何工具。',
@@ -175,7 +175,7 @@ export function buildRouterPrompt(
     '只有以下情况才选 is_default 为 true 的默认专家（thread_id 填 null）：日常通用问题、信号太弱看不出归属、几位专家确实难分高下、或没有任何专家管这件事。只是个别词重叠不构成归属；但领域归属明确时也不要以“没把握”为由兜底，confidence 填真实把握即可。',
     '先匹配专家、再匹配会话：专家选择只看职责/能力/话题的管辖范围；某专家处理过类似会话不能成为把任务转给他的理由。选定专家后，才在该专家自己的对话里决定是否复用；跨专家复用会话禁止。',
     '复用对话的门槛更高：只有新消息与某条已有对话是同一件具体的事（同一对象/任务/问题的延续）才填它的 thread_id；只是同一大领域、同一类问题，必须 thread_id 填 null 新开对话。',
-    '分配要看上下文：新消息常与上文结合才有完整含义。先结合最近上下文理解新消息在说什么，再匹配专家——上下文是专家匹配的输入，不是绑架：新消息是明确的新领域问题时按新领域分配，不要因为上一条分给了谁就继续分给谁；但新消息是追问/延续（指代刚才的对象、省略主语、「那…呢」、接着上一步）或与上文同一件事时，分配给上文的专家并复用上文对话。兜底顺序：没有专家明确对口时，先看上文专家是否就是在处理这件事——是则选上文专家，而不是默认专家；只有没有上文、或新消息与上文无关时，才用默认专家兜底。最近上下文是多段的：新消息可能与其中某一段相关（不一定是最近一段），每段都标注了当时分配的专家和 thread_id；判断与哪一段相关，命中就分配回那段的专家并复用那段的 thread_id，回到原来的上下文继续；与哪一段都不相关，才按领域选专家或默认兜底。',
+    '上下文优先级最高：上一个/上几个专家优先于默认专家，也优先于按领域新选专家。新消息常与上文结合才有完整含义——先结合最近上下文理解它在说什么。短追问、指代（刚才/上面/那个/它）、省略主语、「那…呢」、接着上一步、以及对上文产物的续作动作（如先生成文件再「把文件发我」、再改一下、发出来、给我看看），一律分配给上文专家并复用上文对话，不要因为动作词沾边别的领域就换专家。只有新消息是明确的新话题（自成一体、与上文无关、领域归属清楚）时才按新领域分配。兜底顺序：没有专家明确对口时选上文最相关的专家，而不是默认专家；只有没有上文、或新消息与上文明确无关时，才用默认专家兜底。最近上下文是多段的：新消息可能与其中某一段相关（不一定是最近一段），每段都标注了当时分配的专家和 thread_id；判断与哪一段相关，命中就分配回那段的专家并复用那段的 thread_id。',
     '判定程序（在心里完成，不要输出过程）：1) 先识别消息要办的事——对象、动作、数据来源/要操作的系统；2) 在名单里找管辖范围覆盖这件事的专家，按职责/能力/话题/recent_conversations 逐一对照，列出最像的两位；3) 两位之间比谁的管辖更具体（专管该系统/领域的胜过泛泛沾边）；4) 只有最像的一位也只是个别词重叠、或确实难分高下时，才选默认专家。默认专家是最后兜底，不是平局裁决者：领域归属清楚时选对应专家，哪怕把握只有 0.65-0.8。',
     '示例（只学判定方式，专家以名单为准）：消息“我本周提交了哪些代码”、名单里有专管代码仓库/提交记录的专家 → 分给该专家（查该领域记录归他管，不必出现平台名）；消息“帮我看看这个” → 默认专家（无归属信号）；消息“上次那个挂载问题现在好了吗”、某专家有同名对话 → 分给该专家并复用那条对话；消息“硬盘多少钱一块”、名单里只有管 NAS 维护的专家 → 默认专家（沾边话题不等于管辖购物比价）。',
     'confidence 是你对专家选择的把握（0-1）：0.9 以上=归属明确；0.65-0.9=领域归属较明确、可以分配；0.5-0.65=有归属倾向但不确定，仍填你判断的那位专家并如实填把握，不要改选默认专家掩盖不确定（客户端会结合本地信号复核）；低于 0.5=看不出归属，选默认专家。thread_confidence 是复用该对话的把握，低于 0.85 时 thread_id 必须填 null。evidence 填一句可核查的依据：写明所选专家名或其职责/能力/话题原词，并点出消息里表明归属的词，不要写空话。',
@@ -186,7 +186,7 @@ export function buildRouterPrompt(
     // JSON-encoding the message keeps embedded quotes/newlines/fake JSON from
     // breaking out of its field; capped so a huge paste cannot bloat the
     // classification turn (routing only needs the gist).
-    `新消息（JSON 字符串）：\n${JSON.stringify(message.slice(0, 2000))}`,
+    `新消息（JSON 字符串）：\n${JSON.stringify(message.slice(0, 4000))}`,
     '',
     '只输出一个 JSON 对象，不要输出任何其他文字：',
     '{"agent_id":"专家id","thread_id":"已有对话id或null","reason":"一句话理由","confidence":0.9,"thread_confidence":0.9,"evidence":"依据原词","no_match":false,"suggested_expert":null}',
@@ -960,8 +960,8 @@ export function recentRouteContext(entries: MainChatEntry[], limit = 3, now?: nu
         // Include a reply digest: the classifier needs what was actually
         // discussed to judge whether the new message continues it, not
         // just who handled the last question.
-        const reply = entry.assistantText.replace(/\s+/g, ' ').trim().slice(0, 80);
-        return `「${entry.userText.slice(0, 60)}」→ ${entry.agentName} / ${entry.threadTitle} (thread_id=${entry.threadId})${reply ? `，回复要点：「${reply}」` : ''}`;
+        const reply = entry.assistantText.replace(/\s+/g, ' ').trim().slice(0, 240);
+        return `「${entry.userText.slice(0, 160)}」→ ${entry.agentName} / ${entry.threadTitle} (thread_id=${entry.threadId})${reply ? `，回复要点：「${reply}」` : ''}`;
       })
   );
 }

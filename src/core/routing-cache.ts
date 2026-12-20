@@ -34,6 +34,7 @@ import {
   ROUTER_CONFIDENCE_MIN,
   type MainChatRouteDecision,
 } from './main-chat';
+import { isContinuationMessage } from './routing-context';
 import { stripRoutingFillerPhrases } from './routing-corrections';
 
 /** Entries kept; beyond this the least recently used evict. */
@@ -117,7 +118,10 @@ export function routingCacheKey(
   message: string,
   roster: readonly RoutingCacheRosterEntry[],
 ): string | null {
-  if (isFollowUpMessage(message)) return null;
+  // Follow-ups and continuation actions （把文件发我） belong to whoever
+  // handled the previous exchange; caching one would replay a stale
+  // expert over the live context (alpha.40).
+  if (isFollowUpMessage(message) || isContinuationMessage(message)) return null;
   const keywords = messageKeywords(message);
   if (keywords.length === 0) return null;
   return `${rosterFingerprint(roster)}:${hashText(keywords.join('\n'))}`;

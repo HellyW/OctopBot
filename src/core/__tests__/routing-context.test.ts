@@ -3,6 +3,8 @@ import {
   TOPIC_SEGMENT_KEYWORD_LIMIT,
   TOPIC_SEGMENT_LIMIT,
   applyContextFallback,
+  applyContextPriority,
+  isContinuationMessage,
   bestRelatedContext,
   contextRelation,
   mostSimilarContext,
@@ -107,7 +109,9 @@ describe('applyContextFallback', () => {
     expect(decision.threadId).toBe('thread-nas');
   });
 
-  it('a clear new-domain expert is never overridden by context', () => {
+  it('context priority overrides an ordinary rival pick (alpha.40)', () => {
+    // Wilson: the previous expert outranks a fresh domain guess on a
+    // short related message — this is how 「把文件发我」 switched experts.
     const specialist: MainChatRouteDecision = {
       agentId: 'poet',
       threadId: null,
@@ -115,9 +119,69 @@ describe('applyContextFallback', () => {
       source: 'router',
       confidence: 0.9,
     };
+    const decision = applyContextPriority(
+      specialist,
+      'qBittorrent 的 missingFiles 写成诗',
+      previous,
+      'default',
+    );
+    expect(decision.agentId).toBe('nas-expert');
+    expect(decision.threadId).toBe('thread-nas');
+  });
+
+  it('only a long self-contained message at very high confidence breaks a related claim', () => {
+    const specialist: MainChatRouteDecision = {
+      agentId: 'poet',
+      threadId: null,
+      reason: null,
+      source: 'router',
+      confidence: 0.95,
+    };
+    const longMessage =
+      'qBittorrent 的 missingFiles 和 OpenList 挂载校验先放一边，帮我写一首关于秋天落叶远山云雾的长诗，要押韵';
+    expect(applyContextPriority(specialist, longMessage, previous, 'default')).toBe(specialist);
+    // Same message, ordinary confidence: context still wins.
     expect(
-      applyContextFallback(specialist, 'qBittorrent 的 missingFiles 写成诗', previous, 'default'),
-    ).toBe(specialist);
+      applyContextPriority({ ...specialist, confidence: 0.8 }, longMessage, previous, 'default')
+        .agentId,
+    ).toBe('nas-expert');
+  });
+
+  it('continuation actions pin to the previous expert + thread', () => {
+    const filePrevious: PreviousRouteContext = {
+      ...previous,
+      agentId: 'doc-expert',
+      agentName: '文档专家',
+      threadId: 'thread-doc',
+      userText: '帮我生成一份季度汇报文件',
+      assistantText: '文件已生成：季度汇报.docx',
+    };
+    for (const message of [
+      '把文件发我',
+      '把刚才生成的文件发给我',
+      '发出来看看',
+      '再改一下格式',
+      '这个文件再检查一下',
+    ]) {
+      expect([message, isContinuationMessage(message)]).toEqual([message, true]);
+      expect(contextRelation(message, filePrevious)).toBe('followup');
+      const rival: MainChatRouteDecision = {
+        agentId: 'default',
+        threadId: null,
+        reason: null,
+        source: 'router',
+        confidence: 0.97,
+      };
+      const decision = applyContextPriority(rival, message, filePrevious, 'default');
+      expect([message, decision.agentId, decision.threadId]).toEqual([
+        message,
+        'doc-expert',
+        'thread-doc',
+      ]);
+    }
+    // Explicit topic change is not a continuation.
+    expect(isContinuationMessage('换个话题，把文件发我')).toBe(false);
+    expect(contextRelation('换个问题，今天天气怎么样', filePrevious)).toBe('new');
   });
 
   it('new topics and missing context keep the default fallback', () => {
@@ -189,11 +253,11 @@ describe('applyContextFallback', () => {
     ).toBeNull();
   });
 
-  it('previous expert being the default changes nothing', () => {
+  it('previous expert being the default still continues its thread', () => {
     const prevDefault = { ...previous, agentId: 'default' };
-    expect(applyContextFallback(defaultFallback, '那恢复了呢', prevDefault, 'default')).toBe(
-      defaultFallback,
-    );
+    const decision = applyContextFallback(defaultFallback, '那恢复了呢', prevDefault, 'default');
+    expect(decision.agentId).toBe('default');
+    expect(decision.threadId).toBe('thread-nas');
   });
 });
 

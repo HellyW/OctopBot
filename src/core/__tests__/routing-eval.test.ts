@@ -7,6 +7,7 @@
  * gate must fuse signals instead of vetoing to the default.
  */
 import { decideRoute } from '../routing/decide';
+import { makeLesson, mergeLessons } from '../routing-lessons';
 import {
   applyRouterConfidenceGate,
   buildRouterPrompt,
@@ -360,7 +361,11 @@ describe('alpha.32 cascade + capability + context (decideRoute)', () => {
         threadId: null,
         reason: null,
         confidence: 0.8,
-        suggestedExpert: { name: '诗词专家', description: '格律诗词创作', rolePrompt: '你是诗词专家' },
+        suggestedExpert: {
+          name: '诗词专家',
+          description: '格律诗词创作',
+          rolePrompt: '你是诗词专家',
+        },
         source: 'router',
       },
     });
@@ -423,5 +428,498 @@ describe('classifier expert exclusion', () => {
       });
       expect(byId.decision?.agentId).not.toBe('classifier-1');
     }
+  });
+});
+
+describe('context priority (alpha.40, Wilson real-device feedback)', () => {
+  const nasContext = {
+    agentId: 'nas',
+    agentName: 'NAS 管家',
+    threadId: 't-nas-1',
+    threadTitle: 'openlist-mount 挂载掉线',
+    userText: '帮我生成一份挂载状态报告文件',
+    assistantText: '报告文件已生成，包含挂载与缓存状态。',
+    at: Date.now() - 60_000,
+  };
+
+  it('hand-off after generation stays with the generating expert, no classifier', () => {
+    for (const message of ['把文件发我', '把刚才生成的文件发给我', '发出来', '再改一下格式']) {
+      const result = decideRoute({
+        message,
+        candidates: roster,
+        defaultAgentId: 'main',
+        contextSegments: [nasContext],
+        // classifierDecision undefined: a continuation must not even ask.
+      });
+      expect([message, result.needsClassifier]).toEqual([message, false]);
+      expect([message, result.decision?.agentId, result.decision?.threadId]).toEqual([
+        message,
+        'nas',
+        't-nas-1',
+      ]);
+    }
+  });
+
+  it('a classifier pick of another expert does not break a related context claim', () => {
+    const result = decideRoute({
+      message: '挂载报告里缓存那部分再展开说说',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [nasContext],
+      classifierDecision: {
+        agentId: 'coder',
+        threadId: null,
+        reason: null,
+        confidence: 0.85,
+        suggestedExpert: null,
+        source: 'router',
+      },
+    });
+    expect(result.decision?.agentId).toBe('nas');
+    expect(result.decision?.threadId).toBe('t-nas-1');
+  });
+
+  it('explicit new topic still routes away from the context expert', () => {
+    const result = decideRoute({
+      message: '换个问题，黄金积存金现在能补仓吗，基金调仓要不要提醒',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [nasContext],
+      classifierDecision: {
+        agentId: 'money',
+        threadId: null,
+        reason: null,
+        confidence: 0.9,
+        suggestedExpert: null,
+        source: 'router',
+      },
+    });
+    expect(result.decision?.agentId).toBe('money');
+  });
+
+  it('short follow-up never parks on the default when context exists', () => {
+    const result = decideRoute({
+      message: '然后呢',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [nasContext],
+    });
+    expect(result.decision?.agentId).toBe('nas');
+  });
+});
+
+describe('priority model matrix (alpha.40)', () => {
+  const moneyContext = {
+    agentId: 'money',
+    agentName: '理财参谋',
+    threadId: 't-money',
+    threadTitle: '工银积存金补仓线',
+    userText: '工银积存金成本 839，补仓线定多少',
+    assistantText: '积存金补仓看 720-730，790 以上不追。',
+    at: Date.now() - 3_600_000,
+  };
+  const nasContext = {
+    agentId: 'nas',
+    agentName: 'NAS 管家',
+    threadId: 't-nas-1',
+    threadTitle: 'openlist-mount 挂载掉线',
+    userText: '帮我生成一份挂载状态报告文件',
+    assistantText: '报告文件已生成，包含挂载与缓存状态。',
+    at: Date.now() - 60_000,
+  };
+
+  it('generation chain: every continuation step stays with the generating expert', () => {
+    let segments = [nasContext];
+    for (const message of [
+      '把文件发我',
+      '再改一下格式',
+      '发出来看看',
+      '这个再检查一下',
+      '然后呢',
+    ]) {
+      const result = decideRoute({
+        message,
+        candidates: roster,
+        defaultAgentId: 'main',
+        contextSegments: segments,
+      });
+      expect([message, result.decision?.agentId, result.decision?.threadId]).toEqual([
+        message,
+        'nas',
+        't-nas-1',
+      ]);
+      segments = [{ ...nasContext, userText: message, at: Date.now() }];
+    }
+  });
+
+  it('ellipsis and anaphora return to the related older segment, not the latest', () => {
+    // Latest is NAS, older is money; 「那补仓线呢」 continues money.
+    const result = decideRoute({
+      message: '那积存金补仓线呢',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [nasContext, moneyContext],
+      classifierDecision: null,
+    });
+    expect(result.decision?.agentId).toBe('money');
+    expect(result.decision?.threadId).toBe('t-money');
+  });
+
+  it('naming another expert breaks the context pin', () => {
+    const result = decideRoute({
+      message: '让理财参谋把文件发我',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [nasContext],
+      classifierDecision: {
+        agentId: 'money',
+        threadId: null,
+        reason: null,
+        confidence: 0.9,
+        suggestedExpert: null,
+        source: 'router',
+      },
+    });
+    expect(result.decision?.agentId).toBe('money');
+  });
+
+  it('topic expert beats context only on a long self-contained high-confidence message', () => {
+    const longMessage = '挂载报告先放一边，黄金积存金补仓和基金调仓比例详细分析一下，给出完整方案';
+    const strong = decideRoute({
+      message: longMessage,
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [nasContext],
+      classifierDecision: {
+        agentId: 'money',
+        threadId: null,
+        reason: null,
+        confidence: 0.95,
+        suggestedExpert: null,
+        source: 'router',
+      },
+    });
+    expect(strong.decision?.agentId).toBe('money');
+    const weak = decideRoute({
+      message: '挂载报告里缓存再展开',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [nasContext],
+      classifierDecision: {
+        agentId: 'money',
+        threadId: null,
+        reason: null,
+        confidence: 0.95,
+        suggestedExpert: null,
+        source: 'router',
+      },
+    });
+    expect(weak.decision?.agentId).toBe('nas');
+  });
+
+  it('default never steals a context continuation; without context it still parks', () => {
+    const withContext = decideRoute({
+      message: '把文件发我',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [nasContext],
+      classifierDecision: {
+        agentId: 'main',
+        threadId: null,
+        reason: null,
+        confidence: 0.9,
+        suggestedExpert: null,
+        source: 'router',
+      },
+    });
+    expect(withContext.decision?.agentId).toBe('nas');
+    const noContext = decideRoute({
+      message: '今天天气怎么样',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [],
+      classifierDecision: null,
+    });
+    expect(noContext.decision?.agentId).toBe('main');
+  });
+
+  it('new-topic switch: explicit marker + clear domain leaves the context expert', () => {
+    const result = decideRoute({
+      message: '换个话题，厨房漏水传感器又触发了，灯光场景自动化也看看',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [nasContext],
+      classifierDecision: {
+        agentId: 'home',
+        threadId: null,
+        reason: null,
+        confidence: 0.9,
+        suggestedExpert: null,
+        source: 'router',
+      },
+    });
+    expect(result.decision?.agentId).toBe('home');
+  });
+});
+
+describe('lesson learning rounds (alpha.40)', () => {
+  it('round 1: a reassign lesson redirects the next similar message', () => {
+    const lessons = mergeLessons(
+      [],
+      makeLesson({
+        kind: 'reassign',
+        message: '存储池告警了硬盘还在线吗',
+        fromAgentId: 'main',
+        fromAgentName: '通用助手',
+        toAgentId: 'nas',
+        toAgentName: 'NAS 管家',
+        threadId: 't-nas-2',
+        threadTitle: '群晖存储池告警',
+      }),
+    );
+    const result = decideRoute({
+      message: '存储池又告警，硬盘在线吗',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [],
+      lessons,
+      classifierDecision: {
+        agentId: 'main',
+        threadId: null,
+        reason: null,
+        confidence: 0.9,
+        suggestedExpert: null,
+        source: 'router',
+      },
+    });
+    expect(result.decision?.agentId).toBe('nas');
+    expect(result.decision?.threadId).toBe('t-nas-2');
+  });
+
+  it('round 1: manual-thread lesson reuses the chosen conversation', () => {
+    const lessons = [
+      makeLesson({
+        kind: 'manual-thread',
+        message: 'openlist 挂载掉线 rclone 缓存卡死',
+        toAgentId: 'nas',
+        toAgentName: 'NAS 管家',
+        threadId: 't-nas-1',
+        threadTitle: 'openlist-mount 挂载掉线',
+      }),
+    ];
+    const result = decideRoute({
+      message: 'rclone 缓存卡死，挂载又掉线',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [],
+      lessons,
+      classifierDecision: null,
+    });
+    expect(result.decision?.agentId).toBe('nas');
+    expect(result.decision?.threadId).toBe('t-nas-1');
+  });
+
+  it('round 2: multi-expert alternation keeps each continuation with its expert', () => {
+    const nasCtx = {
+      agentId: 'nas',
+      agentName: 'NAS 管家',
+      threadId: 't-nas-1',
+      threadTitle: '挂载',
+      userText: '生成挂载报告文件',
+      assistantText: '报告已生成',
+      at: Date.now() - 300_000,
+    };
+    const moneyCtx = {
+      agentId: 'money',
+      agentName: '理财参谋',
+      threadId: 't-money',
+      threadTitle: '补仓线',
+      userText: '积存金补仓线多少',
+      assistantText: '720-730',
+      at: Date.now() - 60_000,
+    };
+    // Latest is money; a bare hand-off goes to money (latest), a
+    // topic-worded return goes back to nas.
+    const bare = decideRoute({
+      message: '把文件发我',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [moneyCtx, nasCtx],
+    });
+    expect(bare.decision?.agentId).toBe('money');
+    const topical = decideRoute({
+      message: '那挂载报告文件发我',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [moneyCtx, nasCtx],
+    });
+    expect(topical.decision?.agentId).toBe('nas');
+    expect(topical.decision?.threadId).toBe('t-nas-1');
+  });
+});
+
+describe('round 2 probes (alpha.40)', () => {
+  const nasCtx = {
+    agentId: 'nas',
+    agentName: 'NAS 管家',
+    threadId: 't-nas-1',
+    threadTitle: '挂载',
+    userText: '生成挂载报告文件',
+    assistantText: '报告已生成，挂载正常',
+    at: Date.now() - 60_000,
+  };
+  const decide = (message: string, classifierAgent = 'main', confidence = 0.9) =>
+    decideRoute({
+      message,
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [nasCtx],
+      classifierDecision: {
+        agentId: classifierAgent,
+        threadId: null,
+        reason: null,
+        confidence,
+        evidence: message.slice(0, 12),
+        suggestedExpert: null,
+        source: 'router' as const,
+      },
+    }).decision?.agentId;
+
+  it('ellipsis / anaphora / next-step verbs stay with context', () => {
+    for (const message of [
+      '好了吗',
+      '结果怎么样',
+      '它为什么又掉了',
+      '这个怎么处理',
+      '导出一下',
+      '保存下来',
+      '整理成表格发我',
+      '再看看',
+      '确认一下没问题吧',
+    ]) {
+      expect([message, decide(message)]).toEqual([message, 'nas']);
+    }
+  });
+
+  it('short explicit new topics leave the context expert', () => {
+    expect(decide('黄金多少钱一克', 'money')).toBe('money');
+    expect(decide('帮我订明天的机票去上海', 'main')).toBe('main');
+    expect(decide('厨房漏水传感器离线了', 'home')).toBe('home');
+    expect(decide('登录页又崩溃了查一下 bug', 'coder')).toBe('coder');
+  });
+
+  it('right-verdict lesson confirms the expert on a similar scene', () => {
+    const lessons = [
+      makeLesson({
+        kind: 'right',
+        message: '存储池硬盘健康检查',
+        toAgentId: 'nas',
+        toAgentName: 'NAS 管家',
+        threadId: 't-nas-2',
+        threadTitle: '群晖存储池告警',
+      }),
+    ];
+    const result = decideRoute({
+      message: '存储池硬盘健康再检查一下',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [],
+      lessons,
+      classifierDecision: null,
+    });
+    expect(result.decision?.agentId).toBe('nas');
+  });
+});
+
+describe('round 3 probes (alpha.40)', () => {
+  it('lesson changes later assignment: before parks on default, after goes to the lesson expert', () => {
+    const message = '那台机器又报警了';
+    const classifier = {
+      agentId: 'main',
+      threadId: null,
+      reason: null,
+      confidence: 0.9,
+      evidence: '日常问题',
+      suggestedExpert: null,
+      source: 'router' as const,
+    };
+    const before = decideRoute({
+      message,
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [],
+      classifierDecision: classifier,
+    });
+    expect(before.decision?.agentId).toBe('main');
+    const lessons = mergeLessons(
+      [],
+      makeLesson({
+        kind: 'reassign',
+        message,
+        fromAgentId: 'main',
+        fromAgentName: '通用助手',
+        toAgentId: 'nas',
+        toAgentName: 'NAS 管家',
+        threadId: 't-nas-2',
+        threadTitle: '群晖存储池告警',
+        reason: '复盘：被通用词误导；下次：机器报警归 NAS 管家',
+      }),
+    );
+    const after = decideRoute({
+      message: '机器又报警了，看看什么情况',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [],
+      lessons,
+      classifierDecision: classifier,
+    });
+    expect(after.decision?.agentId).toBe('nas');
+    expect(after.decision?.threadId).toBe('t-nas-2');
+  });
+
+  it('three-expert alternation returns to the first segment on topic words', () => {
+    const seg = (
+      agentId: string,
+      agentName: string,
+      threadId: string,
+      userText: string,
+      at: number,
+    ) => ({
+      agentId,
+      agentName,
+      threadId,
+      threadTitle: userText,
+      userText,
+      assistantText: '已处理',
+      at,
+    });
+    const segments = [
+      seg('home', '家庭自动化', 't-home', '厨房漏水传感器提醒', Date.now() - 60_000),
+      seg('money', '理财参谋', 't-money', '积存金补仓线', Date.now() - 300_000),
+      seg('nas', 'NAS 管家', 't-nas-1', '挂载报告文件生成', Date.now() - 600_000),
+    ];
+    const back = decideRoute({
+      message: '那挂载报告文件发我',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: segments,
+    });
+    expect(back.decision?.agentId).toBe('nas');
+    const latest = decideRoute({
+      message: '好了吗',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: segments,
+    });
+    expect(latest.decision?.agentId).toBe('home');
+  });
+
+  it('classifier prompt keeps ten context lines (longer context, alpha.40)', () => {
+    const lines = Array.from({ length: 12 }, (_, i) => `第${i}段上下文→专家${i}`);
+    const prompt = buildRouterPrompt('把文件发我', roster, lines, 'main');
+    expect(prompt).toContain('第11段上下文');
+    expect(prompt).toContain('第2段上下文');
+    expect(prompt).not.toContain('第1段上下文');
+    expect(prompt).toContain('上下文优先级最高');
   });
 });

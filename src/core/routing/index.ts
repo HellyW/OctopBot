@@ -53,4 +53,16 @@ export {
   type PreviousRouteContext,
 } from '../routing-context';
 export type { RoutingCorrection } from '../routing-corrections';
+export {
+  decisiveLesson,
+  formatLessonsForPrompt,
+  makeLesson,
+  mergeLessons,
+  parseLessons,
+  relevantLessons,
+  serializeLessons,
+  ROUTING_LESSONS_KEY,
+  type RoutingLesson,
+  type RoutingLessonKind,
+} from '../routing-lessons';
 export type { RouteChoice } from '../routing-feedback';

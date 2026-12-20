@@ -55,11 +55,7 @@ import {
 } from '@/core/main-chat-index';
 // Fork extension (alpha.31): context-aware routing — the previous
 // expert, not the default, is the fallback for continuations.
-import {
-  contextRelation,
-  recentRouteContexts,
-  topicSegments,
-} from '@/core/routing-context';
+import { contextRelation, recentRouteContexts, topicSegments } from '@/core/routing-context';
 import {
   getCachedDecision,
   parseRoutingCache,
@@ -95,6 +91,19 @@ import {
 } from '@/core/semantic-routing';
 // Fork extension: reassignment learning (expert-first corrections).
 import type { RoutingCorrection } from '@/core/routing-corrections';
+import {
+  ROUTING_LESSONS_KEY,
+  buildLessonExtractionPrompt,
+  formatLessonsForPrompt,
+  makeLesson,
+  mergeLessons,
+  parseLessonExtraction,
+  parseLessons,
+  relevantLessons,
+  serializeLessons,
+  type LessonInput,
+  type RoutingLesson,
+} from '@/core/routing-lessons';
 import { buildExpertCreateBody } from '@/core/expert-create';
 import {
   buildVoiceCorrectionPrompt,
@@ -109,7 +118,7 @@ const TRANSCRIPT_KEY = 'main-chat.transcript';
 // 15s: classification early-finishes when the JSON closes, so a turn
 // still open at 15s is a stalled model, not a slow decision — fall
 // back to local heuristic/context instead of stalling the send.
-const ROUTER_TIMEOUT_MS = 15_000;
+const ROUTER_TIMEOUT_MS = 20_000;
 
 export interface StoredMainThread {
   agentId: string;
@@ -500,7 +509,9 @@ async function refreshRoutingIndex(
   // previous keywords are kept, new evidence ranks first). Sources by
   // priority: user config/memory > actual conversations > name.
   const previousProfiles = scope
-    ? parseExpertProfiles(await readDataCache<unknown>(scope, EXPERT_PROFILES_KEY).catch(() => null))
+    ? parseExpertProfiles(
+        await readDataCache<unknown>(scope, EXPERT_PROFILES_KEY).catch(() => null),
+      )
     : {};
   const profiles: Record<string, ExpertProfile> = {};
   for (const expert of experts) {
@@ -1172,8 +1183,16 @@ export async function correctVoiceText(
 async function classifierMemoryNote(
   scope: string | null,
   corrections: readonly RoutingCorrection[] | undefined,
+  message?: string,
+  lessons?: readonly RoutingLesson[],
 ): Promise<string> {
   const lines: string[] = [];
+  // Self-learning lessons first (alpha.40): structured scene -> expert
+  // -> reason, most relevant to this message, bounded count.
+  if (message && lessons?.length) {
+    const note = formatLessonsForPrompt(relevantLessons(message, lessons));
+    if (note) lines.push(note);
+  }
   if (corrections?.length) {
     const byExpert = new Map<string, number>();
     for (const row of corrections) {
@@ -1215,6 +1234,7 @@ async function classifyWithDefaultExpert(
   transcript: MainChatEntry[],
   agents: AgentSummary[] = [],
   corrections?: readonly RoutingCorrection[],
+  lessons?: readonly RoutingLesson[],
 ): Promise<MainChatRouteDecision | null> {
   const threads = new ThreadsApi(deps.http);
   // Dedicated classifier expert first; default expert is the fallback
@@ -1223,7 +1243,7 @@ async function classifyWithDefaultExpert(
   const classifierId =
     (await ensureClassifierExpert(deps.http, deps.scope ?? null, agents).catch(() => null)) ??
     defaultAgentId;
-  const memoryNote = await classifierMemoryNote(deps.scope ?? null, corrections);
+  const memoryNote = await classifierMemoryNote(deps.scope ?? null, corrections, message, lessons);
   let routerThreadId: string | null = null;
   let titleUpdate: Promise<void> = Promise.resolve();
   try {
@@ -1245,7 +1265,7 @@ async function classifyWithDefaultExpert(
         buildRouterPrompt(
           message,
           candidates,
-          recentRouteContext(transcript, 5, Date.now()),
+          recentRouteContext(transcript, 10, Date.now()),
           defaultAgentId,
         ),
       turnFields: { conversation_mode: 'ask' },
@@ -1273,6 +1293,87 @@ async function classifyWithDefaultExpert(
       void titleUpdate.then(() => threads.removeQuietly(classifierId, threadId));
       sweepRouterThreads(deps.http, classifierId, threadId);
     }
+  }
+}
+
+/**
+ * Self-learning on feedback (alpha.40, Wilson): every right/wrong
+ * verdict and manual expert/conversation switch becomes a structured
+ * lesson in the classifier expert's memory. The deterministic lesson
+ * is persisted immediately; then the classifier expert re-classifies
+ * the judged message in a throwaway thread and extracts the scene /
+ * reason, which enriches the stored lesson. Fire-and-forget: learning
+ * never blocks the UI, and any classifier failure keeps the
+ * deterministic lesson. Memory is local (data cache) — the server
+ * has no workspace write API; that boundary is deliberate.
+ */
+export async function learnFromRouteFeedback(
+  deps: {
+    http: HttpClient;
+    baseUrl: string;
+    scope?: string | null;
+    token: () => string | null;
+  },
+  input: LessonInput & { verdictLabel: string },
+  agents: AgentSummary[] = [],
+): Promise<void> {
+  const scope = deps.scope ?? null;
+  if (!scope) return;
+  const persist = async (lesson: RoutingLesson) => {
+    const existing = parseLessons(
+      await readDataCache<unknown>(scope, ROUTING_LESSONS_KEY).catch(() => null),
+    );
+    await writeDataCache(
+      scope,
+      ROUTING_LESSONS_KEY,
+      serializeLessons(mergeLessons(existing, lesson)),
+    );
+  };
+  const base = makeLesson(input);
+  await persist(base).catch(() => undefined);
+  // Classifier re-classification + lesson extraction, off the UI path.
+  try {
+    const classifierId = await ensureClassifierExpert(deps.http, scope, agents).catch(() => null);
+    if (!classifierId) return;
+    const threads = new ThreadsApi(deps.http);
+    const created = await threads.create(classifierId);
+    try {
+      void threads
+        .update(classifierId, created.thread_id, { title: MAIN_CHAT_ROUTER_THREAD_TITLE })
+        .catch(() => undefined);
+      const result = await runExpertTurn({
+        baseUrl: deps.baseUrl,
+        token: deps.token,
+        agentId: classifierId,
+        threadId: created.thread_id,
+        text: buildLessonExtractionPrompt({
+          message: input.message,
+          verdict: input.verdictLabel,
+          fromAgentName: input.fromAgentName ?? '',
+          toAgentName: input.toAgentName,
+          threadTitle: input.threadTitle,
+        }),
+        turnFields: { conversation_mode: 'ask' },
+        timeoutMs: 12_000,
+        earlyFinish: text => parseLessonExtraction(text) !== null,
+      });
+      if (result.failed || result.hitlPaused) return;
+      const extracted = parseLessonExtraction(result.text);
+      if (!extracted) return;
+      await persist(
+        makeLesson({
+          ...input,
+          reason: extracted.reason
+            ? `${extracted.scene ? `场景：${extracted.scene}。` : ''}${extracted.reason}`
+            : base.reason,
+        }),
+      ).catch(() => undefined);
+    } finally {
+      void threads.removeQuietly(classifierId, created.thread_id);
+      sweepRouterThreads(deps.http, classifierId, created.thread_id);
+    }
+  } catch {
+    // Deterministic lesson already stored; extraction is enrichment.
   }
 }
 
@@ -1385,7 +1486,10 @@ export async function routeMainChatMessage(
     ),
   ];
   const previousContext = contextSegments[0] ?? null;
-  if (isFollowUpMessage(input.message) || contextRelation(input.message, previousContext) === 'followup') {
+  if (
+    isFollowUpMessage(input.message) ||
+    contextRelation(input.message, previousContext) === 'followup'
+  ) {
     const last = previousContext;
     const expert = last ? input.agents.find(agent => agent.agent_id === last.agentId) : undefined;
     if (
@@ -1441,16 +1545,19 @@ export async function routeMainChatMessage(
   // and presents the one-tap choice. Cascade: corrections > keyword
   // cascade > semantic > classifier > heuristic, then context
   // fallback, calibration and the choice prompt — all in decideRoute.
+  const lessons = deps.scope
+    ? parseLessons(await readDataCache<unknown>(deps.scope, ROUTING_LESSONS_KEY).catch(() => null))
+    : [];
   const decideInput = {
     message: input.message,
     candidates,
     defaultAgentId: input.defaultExpert.agent_id,
     contextSegments,
     corrections: input.corrections,
+    lessons,
     feedbackStats: input.feedbackStats,
     hasAttachments: input.hasAttachments,
-    classifierAgentId:
-      (await readClassifierExpertRecord(deps.scope ?? null))?.agentId ?? null,
+    classifierAgentId: (await readClassifierExpertRecord(deps.scope ?? null))?.agentId ?? null,
   };
   let routed = decideRoute(decideInput);
   if (routed.needsClassifier) {
@@ -1491,7 +1598,15 @@ export async function routeMainChatMessage(
       routed = decideRoute({ ...decideInput, semanticDecision });
     } else {
       const narrowed = semantic
-        ? narrowRouterCandidates(candidates, semantic, input.defaultExpert.agent_id)
+        ? narrowRouterCandidates(
+            candidates,
+            semantic,
+            input.defaultExpert.agent_id,
+            12,
+            // Recent context experts stay visible to the classifier
+            // (alpha.40 context priority).
+            [...new Set(contextSegments.slice(0, 4).map(row => row.agentId))],
+          )
         : candidates;
       // Classification cache: same-topic messages reuse the expert
       // choice for 7 days instead of paying a classifier turn.
@@ -1529,6 +1644,7 @@ export async function routeMainChatMessage(
           input.transcript,
           input.agents,
           input.corrections,
+          lessons,
         );
         if (classifierDecision && cacheScopeKey) {
           void writeDataCache(
