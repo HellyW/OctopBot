@@ -98,6 +98,13 @@ export async function fetchToCache(source: FileSource): Promise<{ uri: string; s
   }
 }
 
+/** Text of a chat file (downloading once into cache first). */
+export async function readCachedFileText(source: FileSource): Promise<string> {
+  await fetchToCache(source);
+  const fs = loadFileSystem();
+  return cacheTarget(fs, source).text();
+}
+
 /**
  * Downloads (once) and hands the file to an external app. This is NOT the
  * tap-to-preview path — taps open the in-app preview (`file-preview.tsx`),

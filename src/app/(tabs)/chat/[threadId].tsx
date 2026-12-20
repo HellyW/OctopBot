@@ -149,6 +149,7 @@ import {
   type DeviceCall,
   type DeviceOutcome,
 } from '@/core/device-protocol';
+import { buildSpaceProtocol } from '@/core/spaces';
 import { consentedDeviceTools, dispatchDeviceTool } from '@/core/device-tools';
 import { formatDeviceToolCall } from '@/core/device-tool-summary';
 import { currentDeviceConsent } from '@/features/calendar-sync-context';
@@ -2852,7 +2853,7 @@ function ThreadScreenInner({
         recordDeviceCall(call.tool, outcome.ok, outcome.ok ? undefined : outcome.error);
         return outcome;
       };
-      let forwardedText = mergedText;
+      let forwardedText = `${mergedText}\n\n${buildSpaceProtocol()}`;
       if (deviceToolList.length > 0) {
         const fast = fastPathCall(mergedText, deviceToolList);
         if (fast && !active.cancelled) {

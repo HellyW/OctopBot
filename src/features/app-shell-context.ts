@@ -180,9 +180,9 @@ function openMainChatAvatarSettings(): void {
  * 资源库 route is handled here so it does not fall through to Settings.
  */
 function navigate(route: DrawerRoute): void {
-  if ((route === 'resources' || route === 'browser') && deps.router) {
+  if ((route === 'resources' || route === 'browser' || route === 'spaces') && deps.router) {
     useAppShellStore.getState().closeDrawer();
-    deps.router.push(route === 'resources' ? '/resources' : '/browser');
+    deps.router.push(route === 'resources' ? '/resources' : route === 'spaces' ? '/spaces' : '/browser');
     return;
   }
   useAppShellStore.getState().navigate(route);

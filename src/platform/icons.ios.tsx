@@ -142,3 +142,4 @@ export const EllipsisVertical = symbol('ellipsis');
 export const FolderOpen = symbol('folder');
 export const Menu = symbol('line.3.horizontal');
 export const Puzzle = symbol('puzzlepiece.extension');
+export const LayoutGrid = symbol('square.grid.2x2');

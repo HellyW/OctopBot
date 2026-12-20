@@ -101,4 +101,5 @@ export {
   FolderOpen,
   Menu,
   Puzzle,
+  LayoutGrid,
 } from 'lucide-react-native';
