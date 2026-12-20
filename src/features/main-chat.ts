@@ -34,6 +34,7 @@ import {
   isFollowUpMessage,
   parseMainChatTranscript,
   parseRouterDecision,
+  pickSimilarThread,
   recentRouteContext,
   type MainChatEntry,
   type PinnedRoute,
@@ -55,6 +56,14 @@ import {
   type IndexedThread,
   type RoutingIndex,
 } from '@/core/main-chat-index';
+// Fork extension (alpha.31): context-aware routing — the previous
+// expert, not the default, is the fallback for continuations.
+import {
+  applyContextFallback,
+  contextRelation,
+  recentRouteContexts,
+} from '@/core/routing-context';
+import { shouldAskRouteChoice, type RouteChoice } from '@/core/routing-feedback';
 import { readDataCache, writeDataCache } from '@/platform/data-cache';
 import {
   embedTexts,
@@ -959,7 +968,7 @@ async function classifyWithDefaultExpert(
       text: buildRouterPrompt(
         message,
         candidates,
-        recentRouteContext(transcript, 3, Date.now()),
+        recentRouteContext(transcript, 5, Date.now()),
         defaultAgentId,
       ),
       turnFields: { conversation_mode: 'ask' },
@@ -1042,6 +1051,10 @@ export async function routeMainChatMessage(
     token: () => string | null;
     registerCancel?: (cancel: () => void) => void;
     isCancelled?: () => boolean;
+    /** Fork extension (alpha.31): one-tap choice when assignment is a
+     * genuine coin flip. Resolves the chosen agentId, or null on
+     * timeout/ignore (highest score stands). */
+    askRouteChoice?: (choice: RouteChoice) => Promise<string | null>;
   },
   input: {
     message: string;
@@ -1076,13 +1089,18 @@ export async function routeMainChatMessage(
       };
     }
   }
-  // Pure follow-ups ("继续" / "然后呢") carry no topic to classify;
-  // pinning them to the last routed conversation is the only correct
-  // assignment — a fresh classification would be a coin flip.
-  if (isFollowUpMessage(input.message)) {
-    const last = [...input.transcript]
-      .reverse()
-      .find(entry => entry.agentId && entry.threadId && Date.now() - entry.at < 24 * 3_600_000);
+  // Pure follow-ups ("继续" / "然后呢") and anaphoric continuations
+  // ("那恢复了呢" / "刚才那个怎么办") carry no standalone topic to
+  // classify; pinning them to the previous expert's conversation is the
+  // only correct assignment — a fresh classification would be a coin
+  // flip, and the default expert has none of the context.
+  // Recent context segments (newest first): a message may continue any
+  // of them, not just the latest — routing returns it to that segment's
+  // expert and original thread.
+  const contextSegments = recentRouteContexts(input.transcript);
+  const previousContext = contextSegments[0] ?? null;
+  if (isFollowUpMessage(input.message) || contextRelation(input.message, previousContext) === 'followup') {
+    const last = previousContext;
     const expert = last ? input.agents.find(agent => agent.agent_id === last.agentId) : undefined;
     if (
       last &&
@@ -1214,6 +1232,59 @@ export async function routeMainChatMessage(
     }
   }
   decision ??= heuristicRoute(input.message, candidates, input.defaultExpert.agent_id);
+  // Fork extension (alpha.31): context is an input to expert matching.
+  // If no expert clearly won and the message continues the previous
+  // exchange, the previous expert (same thread) is the fallback — not
+  // the default expert, who lacks the context. Attachments stay with
+  // the default expert (workspace paths), and a decision naming another
+  // expert is never overridden.
+  if (!input.hasAttachments) {
+    decision = applyContextFallback(
+      decision,
+      input.message,
+      contextSegments,
+      input.defaultExpert.agent_id,
+    );
+  }
+  // Fork extension (alpha.31): genuinely ambiguous assignment asks a
+  // one-tap quick choice instead of guessing. Rare by construction
+  // (shouldAskRouteChoice); timeout/ignore keeps the highest score.
+  // Never for pinned/corrected/context continuations or attachments.
+  if (
+    deps.askRouteChoice &&
+    !input.hasAttachments &&
+    !corrected &&
+    decision.source !== 'followup' &&
+    !decision.suggestedExpert
+  ) {
+    const choice = shouldAskRouteChoice({
+      ranked: ranked.map(row => ({
+        agentId: row.expert.agentId,
+        name: row.expert.name,
+        score: row.score,
+        matched: row.matched,
+      })),
+      defaultAgentId: input.defaultExpert.agent_id,
+      confidence: decision.confidence ?? null,
+      chosenAgentId: decision.agentId,
+    });
+    if (choice) {
+      const picked = await deps.askRouteChoice(choice).catch(() => null);
+      if (picked && picked !== decision.agentId) {
+        const pickedCandidate = candidates.find(row => row.agentId === picked);
+        decision = {
+          agentId: picked,
+          threadId: pickedCandidate
+            ? (pickSimilarThread(input.message, pickedCandidate.threads)?.threadId ?? null)
+            : null,
+          reason: null,
+          suggestedExpert: null,
+          confidence: decision.confidence ?? null,
+          source: 'pinned',
+        };
+      }
+    }
+  }
   // Explainable label even when the classifier/heuristic gave no reason:
   // matched topic words + the conversation being continued.
   const explained =

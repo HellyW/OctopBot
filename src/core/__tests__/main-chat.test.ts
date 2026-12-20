@@ -184,6 +184,19 @@ describe('main-chat transcript', () => {
     const failed = mainChatEntriesToTurns([{ ...entry('b'), status: 'failed' }]);
     expect(failed.map(turn => turn.kind)).toEqual(['user', 'route', 'error']);
   });
+
+  it('preserves turn object identity for unchanged entries (memo)', () => {
+    const first = entry('a');
+    const second = entry('b');
+    const before = mainChatEntriesToTurns([first, second]);
+    const after = mainChatEntriesToTurns([first, { ...second, assistantText: '新回复' }]);
+    // Unchanged entry: identical turn objects, row memo holds and its
+    // markdown is not re-parsed. Changed entry: fresh objects.
+    expect(after[0]).toBe(before[0]);
+    expect(after[1]).toBe(before[1]);
+    expect(after[2]).toBe(before[2]);
+    expect(after[5]).not.toBe(before[5]);
+  });
 });
 
 describe('hardening', () => {

@@ -234,6 +234,22 @@ describe('mergeHistoryTurns', () => {
     ];
     expect(mergeHistoryTurns(live, history).map(t => t.id)).toEqual(['mc1-u', 'mc1-r', 'mc1-a']);
   });
+
+  it('never swallows a just-sent bubble whose text repeats an earlier one', () => {
+    // Regression: sending "继续" a second time, then a historyLoaded
+    // from the previous exchange settling, content-deduped the new
+    // bubble away — the message vanished from the conversation.
+    const history: ChatTurn[] = [
+      { kind: 'user', id: 'mc1-u', entryId: 'mc1', text: '继续' },
+      { kind: 'assistant', id: 'mc1-a', entryId: 'mc1', text: '好的' },
+    ];
+    const live: ChatTurn[] = [
+      { kind: 'user', id: 'mc1-u', entryId: 'mc1', text: '继续' },
+      { kind: 'assistant', id: 'mc1-a', entryId: 'mc1', text: '好的' },
+      { kind: 'user', id: 'u10', entryId: 'mc2', text: '继续' },
+    ];
+    expect(mergeHistoryTurns(live, history).map(t => t.id)).toEqual(['mc1-u', 'mc1-a', 'u10']);
+  });
 });
 
 describe('endsStopWait', () => {

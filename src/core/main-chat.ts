@@ -172,7 +172,7 @@ export function buildRouterPrompt(
     '只有以下情况才选 is_default 为 true 的默认专家（thread_id 填 null）：日常通用问题、信号太弱看不出归属、几位专家确实难分高下、或没有任何专家管这件事。只是个别词重叠不构成归属；但领域归属明确时也不要以“没把握”为由兜底，confidence 填真实把握即可。',
     '先匹配专家、再匹配会话：专家选择只看职责/能力/话题的管辖范围；某专家处理过类似会话不能成为把任务转给他的理由。选定专家后，才在该专家自己的对话里决定是否复用；跨专家复用会话禁止。',
     '复用对话的门槛更高：只有新消息与某条已有对话是同一件具体的事（同一对象/任务/问题的延续）才填它的 thread_id；只是同一大领域、同一类问题，必须 thread_id 填 null 新开对话。',
-    '最近上下文只在新消息明显是追问/延续（指代刚才的对象、接着上一步）时才参考；新消息是新话题时完全忽略最近上下文，不要因为上一条分给了谁就继续分给谁。',
+    '分配要看上下文：新消息常与上文结合才有完整含义。先结合最近上下文理解新消息在说什么，再匹配专家——上下文是专家匹配的输入，不是绑架：新消息是明确的新领域问题时按新领域分配，不要因为上一条分给了谁就继续分给谁；但新消息是追问/延续（指代刚才的对象、省略主语、「那…呢」、接着上一步）或与上文同一件事时，分配给上文的专家并复用上文对话。兜底顺序：没有专家明确对口时，先看上文专家是否就是在处理这件事——是则选上文专家，而不是默认专家；只有没有上文、或新消息与上文无关时，才用默认专家兜底。最近上下文是多段的：新消息可能与其中某一段相关（不一定是最近一段），每段都标注了当时分配的专家和 thread_id；判断与哪一段相关，命中就分配回那段的专家并复用那段的 thread_id，回到原来的上下文继续；与哪一段都不相关，才按领域选专家或默认兜底。',
     '判定程序（在心里完成，不要输出过程）：1) 先识别消息要办的事——对象、动作、数据来源/要操作的系统；2) 在名单里找管辖范围覆盖这件事的专家，按职责/能力/话题/recent_conversations 逐一对照，列出最像的两位；3) 两位之间比谁的管辖更具体（专管该系统/领域的胜过泛泛沾边）；4) 只有最像的一位也只是个别词重叠、或确实难分高下时，才选默认专家。默认专家是最后兜底，不是平局裁决者：领域归属清楚时选对应专家，哪怕把握只有 0.65-0.8。',
     '示例（只学判定方式，专家以名单为准）：消息“我本周提交了哪些代码”、名单里有专管代码仓库/提交记录的专家 → 分给该专家（查该领域记录归他管，不必出现平台名）；消息“帮我看看这个” → 默认专家（无归属信号）；消息“上次那个挂载问题现在好了吗”、某专家有同名对话 → 分给该专家并复用那条对话；消息“硬盘多少钱一块”、名单里只有管 NAS 维护的专家 → 默认专家（沾边话题不等于管辖购物比价）。',
     'confidence 是你对专家选择的把握（0-1）：0.9 以上=归属明确；0.65-0.9=领域归属较明确、可以分配；0.5-0.65=有归属倾向但不确定，仍填你判断的那位专家并如实填把握，不要改选默认专家掩盖不确定（客户端会结合本地信号复核）；低于 0.5=看不出归属，选默认专家。thread_confidence 是复用该对话的把握，低于 0.85 时 thread_id 必须填 null。evidence 填一句可核查的依据：写明所选专家名或其职责/能力/话题原词，并点出消息里表明归属的词，不要写空话。',
@@ -937,72 +937,97 @@ export function recentRouteContext(entries: MainChatEntry[], limit = 3, now?: nu
       // last day counts as "recent" when the caller supplies a clock.
       .filter(entry => now === undefined || now - entry.at < 24 * 3_600_000)
       .slice(-limit)
-      .map(
-        entry =>
-          `「${entry.userText.slice(0, 60)}」→ ${entry.agentName} / ${entry.threadTitle} (thread_id=${entry.threadId})`,
-      )
+      .map(entry => {
+        // Include a reply digest: the classifier needs what was actually
+        // discussed to judge whether the new message continues it, not
+        // just who handled the last question.
+        const reply = entry.assistantText.replace(/\s+/g, ' ').trim().slice(0, 80);
+        return `「${entry.userText.slice(0, 60)}」→ ${entry.agentName} / ${entry.threadTitle} (thread_id=${entry.threadId})${reply ? `，回复要点：「${reply}」` : ''}`;
+      })
   );
 }
+
+// Fork extension (alpha.31, performance): turn-object identity cache.
+// historyLoaded rebuilds turns from entries after every routed exchange;
+// fresh objects for unchanged entries break row memoization and force
+// every mounted assistant row to re-parse its markdown (~1.3ms per
+// 2.7k-char answer measured on desktop Node, more on device). Entries
+// are immutable by convention (updates spread a new object), so a
+// WeakMap keyed by the entry object is exact.
+const entryTurnsCache = new WeakMap<MainChatEntry, ChatTurn[]>();
 
 /** Transcript entries as main-chat turns: user, route chip, answer. */
 export function mainChatEntriesToTurns(entries: MainChatEntry[]): ChatTurn[] {
   const turns: ChatTurn[] = [];
   for (const entry of entries) {
-    turns.push({
-      kind: 'user',
-      id: `${entry.id}-u`,
-      entryId: entry.id,
-      text: entry.userText,
-      ...(entry.attachments?.length ? { attachments: entry.attachments } : {}),
-      at: entry.at,
-    });
-    // A routing/waiting entry may not have an expert/thread yet: user turn
-    // only, no route chip pointing nowhere.
-    if (entry.agentId && entry.threadId) {
-      turns.push({
-        kind: 'route',
-        id: `${entry.id}-r`,
-        entryId: entry.id,
-        agentId: entry.agentId,
-        agentName: entry.agentName,
-        iconName: entry.iconName ?? null,
-        iconUrl: entry.iconUrl ?? null,
-        color: entry.color ?? null,
-        threadId: entry.threadId,
-        threadTitle: entry.threadTitle,
-        reused: entry.reused,
-        suggestedExpert: entry.suggestedExpert ?? null,
-        correction: entry.correction === true,
-        routeReason: entry.routeReason ?? null,
-        at: entry.at,
-      });
+    const cached = entryTurnsCache.get(entry);
+    if (cached) {
+      turns.push(...cached);
+      continue;
     }
-    if (entry.status === 'failed') {
-      // The retry affordance survives a restart / device switch: the
-      // failed exchange still knows its text and attachments.
-      turns.push({
-        kind: 'error',
-        id: `${entry.id}-e`,
-        entryId: entry.id,
-        text: entry.assistantText,
-        retryText: entry.userText,
-        ...(entry.attachments?.length ? { retryAttachments: entry.attachments } : {}),
-      });
-    } else if (entry.assistantText) {
-      // done, or waiting/running with a partial reply already recorded:
-      // show exactly the text that exists. A waiting/running entry with no
-      // reply yet renders as user + route chip only — never a placeholder
-      // assistant turn the expert has not produced.
-      turns.push({
-        kind: 'assistant',
-        id: `${entry.id}-a`,
-        entryId: entry.id,
-        text: entry.assistantText,
-        at: entry.at,
-      });
-    }
+    const own: ChatTurn[] = [];
+    const collect = (turn: ChatTurn) => own.push(turn);
+    buildEntryTurns(entry, collect);
+    entryTurnsCache.set(entry, own);
+    turns.push(...own);
   }
   return turns;
+}
+
+function buildEntryTurns(entry: MainChatEntry, push: (turn: ChatTurn) => void): void {
+  push({
+    kind: 'user',
+    id: `${entry.id}-u`,
+    entryId: entry.id,
+    text: entry.userText,
+    ...(entry.attachments?.length ? { attachments: entry.attachments } : {}),
+    at: entry.at,
+  });
+  // A routing/waiting entry may not have an expert/thread yet: user turn
+  // only, no route chip pointing nowhere.
+  if (entry.agentId && entry.threadId) {
+    push({
+      kind: 'route',
+      id: `${entry.id}-r`,
+      entryId: entry.id,
+      agentId: entry.agentId,
+      agentName: entry.agentName,
+      iconName: entry.iconName ?? null,
+      iconUrl: entry.iconUrl ?? null,
+      color: entry.color ?? null,
+      threadId: entry.threadId,
+      threadTitle: entry.threadTitle,
+      reused: entry.reused,
+      suggestedExpert: entry.suggestedExpert ?? null,
+      correction: entry.correction === true,
+      routeReason: entry.routeReason ?? null,
+      at: entry.at,
+    });
+  }
+  if (entry.status === 'failed') {
+    // The retry affordance survives a restart / device switch: the
+    // failed exchange still knows its text and attachments.
+    push({
+      kind: 'error',
+      id: `${entry.id}-e`,
+      entryId: entry.id,
+      text: entry.assistantText,
+      retryText: entry.userText,
+      ...(entry.attachments?.length ? { retryAttachments: entry.attachments } : {}),
+    });
+  } else if (entry.assistantText) {
+    // done, or waiting/running with a partial reply already recorded:
+    // show exactly the text that exists. A waiting/running entry with no
+    // reply yet renders as user + route chip only — never a placeholder
+    // assistant turn the expert has not produced.
+    push({
+      kind: 'assistant',
+      id: `${entry.id}-a`,
+      entryId: entry.id,
+      text: entry.assistantText,
+      at: entry.at,
+    });
+  }
 }
 
 /**

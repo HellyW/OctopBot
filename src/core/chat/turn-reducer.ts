@@ -681,8 +681,16 @@ export function mergeHistoryTurns(existing: ChatTurn[], history: ChatTurn[]): Ch
   );
   const recordedAnswers = history.filter(t => t.kind === 'assistant');
   const extras = existing.filter(t => {
-    if (seenIds.has(turnDedupeKey(t)) || seenContent.has(turnContentKey(t))) return false;
-    if ('entryId' in t && t.entryId && entryKinds.has(`${t.entryId}:${t.kind}`)) return false;
+    if (seenIds.has(turnDedupeKey(t))) return false;
+    // Fork extension (alpha.31, swallow fix): a live turn carrying an
+    // entryId is identity-keyed. Content dedupe must not drop it just
+    // because an earlier exchange had the same text ("继续" twice, a
+    // repeated question) — that silently swallowed the just-sent
+    // bubble on the next historyLoaded. Only the entry-kind check
+    // below may reconcile it away.
+    const hasEntryId = 'entryId' in t && Boolean(t.entryId);
+    if (!hasEntryId && seenContent.has(turnContentKey(t))) return false;
+    if (hasEntryId && entryKinds.has(`${t.entryId}:${t.kind}`)) return false;
     if (
       t.kind === 'assistant' &&
       t.text &&
