@@ -8,6 +8,7 @@ import {
   spaceId,
   titleFromHtml,
   upsertSpace,
+  validateSpaceHtml,
   SPACE_HTML_MAX_BYTES,
   type SpaceRecord,
 } from '@/core/spaces';
@@ -41,7 +42,7 @@ export async function saveSpaceState(
 /** Register (or update) a space from delivered HTML; state is preserved. */
 export async function registerSpace(
   scope: string,
-  input: { slug: string; agentId: string; agentName: string; sourcePath: string; html: string },
+  input: { slug: string; agentId: string; agentName: string; sourcePath: string; html: string; threadId?: string },
 ): Promise<SpaceRecord | null> {
   if (input.html.length > SPACE_HTML_MAX_BYTES) return null;
   const id = spaceId(input.agentId, input.slug);
@@ -53,6 +54,8 @@ export async function registerSpace(
     agentName: input.agentName,
     sourcePath: input.sourcePath,
     updatedAt: Date.now(),
+    issues: validateSpaceHtml(input.html).map(issue => issue.code),
+    threadId: input.threadId,
   };
   await writeDataCache(scope, htmlKey(id), input.html);
   const registry = upsertSpace(await loadSpaceRegistry(scope), record);

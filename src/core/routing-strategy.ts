@@ -63,7 +63,8 @@ export type CapabilityTag =
   | 'device-sms'
   | 'web'
   | 'code'
-  | 'files';
+  | 'files'
+  | 'spaces';
 
 /** All tags, in stable report order. */
 export const CAPABILITY_TAGS: readonly CapabilityTag[] = [
@@ -78,6 +79,7 @@ export const CAPABILITY_TAGS: readonly CapabilityTag[] = [
   'web',
   'code',
   'files',
+  'spaces',
 ];
 
 /**
@@ -105,6 +107,10 @@ const NEEDED_PATTERNS: Record<CapabilityTag, RegExp> = {
   code: /写(一段|个)?代码|查\s?bug|修(复)?\s?bug|调试代码|代码报错|编程实现|write (the )?code|fix (the |this )?bug|debug (the |this )?code/i,
   files:
     /(打开|读取|读|查|找|查看)(一下)?(这个|那个|我的)?文件|文件(内容|在哪)|read (the |this )?file|open (the |this )?file|find (the |my )?file/i,
+  // Space-building asks: an explicit build verb + page/tracker noun, or
+  // naming a space outright. 「空间还有多少」 (storage) must not match.
+  spaces:
+    /(做|建|创建|生成|开发|写)(一个|个)?[^，。]{0,12}(空间|打卡页|仪表盘|追踪器|计划表|记账页|计算器页|交互页|小应用|小工具页)|空间(页面|应用)|make (a |an )?[^.]{0,24}(tracker|dashboard|planner) (space|page|app)|build (a |an )?space/i,
 };
 
 /**
@@ -125,6 +131,7 @@ const EXPERT_PATTERNS: Record<CapabilityTag, RegExp> = {
   web: /联网|上网|新闻|资讯|搜索|\bweb\b|\binternet\b|\bsearch\b/i,
   code: /代码|编程|程序员|\bbug\b|\bcode\b|\bcoding\b|\bdeveloper\b/i,
   files: /文件|文档|\bfiles?\b|\bdocuments?\b/i,
+  spaces: /空间|仪表盘|打卡|追踪器|前端|界面|\bspaces?\b|\bdashboard\b|\btracker\b|\bhtml\b|\bui\b/i,
 };
 
 /** Capabilities a message plainly needs, in {@link CAPABILITY_TAGS} order. */

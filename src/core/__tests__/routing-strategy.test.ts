@@ -301,6 +301,9 @@ describe('capability awareness', () => {
     expect(neededCapabilities('联网查一下最新新闻')).toContain('web');
     expect(neededCapabilities('帮我写代码，顺便查 bug')).toContain('code');
     expect(neededCapabilities('打开这个文件看看')).toContain('files');
+    expect(neededCapabilities('帮我做个习惯打卡空间')).toContain('spaces');
+    expect(neededCapabilities('做一个记账仪表盘')).toContain('spaces');
+    expect(neededCapabilities('手机存储空间还有多少')).not.toContain('spaces');
     expect(neededCapabilities('call mom and check my calendar')).toEqual([
       'device-calendar',
       'device-phone',

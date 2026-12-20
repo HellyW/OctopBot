@@ -1,11 +1,15 @@
 import {
+  buildSpaceContextForExpert,
   buildSpaceHtml,
   buildSpaceProtocol,
+  buildSpaceRepairPrompt,
   parseSpaceBridgeMessage,
   parseSpaceRegistry,
+  spaceHasErrors,
   spaceSlugFromPath,
   titleFromHtml,
   upsertSpace,
+  validateSpaceHtml,
   type SpaceRecord,
 } from '../spaces';
 
@@ -64,5 +68,124 @@ describe('spaces core', () => {
     const protocol = buildSpaceProtocol();
     expect(protocol).toContain('spaces/<slug>.html');
     expect(protocol).toContain('octopSpace');
+    expect(protocol).toContain('必须 GUI');
+    expect(protocol).toContain('禁止 localStorage');
+  });
+
+  const goodSpace =
+    '<!DOCTYPE html><html><head><title>打卡</title>' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<style>body{background:var(--octop-bg);color:var(--octop-text)}' +
+    '.card{background:var(--octop-surface);border:1px solid var(--octop-border)}' +
+    'button{background:var(--octop-accent);min-height:44px}</style></head>' +
+    '<body><header><h1>习惯打卡</h1></header><main class="card">' +
+    '<p id="empty">还没有记录，点下面按钮开始。</p><ul id="list"></ul>' +
+    '<button id="add">打卡</button></main>' +
+    '<script>var state=window.octopSpace.getState()||{days:[]};' +
+    'function render(){document.getElementById("list").innerHTML=' +
+    'state.days.map(function(d){return "<li>"+d+"</li>"}).join("")}' +
+    'document.getElementById("add").addEventListener("click",function(){' +
+    'state.days.push(new Date().toISOString());' +
+    'window.octopSpace.setState(state);render()});render();</script>' +
+    '</body></html>';
+
+  it('a complete GUI space passes validation', () => {
+    expect(validateSpaceHtml(goodSpace)).toEqual([]);
+  });
+
+  it('plain text and placeholder pages are errors, not spaces', () => {
+    const text = validateSpaceHtml(
+      '<html><head><title>x</title></head><body><p>这是一段纯文本说明，没有界面。</p></body></html>',
+    );
+    expect(text.map(issue => issue.code)).toContain('no-gui');
+    expect(spaceHasErrors(text)).toBe(true);
+    const placeholder = validateSpaceHtml(
+      goodSpace.replace('习惯打卡', '敬请期待'),
+    );
+    expect(placeholder.map(issue => issue.code)).toContain('placeholder');
+  });
+
+  it('external resources, network and web storage are errors', () => {
+    const bad = validateSpaceHtml(
+      goodSpace.replace(
+        '</body>',
+        '<script src="https://cdn.example.com/x.js"></script>' +
+          '<script>fetch("/api");localStorage.setItem("a","b")</script></body>',
+      ),
+    );
+    const codes = bad.map(issue => issue.code);
+    expect(codes).toContain('external-resource');
+    expect(codes).toContain('network-api');
+    expect(codes).toContain('web-storage');
+  });
+
+  it('missing theme/state/viewport are warnings; repair prompt lists fixes', () => {
+    const issues = validateSpaceHtml(
+      '<html><body><button>点我</button><p>内容内容内容内容内容内容</p></body></html>',
+    );
+    const codes = issues.map(issue => issue.code);
+    expect(codes).toContain('no-theme-vars');
+    expect(codes).toContain('no-state-bridge');
+    expect(codes).toContain('no-viewport');
+    const prompt = buildSpaceRepairPrompt(
+      { title: '打卡', sourcePath: 'spaces/tracker.html' },
+      issues,
+    );
+    expect(prompt).toContain('spaces/tracker.html');
+    expect(prompt).toContain('主题变量');
+  });
+
+  it('bridge carries ready and script errors, drops the rest', () => {
+    expect(parseSpaceBridgeMessage('{"type":"ready"}')).toEqual({ type: 'ready' });
+    expect(parseSpaceBridgeMessage('{"type":"error","message":"boom"}')).toEqual({
+      type: 'error',
+      message: 'boom',
+    });
+  });
+
+  it('device bridge only allows read-only connected-app tools', () => {
+    expect(
+      parseSpaceBridgeMessage(
+        '{"type":"device.request","id":"d1","tool":"calendar.list","input":{}}',
+      ),
+    ).toEqual({ type: 'device.request', id: 'd1', tool: 'calendar.list', input: {} });
+    expect(
+      parseSpaceBridgeMessage(
+        '{"type":"device.request","id":"d2","tool":"sms.send","input":{}}',
+      ),
+    ).toBeNull();
+  });
+
+  it('space context goes back to the owning expert only, bounded', () => {
+    const mine = { ...record('a', 1), agentId: 'exp1', title: '打卡' };
+    const theirs = { ...record('b', 2), agentId: 'exp2', title: '记账' };
+    const context = buildSpaceContextForExpert(
+      'exp1',
+      [mine, theirs],
+      new Map([[mine.id, { days: ['2026-12-20'] }]]),
+    );
+    expect(context).toContain('打卡');
+    expect(context).toContain('2026-12-20');
+    expect(context).not.toContain('记账');
+    expect(buildSpaceContextForExpert('nobody', [mine], new Map())).toBe('');
+  });
+
+  it('wrapped html captures errors and guards state size', () => {
+    const html = buildSpaceHtml(
+      goodSpace,
+      { bg: '#000', surface: '#111', text: '#fff', muted: '#888', accent: '#00f', border: '#222', dark: true },
+      null,
+    );
+    expect(html).toContain("addEventListener('error'");
+    expect(html).toContain('unhandledrejection');
+    expect(html).toContain('State exceeds');
+    expect(html).toContain("type:'ready'");
+    expect(html).toContain('box-sizing:border-box');
+    const scaled = buildSpaceHtml(
+      goodSpace,
+      { bg: '#000', surface: '#111', text: '#fff', muted: '#888', accent: '#00f', border: '#222', dark: true, fontScale: 2 },
+      null,
+    );
+    expect(scaled).toContain('font-size:21px');
   });
 });

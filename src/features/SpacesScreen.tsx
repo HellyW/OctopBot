@@ -1,13 +1,41 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, FlatList, Modal, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  Modal,
+  PixelRatio,
+  RefreshControl,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
-import { LayoutGrid, Trash2, X } from '@/platform/icons';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { LayoutGrid, RotateCw, Trash2, X } from '@/platform/icons';
 
 import { IconButton } from '@/components/IconButton';
 import { PressableScale } from '@/components/PressableScale';
 import { cacheScope } from '@/core/data-cache';
-import { buildSpaceHtml, spaceSlugFromPath, type SpaceRecord } from '@/core/spaces';
+import {
+  buildSpaceHtml,
+  buildSpaceRepairPrompt,
+  spaceId,
+  spaceIssueSeverity,
+  spaceSlugFromPath,
+  validateSpaceHtml,
+  type SpaceIssue,
+  type SpaceRecord,
+} from '@/core/spaces';
+import { copyText } from '@/platform/clipboard';
+import { ActionSheet } from '@/platform/action-sheet';
+import { KeyboardInsetView } from '@/platform/keyboard';
+import { shareText } from '@/platform/share';
+import { consentedDeviceTools, dispatchDeviceTool, type DeviceToolName } from '@/core/device-tools';
+import { formatDeviceToolCall } from '@/core/device-tool-summary';
+import { currentDeviceConsent } from '@/features/calendar-sync-context';
+import { buildDeviceTools } from '@/platform/device-tools';
+import { useDeviceToolsStore } from '@/store/device-tools-store';
 import type { ResourceItem } from '@/core/resources';
 import { fileSourceFor } from '@/components/ChatFiles';
 import { readDataCache } from '@/platform/data-cache';
@@ -42,17 +70,55 @@ export function SpacesScreen() {
   const { baseUrl, token, user } = useAuth();
   const scope = useMemo(() => cacheScope(baseUrl, user?.id ?? null), [baseUrl, user?.id]);
   const [spaces, setSpaces] = useState<SpaceRecord[]>([]);
-  const [open, setOpen] = useState<{ record: SpaceRecord; html: string } | null>(null);
+  const [open, setOpen] = useState<{
+    record: SpaceRecord;
+    html: string;
+    issues: SpaceIssue[];
+  } | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [ready, setReady] = useState(false);
+  const [slow, setSlow] = useState(false);
+  const [scriptError, setScriptError] = useState<string | null>(null);
+  const readyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [savedTick, setSavedTick] = useState(false);
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [menuFor, setMenuFor] = useState<SpaceRecord | null>(null);
+  const [deviceResult, setDeviceResult] = useState<{
+    id: string;
+    ok: boolean;
+    output?: unknown;
+    error?: string;
+    nonce: number;
+  } | null>(null);
+  const [updatedIds, setUpdatedIds] = useState<ReadonlySet<string>>(new Set());
 
-  useEffect(() => {
+  const armReadyTimer = useCallback(() => {
+    setReady(false);
+    setSlow(false);
+    setScriptError(null);
+    if (readyTimer.current) clearTimeout(readyTimer.current);
+    readyTimer.current = setTimeout(() => setSlow(true), 8000);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (readyTimer.current) clearTimeout(readyTimer.current);
+    },
+    [],
+  );
+
+  const discover = useCallback(async () => {
     if (!scope) return;
-    void (async () => {
-      setSpaces(await loadSpaceRegistry(scope));
+    {
+      const initial = await loadSpaceRegistry(scope);
+      setSpaces(initial);
       // Discover spaces experts delivered as files (spaces/<slug>.html)
       // from the resource-library cache and register them into the
       // dedicated space store; re-registering keeps local state.
       const resources = await readDataCache<ResourceItem[]>(scope, 'resources');
       let changed = false;
+      const updatedNow: string[] = [];
       for (const item of resources ?? []) {
         const slug = spaceSlugFromPath(item.file.key) ?? spaceSlugFromPath(item.file.name);
         if (!slug) continue;
@@ -64,21 +130,44 @@ export function SpacesScreen() {
               scope,
             }),
           );
+          const existingHtml = await loadSpaceHtml(
+            scope,
+            spaceId(item.agentId, slug),
+          );
+          if (existingHtml === html) continue;
           const record = await registerSpace(scope, {
             slug,
             agentId: item.agentId,
             agentName: item.agentName,
             sourcePath: `spaces/${slug}.html`,
             html,
+            threadId: item.threadId,
           });
-          if (record) changed = true;
+          if (record) {
+            changed = true;
+            if (existingHtml) updatedNow.push(record.id);
+          }
         } catch {
           // One unreadable delivery must not blank the space list.
         }
       }
-      if (changed) setSpaces(await loadSpaceRegistry(scope));
-    })();
+      if (changed) {
+        const next = await loadSpaceRegistry(scope);
+        if (updatedNow.length > 0) {
+          setUpdatedIds(prev => new Set([...prev, ...updatedNow]));
+        }
+        setSpaces(next);
+      }
+    }
   }, [scope, baseUrl, token]);
+
+  // Rediscover on focus: an expert may have updated a space in chat
+  // while this screen was away — that closes the update loop.
+  useFocusEffect(
+    useCallback(() => {
+      void discover();
+    }, [discover]),
+  );
 
   const openSpace = useCallback(
     async (record: SpaceRecord) => {
@@ -91,8 +180,16 @@ export function SpacesScreen() {
         Alert.alert(strings.spaces.title, strings.spaces.missing);
         return;
       }
+      armReadyTimer();
+      setUpdatedIds(prev => {
+        if (!prev.has(record.id)) return prev;
+        const next = new Set(prev);
+        next.delete(record.id);
+        return next;
+      });
       setOpen({
         record,
+        issues: validateSpaceHtml(html),
         html: buildSpaceHtml(
           html,
           {
@@ -103,13 +200,96 @@ export function SpacesScreen() {
             accent: tokens.accent,
             border: tokens.borderSubtle,
             dark: resolvedMode === 'dark',
+            fontScale: PixelRatio.getFontScale(),
           },
           state,
         ),
       });
     },
-    [scope, strings, tokens, resolvedMode],
+    [scope, strings, tokens, resolvedMode, armReadyTimer],
   );
+
+  const openId = open?.record.id;
+  const themeKey = `${resolvedMode}:${tokens.bg}:${tokens.accent}`;
+  const lastThemeKey = useRef(themeKey);
+  useEffect(() => {
+    if (lastThemeKey.current === themeKey) return;
+    lastThemeKey.current = themeKey;
+    if (!openId || !scope) return;
+    // Light/dark switched while a space is open: rebuild with new theme
+    // variables, state untouched.
+    void (async () => {
+      const [html, state] = await Promise.all([
+        loadSpaceHtml(scope, openId),
+        loadSpaceState(scope, openId),
+      ]);
+      if (!html) return;
+      setOpen(prev =>
+        prev && prev.record.id === openId
+          ? {
+              ...prev,
+              html: buildSpaceHtml(
+                html,
+                {
+                  bg: tokens.bg,
+                  surface: tokens.surface,
+                  text: tokens.textPrimary,
+                  muted: tokens.textSecondary,
+                  accent: tokens.accent,
+                  border: tokens.borderSubtle,
+                  dark: resolvedMode === 'dark',
+                  fontScale: PixelRatio.getFontScale(),
+                },
+                state,
+              ),
+            }
+          : prev,
+      );
+      armReadyTimer();
+      setReloadKey(key => key + 1);
+    })();
+  }, [themeKey, openId, scope, tokens, resolvedMode, armReadyTimer]);
+
+  const handleDeviceRequest = useCallback(
+    async (request: { id: string; tool: string; input: unknown }) => {
+      const finish = (ok: boolean, output?: unknown, error?: string) =>
+        setDeviceResult({ id: request.id, ok, output, error, nonce: Date.now() });
+      const tools = consentedDeviceTools(buildDeviceTools(), currentDeviceConsent());
+      const tool = tools.find(candidate => candidate.name === request.tool);
+      if (!tool || !open) {
+        finish(false, undefined, 'tool not available');
+        return;
+      }
+      const card = formatDeviceToolCall(
+        request.tool as DeviceToolName,
+        request.input,
+        strings.deviceTools.card,
+      );
+      const approved = await useDeviceToolsStore.getState().enqueueLocal({
+        callId: `space-${open.record.slug}-${request.id}-${Date.now()}`,
+        name: request.tool,
+        input: request.input,
+        summary: card.summary,
+        detail: card.detail,
+        threadId: open.record.threadId ?? null,
+        agentId: open.record.agentId,
+      });
+      if (!approved) {
+        finish(false, undefined, strings.deviceTools.cancelled);
+        return;
+      }
+      const outcome = await dispatchDeviceTool(tools, request.tool, request.input);
+      if (outcome.ok) finish(true, outcome.output);
+      else finish(false, undefined, outcome.error);
+    },
+    [open, strings],
+  );
+
+  const copyRepair = useCallback(async () => {
+    if (!open) return;
+    const ok = await copyText(buildSpaceRepairPrompt(open.record, open.issues));
+    if (ok) Alert.alert(strings.spaces.title, strings.spaces.repairCopied);
+  }, [open, strings]);
 
   const confirmDelete = useCallback(
     (record: SpaceRecord) => {
@@ -134,6 +314,16 @@ export function SpacesScreen() {
       />
       <FlatList
         data={spaces}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            tintColor={tokens.accent}
+            onRefresh={() => {
+              setRefreshing(true);
+              void discover().finally(() => setRefreshing(false));
+            }}
+          />
+        }
         keyExtractor={item => item.id}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[gutters, styles.list, { paddingBottom: tabBarFootprint }]}
@@ -145,6 +335,12 @@ export function SpacesScreen() {
             </Text>
             <Text style={[styles.emptyHint, { color: tokens.textSecondary }]}>
               {strings.spaces.emptyHint}
+            </Text>
+            <Text style={[styles.emptyHint, { color: tokens.textTertiary }]}>
+              {strings.spaces.emptyExamples}
+            </Text>
+            <Text style={[styles.emptyHint, { color: tokens.textTertiary }]}>
+              {strings.spaces.offlineHint}
             </Text>
           </View>
         }
@@ -159,6 +355,7 @@ export function SpacesScreen() {
               style={styles.rowMain}
               accessibilityLabel={strings.spaces.openSpace}
               onPress={() => void openSpace(item)}
+              onLongPress={() => setMenuFor(item)}
               testID={`space-${item.slug}`}
             >
               <LayoutGrid size={22} color={tokens.accent} />
@@ -168,6 +365,12 @@ export function SpacesScreen() {
                 </Text>
                 <Text style={[styles.rowSub, { color: tokens.textSecondary }]} numberOfLines={1}>
                   {strings.spaces.updatedBy(item.agentName)}
+                  {(item.issues ?? []).some(
+                    code => spaceIssueSeverity(code) === 'error',
+                  )
+                    ? ` · ${strings.spaces.needsFix}`
+                    : ''}
+                  {updatedIds.has(item.id) ? ` · ${strings.spaces.updated}` : ''}
                 </Text>
               </View>
             </PressableScale>
@@ -191,17 +394,220 @@ export function SpacesScreen() {
               <Text style={[styles.sheetTitle, { color: tokens.textPrimary }]} numberOfLines={1}>
                 {open.record.title}
               </Text>
-              <View style={styles.sheetSpacer} />
+              <View style={styles.sheetActions}>
+                {savedTick ? (
+                  <Text style={[styles.savedTick, { color: tokens.textSecondary }]}>
+                    {strings.spaces.saved}
+                  </Text>
+                ) : null}
+                <IconButton
+                  label={strings.spaces.reload}
+                  onPress={() => {
+                    armReadyTimer();
+                    setReloadKey(key => key + 1);
+                  }}
+                  testID="space-reload"
+                >
+                  <RotateCw size={19} color={tokens.textPrimary} />
+                </IconButton>
+              </View>
             </View>
-            <SpaceWebView
-              html={open.html}
-              onStateChange={state => {
-                if (scope) void saveSpaceState(scope, open.record.id, state);
-              }}
-            />
+            {updatedIds.has(open.record.id) ? (
+              <View
+                style={[
+                  styles.banner,
+                  { backgroundColor: tokens.accentSoft, borderColor: tokens.borderSubtle },
+                ]}
+              >
+                <Text style={[styles.bannerLine, { color: tokens.textPrimary }]}>
+                  {strings.spaces.updatedHint}
+                </Text>
+                <PressableScale
+                  style={[styles.bannerButton, { backgroundColor: tokens.accent }]}
+                  accessibilityLabel={strings.spaces.reload}
+                  onPress={() => {
+                    setUpdatedIds(prev => {
+                      const next = new Set(prev);
+                      next.delete(open.record.id);
+                      return next;
+                    });
+                    void openSpace(open.record);
+                  }}
+                  testID="space-reload-updated"
+                >
+                  <Text style={[styles.bannerButtonText, { color: tokens.textInverse }]}>
+                    {strings.spaces.reload}
+                  </Text>
+                </PressableScale>
+              </View>
+            ) : null}
+            {open.issues.length > 0 ? (
+              <View
+                style={[
+                  styles.banner,
+                  { backgroundColor: tokens.dangerSoft, borderColor: tokens.borderSubtle },
+                ]}
+              >
+                <Text style={[styles.bannerTitle, { color: tokens.textPrimary }]}>
+                  {strings.spaces.issuesTitle}
+                </Text>
+                {open.issues.map(issue => (
+                  <Text
+                    key={issue.code}
+                    style={[styles.bannerLine, { color: tokens.textSecondary }]}
+                  >
+                    · {strings.spaces.issue[issue.code]}
+                  </Text>
+                ))}
+                <PressableScale
+                  style={[styles.bannerButton, { backgroundColor: tokens.accent }]}
+                  accessibilityLabel={strings.spaces.copyRepair}
+                  onPress={() => void copyRepair()}
+                  testID="space-copy-repair"
+                >
+                  <Text style={[styles.bannerButtonText, { color: tokens.textInverse }]}>
+                    {strings.spaces.copyRepair}
+                  </Text>
+                </PressableScale>
+              </View>
+            ) : null}
+            {scriptError ? (
+              <View
+                style={[
+                  styles.banner,
+                  { backgroundColor: tokens.dangerSoft, borderColor: tokens.borderSubtle },
+                ]}
+              >
+                <Text style={[styles.bannerTitle, { color: tokens.textPrimary }]}>
+                  {strings.spaces.scriptError}
+                </Text>
+                <Text
+                  style={[styles.bannerLine, { color: tokens.textSecondary }]}
+                  numberOfLines={2}
+                >
+                  {scriptError}
+                </Text>
+                <View style={styles.bannerActions}>
+                  <PressableScale
+                    style={[styles.bannerButton, { backgroundColor: tokens.accent }]}
+                    accessibilityLabel={strings.spaces.retry}
+                    onPress={() => {
+                      armReadyTimer();
+                      setReloadKey(key => key + 1);
+                    }}
+                    testID="space-retry"
+                  >
+                    <Text style={[styles.bannerButtonText, { color: tokens.textInverse }]}>
+                      {strings.spaces.retry}
+                    </Text>
+                  </PressableScale>
+                  <PressableScale
+                    style={styles.bannerGhost}
+                    accessibilityLabel={strings.spaces.dismiss}
+                    onPress={() => setScriptError(null)}
+                    testID="space-dismiss-error"
+                  >
+                    <Text style={[styles.bannerLine, { color: tokens.textSecondary }]}>
+                      {strings.spaces.dismiss}
+                    </Text>
+                  </PressableScale>
+                </View>
+              </View>
+            ) : null}
+            <KeyboardInsetView style={styles.webWrap}>
+              <SpaceWebView
+                key={reloadKey}
+                html={open.html}
+                onStateChange={state => {
+                  if (!scope) return;
+                  void saveSpaceState(scope, open.record.id, state).then(() => {
+                    setSavedTick(true);
+                    if (savedTimer.current) clearTimeout(savedTimer.current);
+                    savedTimer.current = setTimeout(() => setSavedTick(false), 1500);
+                  });
+                }}
+                onReady={() => {
+                  setReady(true);
+                  setSlow(false);
+                  if (readyTimer.current) clearTimeout(readyTimer.current);
+                }}
+                onSpaceError={message => setScriptError(message)}
+                onDeviceRequest={request => void handleDeviceRequest(request)}
+                deviceResult={deviceResult}
+              />
+              {!ready ? (
+                <View
+                  style={[styles.loading, { backgroundColor: tokens.bg }]}
+                  pointerEvents="none"
+                >
+                  <View style={styles.skeleton}>
+                    <View style={[styles.skeletonBar, styles.skeletonTitle, { backgroundColor: tokens.fill }]} />
+                    <View style={[styles.skeletonCard, { backgroundColor: tokens.surface, borderColor: tokens.borderSubtle }]} />
+                    <View style={[styles.skeletonBar, { backgroundColor: tokens.fill }]} />
+                    <View style={[styles.skeletonBar, styles.skeletonShort, { backgroundColor: tokens.fill }]} />
+                  </View>
+                  <ActivityIndicator color={tokens.accent} />
+                  <Text style={[styles.bannerLine, { color: tokens.textSecondary }]}>
+                    {slow ? strings.spaces.loadSlow : strings.spaces.loading}
+                  </Text>
+                </View>
+              ) : null}
+            </KeyboardInsetView>
           </SafeAreaView>
         </Modal>
       ) : null}
+      <ActionSheet
+        visible={menuFor !== null}
+        title={menuFor?.title ?? strings.spaces.title}
+        cancelLabel={strings.common.cancel}
+        dismissLabel={strings.common.close}
+        onClose={() => setMenuFor(null)}
+        testID="space-menu"
+        items={
+          menuFor
+            ? [
+                {
+                  label: strings.spaces.openSpace,
+                  testID: 'space-menu-open',
+                  onPress: () => void openSpace(menuFor),
+                },
+                ...(menuFor.threadId
+                  ? [
+                      {
+                        label: strings.spaces.backToExpert,
+                        testID: 'space-menu-expert',
+                        onPress: () =>
+                          router.push({
+                            pathname: '/chat/[threadId]',
+                            params: {
+                              threadId: menuFor.threadId as string,
+                              agent: menuFor.agentId,
+                              title: menuFor.agentName,
+                            },
+                          }),
+                      },
+                    ]
+                  : []),
+                {
+                  label: strings.spaces.share,
+                  testID: 'space-menu-share',
+                  onPress: () => {
+                    if (!scope) return;
+                    void loadSpaceHtml(scope, menuFor.id).then(html => {
+                      if (html) void shareText(html);
+                    });
+                  },
+                },
+                {
+                  label: strings.spaces.delete,
+                  destructive: true,
+                  testID: 'space-menu-delete',
+                  onPress: () => confirmDelete(menuFor),
+                },
+              ]
+            : []
+        }
+      />
     </SafeAreaView>
   );
 }
@@ -226,5 +632,47 @@ const styles = StyleSheet.create({
   rowSub: { ...typeScale.footnote },
   sheetHeader: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, minHeight: 44 },
   sheetTitle: { ...typeScale.headline, flex: 1, textAlign: 'center' },
-  sheetSpacer: { width: 44 },
+  sheetActions: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  savedTick: { ...typeScale.footnote },
+  skeleton: { width: '82%', maxWidth: 420, gap: 12 },
+  skeletonBar: { height: 14, borderRadius: 7 },
+  skeletonTitle: { width: '45%', height: 22, borderRadius: 11 },
+  skeletonCard: {
+    height: 120,
+    borderRadius: radius.actionCard,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  skeletonShort: { width: '62%' },
+  banner: {
+    marginHorizontal: 16,
+    marginBottom: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.actionCard,
+    padding: 12,
+    gap: 4,
+  },
+  bannerTitle: { ...typeScale.subheadline, fontWeight: '600' },
+  bannerLine: { ...typeScale.footnote },
+  bannerActions: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  bannerButton: {
+    alignSelf: 'flex-start',
+    minHeight: 44,
+    justifyContent: 'center',
+    borderRadius: radius.actionCard,
+    paddingHorizontal: 14,
+    marginTop: 4,
+  },
+  bannerButtonText: { ...typeScale.subheadline, fontWeight: '600' },
+  bannerGhost: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 8 },
+  webWrap: { flex: 1 },
+  loading: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+  },
 });

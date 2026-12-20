@@ -149,7 +149,8 @@ import {
   type DeviceCall,
   type DeviceOutcome,
 } from '@/core/device-protocol';
-import { buildSpaceProtocol } from '@/core/spaces';
+import { buildSpaceContextForExpert, buildSpaceProtocol } from '@/core/spaces';
+import { loadSpaceRegistry, loadSpaceState } from '@/features/spaces-store';
 import { consentedDeviceTools, dispatchDeviceTool } from '@/core/device-tools';
 import { formatDeviceToolCall } from '@/core/device-tool-summary';
 import { currentDeviceConsent } from '@/features/calendar-sync-context';
@@ -2854,6 +2855,30 @@ function ThreadScreenInner({
         return outcome;
       };
       let forwardedText = `${mergedText}\n\n${buildSpaceProtocol()}`;
+      // Spaces are part of the conversation: the owning expert sees its
+      // spaces and what the user did in them on the next message.
+      if (mainScope) {
+        try {
+          const registry = await loadSpaceRegistry(mainScope);
+          const owned = registry.filter(
+            record => record.agentId === routedTarget.expert.agent_id,
+          );
+          if (owned.length > 0) {
+            const states = new Map<string, unknown>();
+            for (const record of owned.slice(0, 5)) {
+              states.set(record.id, await loadSpaceState(mainScope, record.id));
+            }
+            const context = buildSpaceContextForExpert(
+              routedTarget.expert.agent_id,
+              registry,
+              states,
+            );
+            if (context) forwardedText = `${forwardedText}\n\n${context}`;
+          }
+        } catch {
+          // Space context is enrichment; never block sending on it.
+        }
+      }
       if (deviceToolList.length > 0) {
         const fast = fastPathCall(mergedText, deviceToolList);
         if (fast && !active.cancelled) {
