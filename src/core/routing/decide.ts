@@ -28,6 +28,16 @@
  * a topic-change marker, or — against a merely-related claim only —
  * a long self-contained message a rival owns at >= 0.92 confidence.
  *
+ * Default avoidance (alpha.42, Wilson: 非必要不使用默认专家）: every
+ * layer that can park a message on the default expert (confidence
+ * gate, heuristic fallback, classifier self-assignment, cache replay
+ * through the gate) is audited by a final guard in `decideRoute`.
+ * A default landing survives only when it is necessary — attachments
+ * (default workspace), a pending new-expert suggestion, the user
+ * naming / correcting / lessoning to the default, no non-default
+ * expert on the roster, or no context, topic, lesson or capability
+ * signal at all. Any such signal reroutes to its expert instead.
+ *
  * Why context used to lose (root cause, alpha.40): every layer below
  * scored the message standalone. The keyword cascade could decide
  * before context was consulted; semantic narrowing could hide the
@@ -56,7 +66,9 @@
 
 import {
   applyRouterConfidenceGate,
+  distinctiveTokens,
   heuristicRoute,
+  matchedDistinctiveTokens,
   pickSimilarThread,
   scoreHeuristicExperts,
   type MainChatRouteDecision,
@@ -65,10 +77,12 @@ import {
 import {
   applyLeaveContextSelfCheck,
   contextPriorityTarget,
+  hasExplicitNewTopicMarker,
+  mostSimilarContext,
   type PreviousRouteContext,
 } from '../routing-context';
 import { bestCorrectionAgent, type RoutingCorrection } from '../routing-corrections';
-import { decisiveLesson, type RoutingLesson } from '../routing-lessons';
+import { decisiveLesson, relevantLessons, type RoutingLesson } from '../routing-lessons';
 import { shouldAskRouteChoice, type RouteChoice } from '../routing-feedback';
 import {
   calibrateConfidence,
@@ -142,6 +156,160 @@ export function isClassifierExpertName(name: string | null | undefined): boolean
   return name?.trim() === CLASSIFIER_EXPERT_NAME;
 }
 
+/** Weakest topic/capability signal that still beats the default expert.
+ * Far below the heuristic win bar (0.42): that bar decides between
+ * specialists, this one only decides specialist-vs-default, and
+ * Wilson's rule is that any real signal wins that contest. One unique
+ * matched remit word scores ~0.15-0.2; a capability hit adds 0.12. */
+export const DEFAULT_AVOIDANCE_MIN_SCORE = 0.15;
+
+/**
+ * Final default-avoidance guard (alpha.42). Called on every finished
+ * decision; non-default decisions pass through untouched. A default
+ * landing is rescued, in priority order, by: a relevant (even
+ * non-decisive) lesson, the most similar context expert, the
+ * classifier's own specialist pick that the confidence gate demoted,
+ * or the best topic/capability signal. Necessary defaults stand:
+ * attachments, a pending suggestion, an explicit user verdict for the
+ * default (`corrected`), the user naming the default expert, an
+ * explicit topic switch away from context with no other signal, or
+ * genuinely no signal anywhere.
+ */
+function avoidUnnecessaryDefault(
+  decision: MainChatRouteDecision,
+  input: DecideRouteInput,
+  roster: readonly RouteCandidateExpert[],
+  corrected: boolean,
+): MainChatRouteDecision {
+  const { message, defaultAgentId } = input;
+  if (
+    decision.agentId !== defaultAgentId ||
+    decision.suggestedExpert ||
+    input.hasAttachments ||
+    corrected ||
+    !roster.some(row => row.agentId !== defaultAgentId)
+  ) {
+    return decision;
+  }
+  const squash = (value: string) => value.toLowerCase().replace(/\s+/g, '');
+  const defaultExpert = roster.find(row => row.agentId === defaultAgentId);
+  if (
+    defaultExpert &&
+    squash(defaultExpert.name).length >= 2 &&
+    squash(message).includes(squash(defaultExpert.name))
+  ) {
+    return decision;
+  }
+  const onRoster = (agentId: string) => roster.some(row => row.agentId === agentId);
+  // 1. Lesson: the user's own prior verdict, even below the decisive
+  // bar, outranks a context-free default.
+  if (input.lessons?.length) {
+    const lesson = relevantLessons(message, input.lessons, 4, input.now).find(
+      row => row.toAgentId !== defaultAgentId && onRoster(row.toAgentId),
+    );
+    if (lesson) {
+      return {
+        agentId: lesson.toAgentId,
+        threadId: lesson.threadId,
+        reason: `按分类教训，交给${lesson.toAgentName}`,
+        confidence: decision.confidence ?? null,
+        suggestedExpert: null,
+        source: 'heuristic',
+      };
+    }
+  }
+  // 2. Context: some previous expert is always closer than the
+  // default — unless the user explicitly switched topics.
+  if (!hasExplicitNewTopicMarker(message)) {
+    const segment = mostSimilarContext(
+      message,
+      input.contextSegments.filter(row => onRoster(row.agentId)),
+      defaultAgentId,
+    );
+    if (segment) {
+      // A confident classifier default on a self-contained message
+      // whose distinctive words share nothing with the context is an
+      // explicit new topic by content （订机票 after NAS talk): the
+      // default is necessary there, context must not drag it back.
+      const segmentText = [
+        segment.threadTitle,
+        segment.userText,
+        segment.assistantText,
+        segment.topicSummary ?? '',
+        ...(segment.fingerprint ?? []),
+      ].join(' ');
+      const selfContainedNewTopic =
+        (input.classifierDecision?.confidence ?? 0) >= 0.8 &&
+        distinctiveTokens(message).size >= 3 &&
+        matchedDistinctiveTokens(message, segmentText).length === 0;
+      if (!selfContainedNewTopic) {
+        return {
+          agentId: segment.agentId,
+          threadId: segment.threadId,
+          reason: `延续上文，交给${segment.agentName}`,
+          confidence: decision.confidence ?? null,
+          suggestedExpert: null,
+          source: 'followup',
+        };
+      }
+    }
+  }
+  // 3. Topic / capability: the classifier's demoted specialist pick is
+  // itself a topic signal; otherwise the best local signal wins.
+  const classifierPick = input.classifierDecision;
+  if (
+    classifierPick &&
+    classifierPick.agentId !== defaultAgentId &&
+    onRoster(classifierPick.agentId)
+  ) {
+    const expert = roster.find(row => row.agentId === classifierPick.agentId);
+    return {
+      agentId: classifierPick.agentId,
+      threadId:
+        classifierPick.threadId &&
+        (classifierPick.threadConfidence ?? classifierPick.confidence ?? 0) >= 0.85
+          ? classifierPick.threadId
+          : expert
+            ? (pickSimilarThread(message, expert.threads)?.threadId ?? null)
+            : null,
+      reason: classifierPick.reason ?? decision.reason ?? null,
+      confidence: classifierPick.confidence ?? decision.confidence ?? null,
+      suggestedExpert: null,
+      source: 'router',
+    };
+  }
+  const best = rankedForChoice(input, roster).find(row => row.agentId !== defaultAgentId);
+  if (best && best.score >= DEFAULT_AVOIDANCE_MIN_SCORE && best.matched.length >= 1) {
+    const expert = roster.find(row => row.agentId === best.agentId);
+    return {
+      agentId: best.agentId,
+      threadId: expert ? (pickSimilarThread(message, expert.threads)?.threadId ?? null) : null,
+      reason: `按话题归属，交给${best.name}`,
+      confidence: decision.confidence ?? null,
+      suggestedExpert: null,
+      source: 'heuristic',
+    };
+  }
+  // Capability-only hit: no remit word matched, but the message needs
+  // an action only this expert claims (e.g. phone/calendar).
+  const capable = roster
+    .filter(row => row.agentId !== defaultAgentId)
+    .map(row => ({ row, bonus: capabilityBonus(message, row) }))
+    .filter(entry => entry.bonus > 0)
+    .sort((a, b) => b.bonus - a.bonus)[0];
+  if (capable) {
+    return {
+      agentId: capable.row.agentId,
+      threadId: pickSimilarThread(message, capable.row.threads)?.threadId ?? null,
+      reason: `按能力归属，交给${capable.row.name}`,
+      confidence: decision.confidence ?? null,
+      suggestedExpert: null,
+      source: 'heuristic',
+    };
+  }
+  return decision;
+}
+
 export function decideRoute(input: DecideRouteInput): DecideRouteResult {
   const { message, defaultAgentId } = input;
   const roster = input.candidates.filter(
@@ -189,12 +357,34 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
           source: 'heuristic',
         }
       : null;
-  if (
+  // Explicitly naming the default expert （让通用助手看看） is the
+  // user's own assignment — a necessary default that beats context
+  // and topic signals (alpha.42).
+  const defaultRow = roster.find(row => row.agentId === defaultAgentId);
+  const namesDefaultExpert =
+    defaultRow !== undefined &&
+    squash(defaultRow.name).length >= 2 &&
+    (squashedMessage.startsWith(squash(defaultRow.name)) ||
+      ['让', '请', '叫', '找', '由'].some(prefix =>
+        squashedMessage.includes(`${prefix}${squash(defaultRow.name)}`),
+      ));
+  if (namesDefaultExpert && !input.hasAttachments) {
+    corrected = true;
+    decision = {
+      agentId: defaultAgentId,
+      threadId: null,
+      reason: `按你点名，交给${defaultRow.name}`,
+      confidence: 0.95,
+      suggestedExpert: null,
+      source: 'pinned',
+    };
+  } else if (
     correction &&
-    correction.agentId !== defaultAgentId &&
     roster.some(row => row.agentId === correction.agentId) &&
     !input.hasAttachments
   ) {
+    // A correction TO the default expert is the user's explicit
+    // verdict — a necessary default (alpha.42), not a parking.
     corrected = true;
     decision = {
       agentId: correction.agentId,
@@ -267,6 +457,11 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
       defaultAgentId,
     );
   }
+
+  // Default avoidance (alpha.42): audit the finished decision — a
+  // default landing with any context/topic/lesson/capability signal
+  // reroutes to that signal's expert. Necessary defaults stand.
+  decision = avoidUnnecessaryDefault(decision, input, roster, corrected);
 
   const calibratedConfidence = calibrateConfidence(
     decision.confidence ?? null,

@@ -1119,7 +1119,7 @@ async function ensureClassifierExpert(
         rolePrompt: [
           '你是「主聊路由 · 分类」，只做专家分配判断，不回答问题、不调用工具。',
           '只输出一个 JSON 对象（agent_id/thread_id/reason/confidence/thread_confidence/evidence/no_match/suggested_expert），无解释、无寒暄、无代码块。',
-          '先上下文、先专家后会话、无合适专家先建议新建；保守稳定，绝不瞎分配。',
+          '先上下文、先专家后会话、无合适专家先建议新建；非必要不使用默认专家，有上下文/话题/教训/能力信号绝不落默认；保守稳定，绝不瞎分配。',
         ].join('\n'),
       }),
     );

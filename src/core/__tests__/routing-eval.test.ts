@@ -1048,3 +1048,180 @@ describe('alpha.41 optimizations (self-check / performance / fingerprint / lesso
     expect(result.decision?.threadId).toBe('t-money');
   });
 });
+
+describe('default avoidance (alpha.42, 非必要不使用默认专家)', () => {
+  const nasSegment = {
+    agentId: 'nas',
+    agentName: 'NAS 管家',
+    threadId: 't-nas-1',
+    threadTitle: 'openlist-mount 挂载掉线',
+    userText: 'openlist 挂载掉线了',
+    assistantText: '脏缓存让 rclone 卡死，已清理',
+    at: Date.now() - 60_000,
+  };
+  const classifierDefault = {
+    agentId: 'main',
+    threadId: null,
+    reason: null,
+    confidence: 0.6,
+    suggestedExpert: null,
+    source: 'default' as const,
+  };
+
+  it('classifier parking on default + context expert -> context expert + thread', () => {
+    const result = decideRoute({
+      message: '帮我看看这个',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [nasSegment],
+      classifierDecision: classifierDefault,
+    });
+    expect(result.decision?.agentId).toBe('nas');
+    expect(result.decision?.threadId).toBe('t-nas-1');
+  });
+
+  it('classifier parking on default + weak topic signal -> topic expert', () => {
+    const result = decideRoute({
+      message: '容器最近怎么样',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [],
+      classifierDecision: classifierDefault,
+    });
+    expect(result.decision?.agentId).toBe('nas');
+  });
+
+  it('heuristic fallback (classifier failed) + weak topic signal -> topic expert', () => {
+    const result = decideRoute({
+      message: '容器最近怎么样',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [],
+      classifierDecision: null,
+    });
+    expect(result.decision?.agentId).toBe('nas');
+  });
+
+  it('confidence gate demoting a specialist pick -> pick restored, not default', () => {
+    const result = decideRoute({
+      message: '那个事情处理得怎么样了',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [],
+      classifierDecision: {
+        agentId: 'money',
+        threadId: null,
+        reason: null,
+        confidence: 0.45,
+        suggestedExpert: null,
+        source: 'router',
+      },
+    });
+    expect(result.decision?.agentId).toBe('money');
+  });
+
+  it('relevant non-decisive lesson beats the default', () => {
+    const lessons = [
+      makeLesson({
+        kind: 'right',
+        message: '存储池硬盘健康检查报告',
+        toAgentId: 'nas',
+        toAgentName: 'NAS 管家',
+        threadId: 't-nas-2',
+      }),
+    ];
+    const result = decideRoute({
+      message: '健康检查报告出来了吗',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [],
+      lessons,
+      classifierDecision: classifierDefault,
+    });
+    expect(result.decision?.agentId).toBe('nas');
+  });
+
+  it('capability hit beats the default', () => {
+    const life: RouteCandidateExpert = {
+      agentId: 'life',
+      name: '生活助理',
+      description: '日常事务处理',
+      capabilities: ['打电话', '建日程'],
+      threads: [],
+    };
+    const result = decideRoute({
+      message: '帮我打个电话给物业',
+      candidates: [...roster, life],
+      defaultAgentId: 'main',
+      contextSegments: [],
+      classifierDecision: classifierDefault,
+    });
+    expect(result.decision?.agentId).toBe('life');
+  });
+
+  it('necessary default: no context, no topic, no lesson, no capability', () => {
+    const result = decideRoute({
+      message: '帮我看看这个',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [],
+      classifierDecision: classifierDefault,
+    });
+    expect(result.decision?.agentId).toBe('main');
+  });
+
+  it('necessary default: attachments stay in the default workspace', () => {
+    const result = decideRoute({
+      message: '存储池告警了看这个文件',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [nasSegment],
+      hasAttachments: true,
+      classifierDecision: classifierDefault,
+    });
+    expect(result.decision?.agentId).toBe('main');
+  });
+
+  it('necessary default: pending new-expert suggestion passes through', () => {
+    const result = decideRoute({
+      message: '帮我写一首七言律诗咏月',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [nasSegment],
+      classifierDecision: {
+        ...classifierDefault,
+        suggestedExpert: { name: '诗词专家', description: '格律诗词', rolePrompt: '你是诗词专家' },
+      },
+    });
+    expect(result.decision?.agentId).toBe('main');
+    expect(result.decision?.suggestedExpert?.name).toBe('诗词专家');
+  });
+
+  it('necessary default: user names the default expert explicitly', () => {
+    const result = decideRoute({
+      message: '让通用助手看看容器',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [nasSegment],
+      classifierDecision: classifierDefault,
+    });
+    expect(result.decision?.agentId).toBe('main');
+  });
+
+  it('necessary default: explicit topic switch with no other signal', () => {
+    const result = decideRoute({
+      message: '换个话题，今天天气怎么样',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [nasSegment],
+      classifierDecision: classifierDefault,
+    });
+    expect(result.decision?.agentId).toBe('main');
+  });
+
+  it('prompt states default avoidance', () => {
+    const prompt = buildRouterPrompt('帮我看看这个', roster, [], 'main');
+    expect(prompt).toContain('非必要不使用默认专家');
+    expect(prompt).toContain('绝不落默认');
+  });
+});
