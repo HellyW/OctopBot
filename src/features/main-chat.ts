@@ -70,8 +70,10 @@ import {
   applyRouteChoicePick,
   buildExpertProfile,
   decideRoute,
+  expertPerformance,
   mergeLearnedTopics,
   parseExpertProfiles,
+  parseFeedbackStats,
   serializeExpertProfiles,
   type ExpertProfile,
   type RoutingFeedbackStats,
@@ -513,6 +515,13 @@ async function refreshRoutingIndex(
         await readDataCache<unknown>(scope, EXPERT_PROFILES_KEY).catch(() => null),
       )
     : {};
+  // Measured performance (alpha.41): feedback tallies fold into each
+  // profile so demotion evidence persists with the remit evidence.
+  const feedbackStats = scope
+    ? parseFeedbackStats(
+        await readDataCache<unknown>(scope, 'routing-feedback-stats').catch(() => null),
+      )
+    : {};
   const profiles: Record<string, ExpertProfile> = {};
   for (const expert of experts) {
     const profile = buildExpertProfile({
@@ -525,6 +534,7 @@ async function refreshRoutingIndex(
       name: expert.name,
       now,
       previous: previousProfiles[expert.agentId] ?? null,
+      feedback: feedbackStats[expert.agentId] ?? null,
     });
     profiles[expert.agentId] = profile;
     expert.topics = mergeLearnedTopics(deriveExpertTopics(expert.threads), profile.keywords);
@@ -1185,13 +1195,34 @@ async function classifierMemoryNote(
   corrections: readonly RoutingCorrection[] | undefined,
   message?: string,
   lessons?: readonly RoutingLesson[],
+  feedbackStats?: RoutingFeedbackStats,
 ): Promise<string> {
   const lines: string[] = [];
   // Self-learning lessons first (alpha.40): structured scene -> expert
-  // -> reason, most relevant to this message, bounded count.
+  // -> reason, most relevant to this message, bounded count. Decay +
+  // conflict arbitration (alpha.41) run inside relevantLessons.
   if (message && lessons?.length) {
-    const note = formatLessonsForPrompt(relevantLessons(message, lessons));
+    const note = formatLessonsForPrompt(relevantLessons(message, lessons, undefined, Date.now()));
     if (note) lines.push(note);
+  }
+  // Measured performance (alpha.41): experts the user keeps correcting
+  // are named so the classifier weighs them down on close calls.
+  if (feedbackStats) {
+    const demoted = Object.values(feedbackStats)
+      .map(row => ({ row, performance: expertPerformance(row) }))
+      .filter(entry => entry.performance.weight < 0)
+      .sort((a, b) => a.performance.weight - b.performance.weight)
+      .slice(0, 6);
+    if (demoted.length) {
+      lines.push(
+        `专家实测表现（用户评价沉淀）：${demoted
+          .map(
+            entry =>
+              `${entry.row.agentName}分对率约${Math.round(entry.performance.rightRate * 100)}%（${entry.performance.judged}次评价，谨慎分配，接近时优先其他专家）`,
+          )
+          .join('；')}`,
+      );
+    }
   }
   if (corrections?.length) {
     const byExpert = new Map<string, number>();
@@ -1235,6 +1266,7 @@ async function classifyWithDefaultExpert(
   agents: AgentSummary[] = [],
   corrections?: readonly RoutingCorrection[],
   lessons?: readonly RoutingLesson[],
+  feedbackStats?: RoutingFeedbackStats,
 ): Promise<MainChatRouteDecision | null> {
   const threads = new ThreadsApi(deps.http);
   // Dedicated classifier expert first; default expert is the fallback
@@ -1243,7 +1275,13 @@ async function classifyWithDefaultExpert(
   const classifierId =
     (await ensureClassifierExpert(deps.http, deps.scope ?? null, agents).catch(() => null)) ??
     defaultAgentId;
-  const memoryNote = await classifierMemoryNote(deps.scope ?? null, corrections, message, lessons);
+  const memoryNote = await classifierMemoryNote(
+    deps.scope ?? null,
+    corrections,
+    message,
+    lessons,
+    feedbackStats,
+  );
   let routerThreadId: string | null = null;
   let titleUpdate: Promise<void> = Promise.resolve();
   try {
@@ -1478,12 +1516,19 @@ export async function routeMainChatMessage(
   // expert and original thread.
   const recentSegments = recentRouteContexts(input.transcript);
   // Long-term topic segments (bounded 20) let a far-back topic resume;
-  // recent segments rank first for follow-up pinning.
+  // recent segments rank first for follow-up pinning. A recent thread
+  // takes its topic segment's fingerprint/summary (alpha.41) so
+  // follow-ups match the whole conversation, not one exchange.
+  const topics = topicSegments(input.transcript);
+  const topicByThread = new Map(topics.map(segment => [segment.threadId, segment]));
   const contextSegments = [
-    ...recentSegments,
-    ...topicSegments(input.transcript).filter(
-      segment => !recentSegments.some(row => row.threadId === segment.threadId),
-    ),
+    ...recentSegments.map(segment => {
+      const topic = topicByThread.get(segment.threadId);
+      return topic
+        ? { ...segment, fingerprint: topic.fingerprint, topicSummary: topic.summary }
+        : segment;
+    }),
+    ...topics.filter(segment => !recentSegments.some(row => row.threadId === segment.threadId)),
   ];
   const previousContext = contextSegments[0] ?? null;
   if (
@@ -1556,6 +1601,7 @@ export async function routeMainChatMessage(
     corrections: input.corrections,
     lessons,
     feedbackStats: input.feedbackStats,
+    now: Date.now(),
     hasAttachments: input.hasAttachments,
     classifierAgentId: (await readClassifierExpertRecord(deps.scope ?? null))?.agentId ?? null,
   };
@@ -1645,6 +1691,7 @@ export async function routeMainChatMessage(
           input.agents,
           input.corrections,
           lessons,
+          input.feedbackStats,
         );
         if (classifierDecision && cacheScopeKey) {
           void writeDataCache(

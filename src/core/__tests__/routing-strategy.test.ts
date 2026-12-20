@@ -6,6 +6,7 @@ import {
   capabilityBonus,
   cascadeRouteDecision,
   expertCapabilities,
+  expertPerformance,
   feedbackSummary,
   learnedProfileKeywords,
   mergeLearnedTopics,
@@ -13,6 +14,7 @@ import {
   needsRemitHint,
   parseExpertProfiles,
   parseFeedbackStats,
+  performanceWeights,
   profileStale,
   recordRouteFeedback,
   serializeExpertProfiles,
@@ -894,5 +896,104 @@ describe('performance budget (100 experts, long context)', () => {
     });
     expect(rebuilt.sources.conversation).toEqual(first.sources.conversation);
     expect(rebuilt.keywords).toEqual(first.keywords);
+  });
+});
+
+describe('measured performance profile (alpha.41)', () => {
+  const stats = (overrides: Partial<ExpertFeedbackStats>): ExpertFeedbackStats => ({
+    agentId: 'nas',
+    agentName: 'NAS 管家',
+    right: 0,
+    wrong: 0,
+    reassignedFrom: 0,
+    reassignedTo: 0,
+    lastAt: 0,
+    ...overrides,
+  });
+
+  it('small samples never move the score', () => {
+    expect(expertPerformance(null).weight).toBe(0);
+    expect(expertPerformance(stats({ wrong: 3 })).weight).toBe(0);
+    expect(expertPerformance(stats({ right: 3 })).weight).toBe(0);
+  });
+
+  it('repeatedly corrected experts are demoted, proven ones lean in', () => {
+    const bad = expertPerformance(stats({ right: 1, wrong: 4, reassignedFrom: 5 }));
+    expect(bad.judged).toBe(10);
+    expect(bad.rightRate).toBeLessThan(0.4);
+    expect(bad.weight).toBeLessThan(-0.1);
+    const good = expertPerformance(stats({ right: 18, wrong: 1, reassignedFrom: 1 }));
+    expect(good.weight).toBeGreaterThan(0);
+    expect(good.weight).toBeLessThanOrEqual(0.1);
+    // Asymmetry: demotion outweighs promotion.
+    expect(Math.abs(bad.weight)).toBeGreaterThan(good.weight);
+  });
+
+  it('demotion inside the cascade breaks a close call toward the rival', () => {
+    // Two experts with near-identical remit: without performance the
+    // margin is too thin to fast-path; demoting one lets the other win.
+    const twins: RouteCandidateExpert[] = [
+      roster[0],
+      expert({
+        agentId: 'nas-a',
+        name: '服务器甲',
+        description: '家庭服务器维护：存储池、硬盘、容器与挂载',
+        topics: ['存储池', '硬盘', '容器', '挂载'],
+      }),
+      expert({
+        agentId: 'nas-b',
+        name: '服务器乙',
+        description: '家庭服务器维护：存储池、硬盘、容器与备份',
+        topics: ['存储池', '硬盘', '容器', '备份'],
+      }),
+    ];
+    const message = '存储池和硬盘健康看看，容器巡检和备份也检查一下';
+    const weights = performanceWeights({
+      'nas-a': stats({ agentId: 'nas-a', right: 0, wrong: 6, reassignedFrom: 6 }),
+      'nas-b': stats({ agentId: 'nas-b', right: 16, wrong: 1, reassignedFrom: 1 }),
+    });
+    expect(weights['nas-a']).toBeLessThan(0);
+    expect(weights['nas-b']).toBeGreaterThan(0);
+    const decided = cascadeRouteDecision(message, twins, 'main', {
+      performanceWeights: weights,
+    });
+    expect(decided?.agentId).toBe('nas-b');
+    // An obvious remit hit is not overturned by demotion alone.
+    const obvious = cascadeRouteDecision(
+      'Docker 容器巡检一下，存储池和硬盘健康也看看',
+      roster,
+      'main',
+      {
+        performanceWeights: performanceWeights({
+          nas: stats({ right: 0, wrong: 6, reassignedFrom: 6 }),
+        }),
+      },
+    );
+    expect(obvious?.agentId).toBe('nas');
+  });
+
+  it('performance folds into the expert profile and round-trips', () => {
+    const profile = buildExpertProfile({
+      agentId: 'nas',
+      configTexts: ['存储池与硬盘健康'],
+      threads: [],
+      name: 'NAS 管家',
+      now: 1000,
+      feedback: stats({ right: 1, wrong: 4, reassignedFrom: 5 }),
+    });
+    expect(profile.performance.judged).toBe(10);
+    expect(profile.performance.weight).toBeLessThan(0);
+    const parsed = parseExpertProfiles(serializeExpertProfiles({ nas: profile }));
+    expect(parsed.nas.performance).toEqual(profile.performance);
+    // A rebuild without tallies keeps the previous measurement.
+    const rebuilt = buildExpertProfile({
+      agentId: 'nas',
+      configTexts: ['存储池与硬盘健康'],
+      threads: [],
+      name: 'NAS 管家',
+      now: 2000,
+      previous: profile,
+    });
+    expect(rebuilt.performance).toEqual(profile.performance);
   });
 });

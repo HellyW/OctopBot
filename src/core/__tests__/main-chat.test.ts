@@ -82,6 +82,7 @@ describe('parseRouterDecision', () => {
       confidence: null,
       threadConfidence: null,
       evidence: null,
+      leaveContextReason: null,
       source: 'router',
     });
   });
@@ -95,6 +96,7 @@ describe('parseRouterDecision', () => {
       confidence: null,
       threadConfidence: null,
       evidence: null,
+      leaveContextReason: null,
       source: 'router',
     });
   });
@@ -221,6 +223,7 @@ describe('hardening', () => {
       confidence: null,
       threadConfidence: null,
       evidence: null,
+      leaveContextReason: null,
       source: 'router',
     });
   });

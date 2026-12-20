@@ -286,6 +286,12 @@ export interface CascadeRouteOptions {
   index?: ExpertKeywordIndex | null;
   /** Coarse-filter keep count; defaults to {@link CASCADE_COARSE_LIMIT}. */
   coarseLimit?: number;
+  /**
+   * Measured-performance score adjustments by agentId (alpha.41, see
+   * {@link performanceWeights}): repeatedly corrected experts are
+   * demoted inside cascade scoring, proven ones lean in.
+   */
+  performanceWeights?: Readonly<Record<string, number>>;
 }
 
 /**
@@ -336,6 +342,7 @@ function indexedPreciseScores(
   subset: readonly RouteCandidateExpert[],
   needed: readonly CapabilityTag[],
   index: ExpertKeywordIndex,
+  weights?: Readonly<Record<string, number>>,
 ): HeuristicExpertScore[] {
   const lowered = message.toLowerCase();
   const sharedCount = (row: ReadonlySet<string>): { shared: number; strong: boolean } => {
@@ -394,7 +401,8 @@ function indexedPreciseScores(
           topicScore * 0.6 +
           uniqueBonus * 1.4 +
           nameMention +
-          capabilityBonusFor(needed, expert),
+          capabilityBonusFor(needed, expert) +
+          (weights?.[expert.agentId] ?? 0),
         matched,
         bestThreadScore: 0,
       };
@@ -409,9 +417,10 @@ function preciseScores(
   needed: readonly CapabilityTag[],
   index: ExpertKeywordIndex | null,
   rosterSize: number,
+  weights?: Readonly<Record<string, number>>,
 ): HeuristicExpertScore[] {
   if (index?.expertRows) {
-    return indexedPreciseScores(message, messageTokens, subset, needed, index);
+    return indexedPreciseScores(message, messageTokens, subset, needed, index, weights);
   }
   const stripped = subset.map(expert => ({ ...expert, threads: [] }));
   const byId = new Map(subset.map(expert => [expert.agentId, expert]));
@@ -427,7 +436,7 @@ function preciseScores(
   return scoreHeuristicExperts(message, stripped)
     .map(row => {
       const expert = byId.get(row.expert.agentId) ?? row.expert;
-      let score = row.score + capabilityBonusFor(needed, expert);
+      let score = row.score + capabilityBonusFor(needed, expert) + (weights?.[expert.agentId] ?? 0);
       if (correctIdf && index) {
         const full = uniqueTokenBonus(
           row.matched,
@@ -500,10 +509,19 @@ export function cascadeRouteDecision(
     return obvious || namedHit;
   };
 
+  const weights = options?.performanceWeights;
   let ranked: HeuristicExpertScore[];
   let runnerScore: number;
   if (candidates.length <= CASCADE_COARSE_MIN_CANDIDATES) {
-    ranked = preciseScores(message, messageTokens, candidates, needed, null, candidates.length);
+    ranked = preciseScores(
+      message,
+      messageTokens,
+      candidates,
+      needed,
+      null,
+      candidates.length,
+      weights,
+    );
     runnerScore = ranked[1]?.score ?? 0;
   } else {
     const supplied = options?.index;
@@ -540,7 +558,10 @@ export function cascadeRouteDecision(
     const upperBound = (expert: RouteCandidateExpert): number => {
       const matched = matchedById.get(expert.agentId) ?? [];
       const m = matched.length;
-      if (m === 0) return capabilityBound;
+      // Measured-performance lean (alpha.41) is part of the precise
+      // score, so its positive part belongs in the bound too.
+      const weightBound = Math.max(0, weights?.[expert.agentId] ?? 0);
+      if (m === 0) return capabilityBound + weightBound;
       const name = expert.name.trim().toLowerCase();
       const nameBound = matched.some(token => isStrongToken(token) && name.includes(token))
         ? 0.35
@@ -549,7 +570,8 @@ export function cascadeRouteDecision(
         1.75 * Math.sqrt(m / messageTokens.size) +
         1.4 * Math.min(0.36, 0.16 * m) +
         nameBound +
-        capabilityBound
+        capabilityBound +
+        weightBound
       );
     };
 
@@ -572,7 +594,7 @@ export function cascadeRouteDecision(
       0,
     );
 
-    ranked = preciseScores(message, messageTokens, kept, needed, index, candidates.length);
+    ranked = preciseScores(message, messageTokens, kept, needed, index, candidates.length, weights);
     const keptRunner = ranked[1]?.score ?? 0;
     // Exactness guard: score the dropped experts too when one could
     // still be the true winner, or could eat a margin the kept
@@ -586,7 +608,15 @@ export function cascadeRouteDecision(
     if (ambiguous) {
       ranked = [
         ...ranked,
-        ...preciseScores(message, messageTokens, dropped, needed, index, candidates.length),
+        ...preciseScores(
+          message,
+          messageTokens,
+          dropped,
+          needed,
+          index,
+          candidates.length,
+          weights,
+        ),
       ].sort((a, b) => b.score - a.score);
       runnerScore = ranked[1]?.score ?? 0;
     } else {
@@ -851,6 +881,67 @@ export function needsRemitHint(row: ExpertFeedbackStats & { judged?: number }): 
 }
 
 // ---------------------------------------------------------------------------
+// 5b. Measured performance profile (alpha.41)
+// ---------------------------------------------------------------------------
+
+/**
+ * An expert's measured track record, folded into its profile and into
+ * cascade scoring: not just what the expert claims to cover, but how
+ * often assignments to it actually stuck. `weight` is the score
+ * adjustment — proven experts lean in slightly, repeatedly corrected
+ * experts are demoted so a close rival (or the context expert) wins.
+ */
+export interface ExpertPerformance {
+  /** Outcomes judged: right + wrong + reassignedFrom. */
+  judged: number;
+  /** Shrunk right rate (prior 0.5, weight 8), 0..1. */
+  rightRate: number;
+  /** Score adjustment, capped [{@link PERFORMANCE_WEIGHT_MIN}, {@link PERFORMANCE_WEIGHT_MAX}]. */
+  weight: number;
+}
+
+/** Judged outcomes needed before performance moves any score. */
+export const PERFORMANCE_MIN_JUDGED = 4;
+export const PERFORMANCE_WEIGHT_MIN = -0.22;
+export const PERFORMANCE_WEIGHT_MAX = 0.1;
+
+/**
+ * Measured performance from feedback tallies. Small samples shrink
+ * toward 0.5 and below {@link PERFORMANCE_MIN_JUDGED} the weight is
+ * exactly 0 — anecdotes do not demote anyone. Asymmetry is
+ * deliberate: demotion (max -0.22) outweighs promotion (max +0.10),
+ * because a wrong expert costs more than a missed lean.
+ */
+export function expertPerformance(stats?: ExpertFeedbackStats | null): ExpertPerformance {
+  if (!stats) return { judged: 0, rightRate: 0.5, weight: 0 };
+  const right = sanitizeCount(stats.right);
+  const judged = right + sanitizeCount(stats.wrong) + sanitizeCount(stats.reassignedFrom);
+  // Reassignments TO this expert are weak positive evidence (the user
+  // chose it), counted at half weight in the rate only.
+  const chosen = sanitizeCount(stats.reassignedTo) * 0.5;
+  const rightRate = (right + chosen + 4) / (judged + chosen + 8);
+  if (judged < PERFORMANCE_MIN_JUDGED) return { judged, rightRate, weight: 0 };
+  const evidence = judged / (judged + 8);
+  const raw = (rightRate - 0.5) * 0.9 * evidence;
+  return {
+    judged,
+    rightRate,
+    weight: Math.min(PERFORMANCE_WEIGHT_MAX, Math.max(PERFORMANCE_WEIGHT_MIN, raw)),
+  };
+}
+
+/** Per-expert score adjustments for the cascade, keyed by agentId. */
+export function performanceWeights(stats?: RoutingFeedbackStats | null): Record<string, number> {
+  const weights: Record<string, number> = {};
+  if (!stats) return weights;
+  for (const [agentId, row] of Object.entries(stats)) {
+    const { weight } = expertPerformance(row);
+    if (weight !== 0) weights[agentId] = weight;
+  }
+  return weights;
+}
+
+// ---------------------------------------------------------------------------
 // 2. Confidence calibration
 // ---------------------------------------------------------------------------
 
@@ -1107,6 +1198,8 @@ export interface ExpertProfile {
     conversation: string[];
     inferred: string[];
   };
+  /** Measured assignment track record (alpha.41). */
+  performance: ExpertPerformance;
 }
 
 /** Keywords from configured texts: short phrases whole, prose tokenised. */
@@ -1171,6 +1264,8 @@ export function buildExpertProfile(input: {
   /** Epoch ms now (injected so the logic stays pure/testable). */
   now: number;
   previous?: ExpertProfile | null;
+  /** Measured feedback tallies for this expert (alpha.41). */
+  feedback?: ExpertFeedbackStats | null;
 }): ExpertProfile {
   const previous =
     input.previous && input.previous.agentId === input.agentId ? input.previous : null;
@@ -1213,6 +1308,10 @@ export function buildExpertProfile(input: {
     keywords,
     capabilities: CAPABILITY_TAGS.filter(tag => claimed.has(tag)),
     sources,
+    // Fresh tallies win; without them the previous measurement stands.
+    performance: input.feedback
+      ? expertPerformance(input.feedback)
+      : (previous?.performance ?? expertPerformance(null)),
   };
 }
 
@@ -1274,7 +1373,23 @@ function sanitizeProfile(agentId: string, raw: unknown): ExpertProfile | null {
       tag => Array.isArray(record.capabilities) && record.capabilities.includes(tag),
     ),
     sources,
+    performance: sanitizePerformance(record.performance),
   };
+}
+
+function sanitizePerformance(raw: unknown): ExpertPerformance {
+  if (typeof raw !== 'object' || raw === null) return expertPerformance(null);
+  const record = raw as Record<string, unknown>;
+  const judged = sanitizeCount(record.judged);
+  const rightRate =
+    typeof record.rightRate === 'number' && Number.isFinite(record.rightRate)
+      ? Math.min(1, Math.max(0, record.rightRate))
+      : 0.5;
+  const weight =
+    typeof record.weight === 'number' && Number.isFinite(record.weight)
+      ? Math.min(PERFORMANCE_WEIGHT_MAX, Math.max(PERFORMANCE_WEIGHT_MIN, record.weight))
+      : 0;
+  return { judged, rightRate, weight: judged >= PERFORMANCE_MIN_JUDGED ? weight : 0 };
 }
 
 /**

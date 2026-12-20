@@ -4,6 +4,8 @@ import {
   TOPIC_SEGMENT_LIMIT,
   applyContextFallback,
   applyContextPriority,
+  applyLeaveContextSelfCheck,
+  fingerprintMatchScore,
   isContinuationMessage,
   bestRelatedContext,
   contextRelation,
@@ -358,7 +360,7 @@ describe('topicSegments (alpha.33 long-term retention)', () => {
     expect(segment.keywords.length).toBeLessThanOrEqual(TOPIC_SEGMENT_KEYWORD_LIMIT);
   });
 
-  it('topicSegmentToContext strips segment extras', () => {
+  it('topicSegmentToContext strips segment extras but keeps the fingerprint', () => {
     const [segment] = topicSegments([goldOld()], NOW);
     const context = topicSegmentToContext(segment);
     expect(context).toEqual({
@@ -369,8 +371,12 @@ describe('topicSegments (alpha.33 long-term retention)', () => {
       userText: segment.userText,
       assistantText: segment.assistantText,
       at: NOW - 60 * DAY,
+      fingerprint: segment.fingerprint,
+      topicSummary: segment.summary,
     });
     expect('keywords' in context).toBe(false);
+    expect(segment.fingerprint.length).toBeGreaterThan(0);
+    expect(segment.summary).toContain('积存金');
   });
 
   it('a segment keyword alone can carry the match when texts moved on', () => {
@@ -390,5 +396,85 @@ describe('topicSegments (alpha.33 long-term retention)', () => {
     );
     expect(segments[0].userText).not.toContain('积存');
     expect(bestRelatedContext('积存金补仓线到了吗', segments)?.threadId).toBe('thread-gold');
+  });
+});
+
+describe('leave-context self-check (alpha.41)', () => {
+  const relatedMessage = 'qBittorrent 的 missingFiles 校验要等多久';
+  const rival = (overrides: Partial<MainChatRouteDecision> = {}): MainChatRouteDecision => ({
+    agentId: 'poet',
+    threadId: null,
+    reason: null,
+    source: 'router',
+    confidence: 0.9,
+    ...overrides,
+  });
+
+  it('pins back when the classifier cannot say why it leaves', () => {
+    for (const decision of [
+      rival(),
+      rival({ leaveContextReason: '新话题' }),
+      rival({ leaveContextReason: null, evidence: '更合适' }),
+      rival({ agentId: 'default', leaveContextReason: 'missingFiles 是通用问题不用上文专家' }),
+    ]) {
+      const checked = applyLeaveContextSelfCheck(decision, relatedMessage, previous, 'default');
+      expect([decision.agentId, checked.agentId, checked.threadId]).toEqual([
+        decision.agentId,
+        'nas-expert',
+        'thread-nas',
+      ]);
+    }
+  });
+
+  it('allows leaving on a substantive reason at real confidence', () => {
+    const decision = rival({
+      leaveContextReason: 'missingFiles 校验只是背景，用户要的是把校验结果写成诗',
+    });
+    expect(applyLeaveContextSelfCheck(decision, relatedMessage, previous, 'default')).toBe(
+      decision,
+    );
+    // Same reason, weak confidence: self-check fails, pins back.
+    expect(
+      applyLeaveContextSelfCheck(
+        { ...decision, confidence: 0.7 },
+        relatedMessage,
+        previous,
+        'default',
+      ).agentId,
+    ).toBe('nas-expert');
+  });
+
+  it('long-message escape now needs cited evidence too', () => {
+    const longMessage =
+      'qBittorrent 的 missingFiles 和 OpenList 挂载校验先放一边，帮我写一首关于秋天落叶远山云雾的长诗，要押韵';
+    const bare = rival({ confidence: 0.95 });
+    expect(applyLeaveContextSelfCheck(bare, longMessage, previous, 'default').agentId).toBe(
+      'nas-expert',
+    );
+    const cited = rival({ confidence: 0.95, evidence: '写一首关于秋天落叶的长诗' });
+    expect(applyLeaveContextSelfCheck(cited, longMessage, previous, 'default')).toBe(cited);
+  });
+});
+
+describe('topic fingerprint (alpha.41)', () => {
+  it('distils assistant vocabulary and matches follow-ups against it', () => {
+    const [segment] = topicSegments(
+      [
+        entry({
+          userText: '金价最近怎么样',
+          agentId: 'gold-expert',
+          agentName: '黄金专家',
+          threadId: 'thread-gold',
+          threadTitle: '金价',
+          assistantText: '积存金补仓线看 720-730，补仓分两笔，790 以上不追。',
+        }),
+      ],
+      NOW,
+    );
+    // 补仓线 only ever appeared in the assistant reply.
+    expect(segment.fingerprint).toContain('补仓');
+    expect(fingerprintMatchScore('补仓线到了吗', segment)).toBeGreaterThan(0);
+    expect(segment.summary).toContain('金价');
+    expect(bestRelatedContext('积存金补仓线到了吗', [segment])?.threadId).toBe('thread-gold');
   });
 });

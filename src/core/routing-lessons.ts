@@ -46,6 +46,37 @@ export const ROUTING_LESSONS_KEY = 'routing-lessons';
 export const LESSON_LIMIT = 120;
 /** Lessons folded into one classification prompt. */
 export const LESSON_PROMPT_LIMIT = 12;
+/**
+ * Lesson decay (alpha.41): a lesson's strength halves every
+ * {@link LESSON_HALF_LIFE_MS} without reinforcement; past
+ * {@link LESSON_EXPIRY_MS} an unreinforced lesson expires outright —
+ * the roster and the user's habits move on, and a stale verdict must
+ * not keep deciding. Each reinforcement extends life.
+ */
+export const LESSON_HALF_LIFE_MS = 90 * 24 * 3_600_000;
+export const LESSON_EXPIRY_MS = 270 * 24 * 3_600_000;
+
+/** Reference clock: explicit `now`, else the newest lesson's time. */
+function referenceNow(lessons: readonly RoutingLesson[], now?: number): number {
+  if (now !== undefined && Number.isFinite(now) && now > 0) return now;
+  return lessons.reduce((max, lesson) => Math.max(max, lesson.at), 0);
+}
+
+/**
+ * Decayed strength of a lesson at `now`: 1 when fresh, halving every
+ * half-life; reinforcement (hits) adds staying power. Expired
+ * lessons (older than expiry per hit) read 0.
+ */
+export function lessonStrength(lesson: RoutingLesson, now: number): number {
+  const age = Math.max(0, now - lesson.at);
+  if (age > LESSON_EXPIRY_MS * Math.max(1, lesson.hits)) return 0;
+  const decay = Math.pow(0.5, age / LESSON_HALF_LIFE_MS);
+  return decay * (1 + Math.log2(Math.max(1, lesson.hits)) * 0.5);
+}
+
+export function lessonExpired(lesson: RoutingLesson, now: number): boolean {
+  return lessonStrength(lesson, now) === 0;
+}
 
 export interface LessonInput {
   kind: RoutingLessonKind;
@@ -99,6 +130,51 @@ function sameLesson(a: RoutingLesson, b: RoutingLesson): boolean {
   return smaller > 0 && shared / smaller >= 0.6;
 }
 
+/** Manual switches outrank verdicts: the user moved it themselves. */
+function lessonAuthority(lesson: RoutingLesson): number {
+  return lesson.kind === 'reassign' || lesson.kind === 'manual-thread'
+    ? 3
+    : lesson.kind === 'wrong'
+      ? 2
+      : 1;
+}
+
+/** Same scene, incompatible verdicts. */
+function lessonsConflict(a: RoutingLesson, b: RoutingLesson): boolean {
+  const shared = a.keywords.filter(token => b.keywords.includes(token)).length;
+  const smaller = Math.min(a.keywords.length, b.keywords.length);
+  if (smaller === 0 || shared / smaller < 0.5) return false;
+  if (a.toAgentId && b.toAgentId && a.toAgentId !== b.toAgentId) return true;
+  // A 'wrong' lesson forbidding the other's target conflicts too.
+  if (a.kind === 'wrong' && !a.toAgentId && a.fromAgentId && a.fromAgentId === b.toAgentId) {
+    return true;
+  }
+  if (b.kind === 'wrong' && !b.toAgentId && b.fromAgentId && b.fromAgentId === a.toAgentId) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Conflict arbitration + expiry (alpha.41): when lessons disagree on
+ * the same scene, the most recent manual switch wins; older
+ * conflicting lessons are suppressed (not merely outranked — they
+ * must not resurface in the prompt or decide locally). Expired
+ * lessons drop out. Non-conflicting lessons all survive.
+ */
+export function arbitrateLessons(lessons: readonly RoutingLesson[], now?: number): RoutingLesson[] {
+  const clock = referenceNow(lessons, now);
+  const ranked = lessons
+    .filter(lesson => !lessonExpired(lesson, clock))
+    .sort((a, b) => lessonAuthority(b) - lessonAuthority(a) || b.at - a.at || b.hits - a.hits);
+  const kept: RoutingLesson[] = [];
+  for (const lesson of ranked) {
+    if (kept.some(row => lessonsConflict(row, lesson))) continue;
+    kept.push(lesson);
+  }
+  return kept.sort((a, b) => b.at - a.at);
+}
+
 /** Adds a lesson, reinforcing a near-duplicate instead of stacking. */
 export function mergeLessons(
   existing: readonly RoutingLesson[],
@@ -117,7 +193,9 @@ export function mergeLessons(
   } else {
     rows.push(lesson);
   }
-  return rows.sort((a, b) => b.at - a.at).slice(0, LESSON_LIMIT);
+  // Write-time arbitration: a fresh manual switch immediately
+  // supersedes older conflicting lessons, and expired ones prune.
+  return arbitrateLessons(rows, lesson.at).slice(0, LESSON_LIMIT);
 }
 
 /** Keyword overlap of a message with a lesson scene. */
@@ -139,9 +217,17 @@ export function relevantLessons(
   message: string,
   lessons: readonly RoutingLesson[],
   limit: number = LESSON_PROMPT_LIMIT,
+  now?: number,
 ): RoutingLesson[] {
-  return lessons
-    .map(lesson => ({ lesson, score: lessonMatchScore(message, lesson) }))
+  const clock = referenceNow(lessons, now);
+  return arbitrateLessons(lessons, clock)
+    .map(lesson => ({
+      lesson,
+      // Decayed lessons rank below fresh ones on the same match.
+      score:
+        lessonMatchScore(message, lesson) *
+        (0.4 + 0.6 * Math.min(1, lessonStrength(lesson, clock))),
+    }))
     .filter(row => row.score > 0)
     .sort((a, b) => b.score - a.score || b.lesson.hits - a.lesson.hits || b.lesson.at - a.lesson.at)
     .slice(0, limit)
@@ -158,17 +244,26 @@ export function relevantLessons(
 export function decisiveLesson(
   message: string,
   lessons: readonly RoutingLesson[],
+  now?: number,
 ): RoutingLesson | null {
   let best: { lesson: RoutingLesson; score: number } | null = null;
   const tokens = distinctiveTokens(message);
-  for (const lesson of lessons) {
-    const score = lessonMatchScore(message, lesson);
+  const clock = referenceNow(lessons, now);
+  // Arbitrated first: a superseded conflicting lesson never decides,
+  // and decayed strength scales the match — an old unreinforced
+  // lesson may still inform the prompt but no longer decides alone.
+  for (const lesson of arbitrateLessons(lessons, clock)) {
+    const strength = lessonStrength(lesson, clock);
+    const rawScore = lessonMatchScore(message, lesson);
+    const score = rawScore * Math.min(1.25, strength);
     const matched = lesson.keywords.filter(keyword => tokens.has(keyword)).length;
     const coverage = lesson.keywords.length > 0 ? matched / lesson.keywords.length : 0;
     const bar = lesson.kind === 'right' ? 4 : lesson.hits >= 2 ? 2 : 3;
     // Short scenes have few keywords: covering most of the scene at
     // score >= 2 is as decisive as a longer scene's score >= 3.
-    const decisive = score >= bar || (lesson.kind !== 'right' && score >= 2 && coverage >= 0.5);
+    const decisive =
+      score >= bar ||
+      (lesson.kind !== 'right' && rawScore >= 2 && coverage >= 0.5 && strength >= 0.5);
     if (!decisive) continue;
     if (!best || score > best.score) best = { lesson, score };
   }

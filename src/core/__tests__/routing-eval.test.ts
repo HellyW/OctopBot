@@ -923,3 +923,128 @@ describe('round 3 probes (alpha.40)', () => {
     expect(prompt).toContain('上下文优先级最高');
   });
 });
+
+describe('alpha.41 optimizations (self-check / performance / fingerprint / lesson decay)', () => {
+  const DAY = 86_400_000;
+  const nasContext = {
+    agentId: 'nas',
+    agentName: 'NAS 管家',
+    threadId: 't-nas-1',
+    threadTitle: 'openlist-mount 挂载掉线',
+    userText: '帮我生成一份挂载状态报告文件',
+    assistantText: '报告文件已生成，包含挂载与缓存状态。',
+    at: Date.now() - 60_000,
+  };
+  const classifierPick = (overrides: Record<string, unknown> = {}) => ({
+    agentId: 'money',
+    threadId: null,
+    reason: null,
+    confidence: 0.9,
+    suggestedExpert: null,
+    source: 'router' as const,
+    ...overrides,
+  });
+
+  it('self-check: classifier leaving context without a reason pins back', () => {
+    const result = decideRoute({
+      message: '挂载报告里缓存那部分，黄金那块也看看',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [nasContext],
+      classifierDecision: classifierPick(),
+    });
+    expect(result.decision?.agentId).toBe('nas');
+    expect(result.decision?.threadId).toBe('t-nas-1');
+  });
+
+  it('self-check: a substantive leave reason lets the classifier leave', () => {
+    const result = decideRoute({
+      message: '挂载报告里缓存那部分，黄金那块也看看',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [nasContext],
+      classifierDecision: classifierPick({
+        evidence: '黄金积存金补仓',
+        leaveContextReason: '黄金是独立的理财问题，与挂载报告无关，归理财参谋管辖',
+      }),
+    });
+    expect(result.decision?.agentId).toBe('money');
+  });
+
+  it('router prompt demands the leave-context self-check', () => {
+    const prompt = buildRouterPrompt('把文件发我', roster, [], 'main');
+    expect(prompt).toContain('分配前自检');
+    expect(prompt).toContain('leave_context_reason');
+    const parsed = parseRouterDecision(
+      '{"agent_id":"money","thread_id":null,"confidence":0.9,"leave_context_reason":"黄金与上文无关"}',
+      roster,
+    );
+    expect(parsed?.leaveContextReason).toBe('黄金与上文无关');
+  });
+
+  it('lesson conflict: latest manual switch decides, decayed lesson does not', () => {
+    const now = Date.now();
+    const older = makeLesson({
+      kind: 'reassign',
+      message: '存储池告警了硬盘还在线吗',
+      toAgentId: 'nas',
+      toAgentName: 'NAS 管家',
+      at: now - 10 * DAY,
+    });
+    const newer = makeLesson({
+      kind: 'reassign',
+      message: '存储池告警了硬盘还在线吗',
+      fromAgentId: 'nas',
+      toAgentId: 'home',
+      toAgentName: '家庭自动化',
+      at: now,
+    });
+    const conflict = decideRoute({
+      message: '存储池又告警，硬盘在线吗',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [],
+      lessons: [older, newer],
+      now,
+      classifierDecision: classifierPick({ agentId: 'main' }),
+    });
+    expect(conflict.decision?.agentId).toBe('home');
+
+    const decayed = { ...older, at: now - 200 * DAY };
+    const stale = decideRoute({
+      message: '存储池又告警，硬盘在线吗',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [],
+      lessons: [decayed],
+      now,
+      classifierDecision: classifierPick({ agentId: 'main' }),
+    });
+    // The stale lesson no longer decides; routing falls through to
+    // the ordinary layers (cascade/classifier), not the lesson tier.
+    expect(stale.corrected).toBe(false);
+  });
+
+  it('fingerprint: follow-up echoing assistant vocabulary returns to that segment', () => {
+    const moneySegment = {
+      agentId: 'money',
+      agentName: '理财参谋',
+      threadId: 't-money',
+      threadTitle: '金价',
+      userText: '金价最近怎么样',
+      assistantText: '积存金补仓线看 720-730，补仓分两笔。',
+      at: Date.now() - 300_000,
+      fingerprint: ['积存', '补仓', '金价', '两笔'],
+      topicSummary: '金价：金价最近怎么样：积存金补仓线看 720-730',
+    };
+    const result = decideRoute({
+      message: '积存金补仓线到了吗',
+      candidates: roster,
+      defaultAgentId: 'main',
+      contextSegments: [nasContext, moneySegment],
+      classifierDecision: classifierPick({ agentId: 'main' }),
+    });
+    expect(result.decision?.agentId).toBe('money');
+    expect(result.decision?.threadId).toBe('t-money');
+  });
+});

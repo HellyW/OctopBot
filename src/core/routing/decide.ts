@@ -63,7 +63,7 @@ import {
   type RouteCandidateExpert,
 } from '../main-chat';
 import {
-  applyContextPriority,
+  applyLeaveContextSelfCheck,
   contextPriorityTarget,
   type PreviousRouteContext,
 } from '../routing-context';
@@ -74,6 +74,7 @@ import {
   calibrateConfidence,
   capabilityBonus,
   cascadeRouteDecision,
+  performanceWeights,
   type ExpertKeywordIndex,
   type RoutingFeedbackStats,
 } from '../routing-strategy';
@@ -102,6 +103,8 @@ export interface DecideRouteInput {
   classifierDecision?: MainChatRouteDecision | null;
   /** Prebuilt keyword index over `candidates` (performance). */
   keywordIndex?: ExpertKeywordIndex;
+  /** Epoch ms now, for lesson decay/arbitration (alpha.41). */
+  now?: number;
   /** Dedicated classifier expert id — never a routing candidate. */
   classifierAgentId?: string | null;
 }
@@ -118,13 +121,15 @@ export interface DecideRouteResult {
   corrected: boolean;
 }
 
-/** Ranked local scores with capability bonus, for the choice prompt. */
+/** Ranked local scores with capability + measured-performance lean. */
 function rankedForChoice(input: DecideRouteInput, roster: readonly RouteCandidateExpert[]) {
+  const weights = performanceWeights(input.feedbackStats);
   return scoreHeuristicExperts(input.message, [...roster])
     .map(row => ({
       agentId: row.expert.agentId,
       name: row.expert.name,
-      score: row.score + capabilityBonus(input.message, row.expert),
+      score:
+        row.score + capabilityBonus(input.message, row.expert) + (weights[row.expert.agentId] ?? 0),
       matched: row.matched,
     }))
     .sort((a, b) => b.score - a.score);
@@ -172,7 +177,7 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
   const correction = input.corrections?.length
     ? bestCorrectionAgent(input.corrections, message)
     : null;
-  const lesson = input.lessons?.length ? decisiveLesson(message, input.lessons) : null;
+  const lesson = input.lessons?.length ? decisiveLesson(message, input.lessons, input.now) : null;
   const lessonDecision: MainChatRouteDecision | null =
     lesson && !input.hasAttachments && roster.some(row => row.agentId === lesson.toAgentId)
       ? {
@@ -228,6 +233,9 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
     // Cascade: keyword layer, then semantic recall, then classifier.
     decision = cascadeRouteDecision(message, roster, defaultAgentId, {
       index: input.keywordIndex,
+      // Measured performance (alpha.41): repeatedly corrected experts
+      // are demoted inside the cascade, proven ones lean in.
+      performanceWeights: performanceWeights(input.feedbackStats),
     });
     decision ??= input.semanticDecision ?? null;
     if (!decision) {
@@ -247,12 +255,12 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
   }
   decision ??= heuristicRoute(message, roster, defaultAgentId);
 
-  // Context priority (alpha.40): a related message stays with its
-  // context expert unless a rival owns a long self-contained message
-  // at very high confidence; this overrides default parkings and
-  // ordinary classifier/cascade picks alike.
+  // Context priority + pre-assignment self-check (alpha.40/41): a
+  // related message stays with its context expert unless leaving is
+  // justified by explicit evidence — the classifier must answer why
+  // it leaves the context, or the decision pins back.
   if (!input.hasAttachments && !corrected && !namesOtherExpert) {
-    decision = applyContextPriority(
+    decision = applyLeaveContextSelfCheck(
       decision,
       message,
       input.contextSegments.filter(segment => roster.some(row => row.agentId === segment.agentId)),

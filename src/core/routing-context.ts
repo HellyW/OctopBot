@@ -31,6 +31,17 @@ export interface PreviousRouteContext {
   userText: string;
   assistantText: string;
   at: number;
+  /**
+   * Session topic fingerprint (alpha.41): ranked distinctive tokens
+   * distilled from the whole conversation (title + user turns + the
+   * assistant's reply vocabulary), strongest first. Follow-ups match
+   * the fingerprint, not just the last exchange's surface words — a
+   * user echoing a term the assistant introduced （补仓线） still lands
+   * back in this conversation.
+   */
+  fingerprint?: string[];
+  /** One-line topic summary of the conversation (alpha.41). */
+  topicSummary?: string;
 }
 
 /** Context older than a day is stale: yesterday's expert must not claim
@@ -92,6 +103,10 @@ export function previousRouteContext(
 export interface TopicSegment extends PreviousRouteContext {
   /** Distinctive topic tokens of the thread, strongest first. */
   keywords: string[];
+  /** Topic fingerprint incl. assistant reply vocabulary, ranked. */
+  fingerprint: string[];
+  /** One-line topic summary distilled from the conversation. */
+  summary: string;
   /** Routed exchanges merged into this segment. */
   exchanges: number;
 }
@@ -121,14 +136,37 @@ interface TopicSegmentDraft {
   at: number;
   exchanges: number;
   keywordCounts: Map<string, number>;
+  /** Fingerprint counts: keywords plus assistant reply vocabulary. */
+  fingerprintCounts: Map<string, number>;
+}
+
+function countInto(counts: Map<string, number>, text: string, weight: number): void {
+  for (const token of distinctiveTokens(text)) {
+    if (/^\d+$/.test(token)) continue;
+    counts.set(token, (counts.get(token) ?? 0) + weight);
+  }
 }
 
 function countTopicTokens(draft: TopicSegmentDraft, text: string, weight: number): void {
-  for (const token of distinctiveTokens(text)) {
-    if (/^\d+$/.test(token)) continue;
-    draft.keywordCounts.set(token, (draft.keywordCounts.get(token) ?? 0) + weight);
-  }
+  countInto(draft.keywordCounts, text, weight);
+  countInto(draft.fingerprintCounts, text, weight);
 }
+
+function rankedTokens(counts: Map<string, number>, limit: number): string[] {
+  return [...counts.entries()]
+    .sort(
+      (a, b) =>
+        b[1] - a[1] ||
+        Number(isStrongToken(b[0])) - Number(isStrongToken(a[0])) ||
+        b[0].length - a[0].length ||
+        (a[0] < b[0] ? -1 : 1),
+    )
+    .slice(0, limit)
+    .map(([token]) => token);
+}
+
+/** Fingerprint tokens kept per segment (alpha.41). */
+export const TOPIC_FINGERPRINT_LIMIT = 16;
 
 /**
  * Bounded topic segments distilled from the transcript, most recently
@@ -168,9 +206,16 @@ export function topicSegments(
         at,
         exchanges: 0,
         keywordCounts: new Map(),
+        fingerprintCounts: new Map(),
       };
       byThread.set(entry.threadId, draft);
       if (entry.threadTitle) countTopicTokens(draft, entry.threadTitle, 2);
+      // The latest reply's vocabulary joins the fingerprint (alpha.41):
+      // follow-ups echo terms the assistant introduced, which never
+      // appear in the user's own words or the title.
+      if (entry.assistantText) {
+        countInto(draft.fingerprintCounts, entry.assistantText.slice(0, 600), 2);
+      }
     }
     draft.exchanges += 1;
     if (entry.userText && draft.userTexts.length < TOPIC_SEGMENT_USER_TEXTS_KEPT) {
@@ -184,27 +229,34 @@ export function topicSegments(
   return [...byThread.values()]
     .sort((a, b) => b.at - a.at)
     .slice(0, limit)
-    .map(draft => ({
-      agentId: draft.agentId,
-      agentName: draft.agentName,
-      threadId: draft.threadId,
-      threadTitle: draft.threadTitle,
-      keywords: [...draft.keywordCounts.entries()]
-        .sort(
-          (a, b) =>
-            b[1] - a[1] ||
-            Number(isStrongToken(b[0])) - Number(isStrongToken(a[0])) ||
-            b[0].length - a[0].length ||
-            (a[0] < b[0] ? -1 : 1),
-        )
-        .slice(0, TOPIC_SEGMENT_KEYWORD_LIMIT)
-        .map(([token]) => token),
-      exchanges: draft.exchanges,
-      // Newest first while scanning; restore chronological order.
-      userText: draft.userTexts.reverse().join(' ').slice(0, TOPIC_SEGMENT_USER_TEXT_MAX),
-      assistantText: draft.assistantText,
-      at: draft.at,
-    }));
+    .map(draft => {
+      const fingerprint = rankedTokens(draft.fingerprintCounts, TOPIC_FINGERPRINT_LIMIT);
+      const gist = (value: string, max: number) => value.replace(/\s+/g, ' ').trim().slice(0, max);
+      // One-line topic summary: title + latest ask + reply gist.
+      const summary = [
+        draft.threadTitle,
+        draft.userTexts[0] ? gist(draft.userTexts[0], 60) : '',
+        draft.assistantText ? gist(draft.assistantText, 80) : '',
+      ]
+        .filter(Boolean)
+        .join('：')
+        .slice(0, 180);
+      return {
+        agentId: draft.agentId,
+        agentName: draft.agentName,
+        threadId: draft.threadId,
+        threadTitle: draft.threadTitle,
+        keywords: rankedTokens(draft.keywordCounts, TOPIC_SEGMENT_KEYWORD_LIMIT),
+        fingerprint,
+        summary,
+        topicSummary: summary,
+        exchanges: draft.exchanges,
+        // Newest first while scanning; restore chronological order.
+        userText: draft.userTexts.reverse().join(' ').slice(0, TOPIC_SEGMENT_USER_TEXT_MAX),
+        assistantText: draft.assistantText,
+        at: draft.at,
+      };
+    });
 }
 
 /** Plain {@link PreviousRouteContext} view of a topic segment. */
@@ -217,6 +269,8 @@ export function topicSegmentToContext(segment: TopicSegment): PreviousRouteConte
     userText: segment.userText,
     assistantText: segment.assistantText,
     at: segment.at,
+    fingerprint: segment.fingerprint,
+    topicSummary: segment.summary,
   };
 }
 
@@ -224,8 +278,33 @@ export function topicSegmentToContext(segment: TopicSegment): PreviousRouteConte
 function contextMatchText(context: PreviousRouteContext): string {
   const keywords = (context as Partial<TopicSegment>).keywords;
   const keywordText = Array.isArray(keywords) ? ` ${keywords.join(' ')}` : '';
-  return `${context.userText} ${context.assistantText.slice(0, 2000)}${keywordText}`;
+  const fingerprintText = context.fingerprint?.length ? ` ${context.fingerprint.join(' ')}` : '';
+  return `${context.userText} ${context.assistantText.slice(0, 2000)}${keywordText}${fingerprintText}`;
 }
+
+/**
+ * Weighted fingerprint match (alpha.41): how strongly a message hits
+ * a conversation's topic fingerprint. Strong tokens count double;
+ * head-of-fingerprint tokens (the conversation's core topic) count
+ * more than tail tokens. Two strong head hits ≈ 4 — a clear return
+ * to that conversation even when surface overlap with the last
+ * exchange is thin.
+ */
+export function fingerprintMatchScore(message: string, context: PreviousRouteContext): number {
+  const fingerprint = context.fingerprint;
+  if (!fingerprint?.length) return 0;
+  const tokens = distinctiveTokens(message);
+  let score = 0;
+  fingerprint.forEach((token, rank) => {
+    if (!tokens.has(token)) return;
+    const rankWeight = rank < 4 ? 1 : rank < 8 ? 0.75 : 0.5;
+    score += (isStrongToken(token) ? 2 : 1) * rankWeight;
+  });
+  return score;
+}
+
+/** Fingerprint score that alone marks a message as related. */
+export const FINGERPRINT_RELATED_SCORE = 3.5;
 
 // Anaphoric leads: the message points at the previous exchange instead
 // of naming its own topic （那这个呢 / 刚才那个 / 它为什么…).
@@ -328,6 +407,9 @@ export function contextRelation(
   // is still on the same matter even without an explicit referent.
   if (matched.length >= 2 && overlap >= 0.34) return 'related';
   if (matched.length >= 3) return 'related';
+  // Topic fingerprint (alpha.41): hitting the conversation's core
+  // tokens is related even when last-exchange surface overlap is thin.
+  if (fingerprintMatchScore(trimmed, previous) >= FINGERPRINT_RELATED_SCORE) return 'related';
   return 'new';
 }
 
@@ -351,20 +433,31 @@ export function bestRelatedContext<T extends PreviousRouteContext>(
   if (!trimmed || contexts.length === 0) return null;
   const messageTokens = distinctiveTokens(trimmed);
   if (messageTokens.size === 0) return null;
-  let best: { context: T; matched: number; overlap: number } | null = null;
+  let best: { context: T; matched: number; overlap: number; effective: number } | null = null;
   for (const context of contexts) {
     const text = contextMatchText(context);
     const matched = matchedDistinctiveTokens(trimmed, text).length;
     const overlap = matched / messageTokens.size;
-    if (!((matched >= 2 && overlap >= 0.34) || matched >= 3)) continue;
+    const fingerprint = fingerprintMatchScore(trimmed, context);
+    if (!(
+      (matched >= 2 && overlap >= 0.34) ||
+      matched >= 3 ||
+      fingerprint >= FINGERPRINT_RELATED_SCORE
+    )) {
+      continue;
+    }
+    // Fingerprint strength breaks comparisons between segments: the
+    // conversation whose core topic the message hits wins over one
+    // sharing more incidental words.
+    const effective = matched + fingerprint * 0.5;
     // Newest-first input: only a strictly stronger older segment
     // displaces a newer one, so near-ties stay with the recent topic.
     if (
       !best ||
-      matched > best.matched + 1 ||
-      (matched === best.matched + 1 && overlap > best.overlap)
+      effective > best.effective + 1 ||
+      (effective > best.effective && overlap > best.overlap)
     ) {
-      best = { context, matched, overlap };
+      best = { context, matched, overlap, effective };
     }
   }
   return best?.context ?? null;
@@ -390,7 +483,9 @@ export function mostSimilarContext<T extends PreviousRouteContext>(
   let best = usable[0];
   let bestMatched = -1;
   for (const context of usable) {
-    const matched = matchedDistinctiveTokens(trimmed, contextMatchText(context)).length;
+    const matched =
+      matchedDistinctiveTokens(trimmed, contextMatchText(context)).length +
+      fingerprintMatchScore(trimmed, context) * 0.5;
     if (matched > bestMatched) {
       best = context;
       bestMatched = matched;
@@ -502,3 +597,111 @@ export function applyContextPriority<T extends PreviousRouteContext>(
 
 /** Back-compat name: the fallback is now full context priority. */
 export const applyContextFallback = applyContextPriority;
+
+// ---------------------------------------------------------------------------
+// Pre-assignment self-check (alpha.41): leaving the context must be
+// justified, or the decision pins back.
+// ---------------------------------------------------------------------------
+
+/** Confidence a justified leave needs on top of its stated reason. */
+export const LEAVE_CONTEXT_MIN_CONFIDENCE = 0.8;
+
+const VACUOUS_LEAVE_REASON =
+  /^(新话题|新问题|无关|与上文无关|话题切换|换了话题|其他领域|别的领域|更合适|更专业|new topic|unrelated)[。．.！! ]*$/i;
+
+/**
+ * Whether a stated leave-context reason is substantive: it must cite
+ * something concrete from the message (a distinctive token) or be a
+ * real sentence — 「新话题」 alone is the classifier restating its
+ * guess, not evidence.
+ */
+export function isSubstantiveLeaveReason(
+  reason: string | null | undefined,
+  message: string,
+): boolean {
+  const trimmed = reason?.trim() ?? '';
+  if (trimmed.length < 6 || VACUOUS_LEAVE_REASON.test(trimmed)) return false;
+  const messageTokens = distinctiveTokens(message);
+  for (const token of distinctiveTokens(trimmed)) {
+    if (messageTokens.has(token)) return true;
+  }
+  return trimmed.length >= 14;
+}
+
+/**
+ * The self-check verdict for a decision that leaves the context
+ * expert: the justification, or null when it cannot answer「为什么
+ * 离开上下文」. Justified only by explicit evidence — a topic-change
+ * marker, a substantive classifier leave reason at real confidence,
+ * or the alpha.40 long-message rival-owns-it bar with cited evidence.
+ * Parking on the default expert is never a justified leave.
+ */
+export function leaveContextJustification(
+  decision: MainChatRouteDecision,
+  message: string,
+  defaultAgentId: string,
+): string | null {
+  if (decision.agentId === defaultAgentId) return null;
+  if (hasExplicitNewTopicMarker(message)) return '用户明确换了话题';
+  const confidence = decision.confidence ?? 0;
+  if (
+    confidence >= LEAVE_CONTEXT_MIN_CONFIDENCE &&
+    isSubstantiveLeaveReason(decision.leaveContextReason, message)
+  ) {
+    return decision.leaveContextReason?.trim() ?? null;
+  }
+  if (
+    message.trim().length > 40 &&
+    confidence >= CONTEXT_BREAK_CONFIDENCE &&
+    isSubstantiveLeaveReason(decision.evidence, message)
+  ) {
+    return decision.evidence?.trim() ?? null;
+  }
+  return null;
+}
+
+/**
+ * Pre-assignment self-check (alpha.41, Wilson): when the classified
+ * expert differs from the context expert, the classifier must answer
+ * why it is leaving the context; no substantive answer, no leave —
+ * the message pins back to the context expert + thread. This is
+ * stricter than {@link applyContextPriority}: the old 0.92 long-
+ * message escape now also needs cited evidence, while a substantive
+ * leave reason at >= {@link LEAVE_CONTEXT_MIN_CONFIDENCE} may leave
+ * even on a shorter message. Follow-up pins, pinned user decisions
+ * and new-expert suggestions are untouched.
+ */
+export function applyLeaveContextSelfCheck<T extends PreviousRouteContext>(
+  decision: MainChatRouteDecision,
+  message: string,
+  previous: T | readonly T[] | null,
+  defaultAgentId: string,
+): MainChatRouteDecision {
+  const contexts: readonly T[] =
+    previous === null ? [] : Array.isArray(previous) ? previous : [previous];
+  if (contexts.length === 0) return decision;
+  const claim = contextPriorityTarget(message, contexts);
+  if (!claim) return decision;
+  const { context: target, relation } = claim;
+  if (decision.agentId === target.agentId || decision.source === 'pinned') {
+    return applyContextPriority(decision, message, contexts, defaultAgentId);
+  }
+  if (decision.suggestedExpert) return decision;
+  if (
+    relation === 'related' &&
+    leaveContextJustification(decision, message, defaultAgentId) !== null
+  ) {
+    return decision;
+  }
+  return {
+    agentId: target.agentId,
+    threadId: target.threadId,
+    reason: `延续上文，交给${target.agentName}`,
+    suggestedExpert: null,
+    confidence: decision.confidence ?? null,
+    threadConfidence: null,
+    evidence: decision.evidence ?? null,
+    leaveContextReason: null,
+    source: 'followup',
+  };
+}

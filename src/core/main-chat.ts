@@ -73,6 +73,14 @@ export interface MainChatRouteDecision {
   threadConfidence?: number | null;
   /** Verifiable basis the router cited (capability / topic / thread). */
   evidence?: string | null;
+  /**
+   * Pre-assignment self-check (alpha.41): when the classifier picks an
+   * expert other than the recent-context expert, why leaving the
+   * context is right (the explicit new-topic evidence). Missing or
+   * vacuous = the self-check failed and the core pins back to the
+   * context expert.
+   */
+  leaveContextReason?: string | null;
   /** Which stage produced the decision, for the explainable label. */
   source?: 'router' | 'heuristic' | 'default' | 'followup' | 'pinned';
 }
@@ -177,6 +185,7 @@ export function buildRouterPrompt(
     '复用对话的门槛更高：只有新消息与某条已有对话是同一件具体的事（同一对象/任务/问题的延续）才填它的 thread_id；只是同一大领域、同一类问题，必须 thread_id 填 null 新开对话。',
     '上下文优先级最高：上一个/上几个专家优先于默认专家，也优先于按领域新选专家。新消息常与上文结合才有完整含义——先结合最近上下文理解它在说什么。短追问、指代（刚才/上面/那个/它）、省略主语、「那…呢」、接着上一步、以及对上文产物的续作动作（如先生成文件再「把文件发我」、再改一下、发出来、给我看看），一律分配给上文专家并复用上文对话，不要因为动作词沾边别的领域就换专家。只有新消息是明确的新话题（自成一体、与上文无关、领域归属清楚）时才按新领域分配。兜底顺序：没有专家明确对口时选上文最相关的专家，而不是默认专家；只有没有上文、或新消息与上文明确无关时，才用默认专家兜底。最近上下文是多段的：新消息可能与其中某一段相关（不一定是最近一段），每段都标注了当时分配的专家和 thread_id；判断与哪一段相关，命中就分配回那段的专家并复用那段的 thread_id。',
     '判定程序（在心里完成，不要输出过程）：1) 先识别消息要办的事——对象、动作、数据来源/要操作的系统；2) 在名单里找管辖范围覆盖这件事的专家，按职责/能力/话题/recent_conversations 逐一对照，列出最像的两位；3) 两位之间比谁的管辖更具体（专管该系统/领域的胜过泛泛沾边）；4) 只有最像的一位也只是个别词重叠、或确实难分高下时，才选默认专家。默认专家是最后兜底，不是平局裁决者：领域归属清楚时选对应专家，哪怕把握只有 0.65-0.8。',
+    '分配前自检（离开上下文必须答得出）：若你选的专家不是最近上下文里那位专家，先在心里回答「为什么离开上下文」——新消息里哪处明确证据表明这是与上文无关的新话题、且归新专家管辖；把这句答复填进 leave_context_reason（须点出消息里的具体词，不许只写「新话题」之类空话）。答不出、或只是动作词沾边别的领域，就不要离开：改选上下文专家并复用其对话，leave_context_reason 填 null。选上下文专家或没有上下文时 leave_context_reason 也填 null。',
     '示例（只学判定方式，专家以名单为准）：消息“我本周提交了哪些代码”、名单里有专管代码仓库/提交记录的专家 → 分给该专家（查该领域记录归他管，不必出现平台名）；消息“帮我看看这个” → 默认专家（无归属信号）；消息“上次那个挂载问题现在好了吗”、某专家有同名对话 → 分给该专家并复用那条对话；消息“硬盘多少钱一块”、名单里只有管 NAS 维护的专家 → 默认专家（沾边话题不等于管辖购物比价）。',
     'confidence 是你对专家选择的把握（0-1）：0.9 以上=归属明确；0.65-0.9=领域归属较明确、可以分配；0.5-0.65=有归属倾向但不确定，仍填你判断的那位专家并如实填把握，不要改选默认专家掩盖不确定（客户端会结合本地信号复核）；低于 0.5=看不出归属，选默认专家。thread_confidence 是复用该对话的把握，低于 0.85 时 thread_id 必须填 null。evidence 填一句可核查的依据：写明所选专家名或其职责/能力/话题原词，并点出消息里表明归属的词，不要写空话。',
     `如果没有一位专家真正适合且这是一个明确的专业领域，agent_id 填默认专家${defaultAgentId ? `（${defaultAgentId}）` : ''}由它兜底回答，同时 no_match 填 true 并在 suggested_expert 里建议一位新专家（name/description/role）；日常问题或不确定时 no_match 填 false、suggested_expert 填 null，不要为了凑数建议新专家。`,
@@ -189,7 +198,7 @@ export function buildRouterPrompt(
     `新消息（JSON 字符串）：\n${JSON.stringify(message.slice(0, 4000))}`,
     '',
     '只输出一个 JSON 对象，不要输出任何其他文字：',
-    '{"agent_id":"专家id","thread_id":"已有对话id或null","reason":"一句话理由","confidence":0.9,"thread_confidence":0.9,"evidence":"依据原词","no_match":false,"suggested_expert":null}',
+    '{"agent_id":"专家id","thread_id":"已有对话id或null","reason":"一句话理由","confidence":0.9,"thread_confidence":0.9,"evidence":"依据原词","leave_context_reason":"离开上下文的明确证据或null","no_match":false,"suggested_expert":null}',
   ].join('\n');
 }
 
@@ -293,6 +302,13 @@ export function parseRouterDecision(
           .trim()
           .slice(0, 120)
       : null;
+  const leaveContextReason =
+    typeof record.leave_context_reason === 'string' && record.leave_context_reason.trim()
+      ? record.leave_context_reason
+          .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+          .trim()
+          .slice(0, 160)
+      : null;
   return {
     agentId: expert.agentId,
     threadId,
@@ -301,6 +317,7 @@ export function parseRouterDecision(
     confidence: clampConfidence(record.confidence),
     threadConfidence: clampConfidence(record.thread_confidence),
     evidence,
+    leaveContextReason,
     source: 'router',
   };
 }

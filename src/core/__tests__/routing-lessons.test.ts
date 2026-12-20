@@ -1,6 +1,8 @@
 import {
+  arbitrateLessons,
   decisiveLesson,
   formatLessonsForPrompt,
+  lessonStrength,
   makeLesson,
   mergeLessons,
   parseLessonExtraction,
@@ -106,5 +108,85 @@ describe('routing lessons (alpha.40 self-learning)', () => {
       reason: '归 NAS 管家维护',
     });
     expect(parseLessonExtraction('没有 JSON')).toBeNull();
+  });
+});
+
+describe('lesson decay + conflict arbitration (alpha.41)', () => {
+  const DAY = 86_400_000;
+  const NOW = 1_800_000_000_000;
+  const scene = '存储池告警硬盘在线';
+
+  it('strength halves per half-life and expires unreinforced', () => {
+    const lesson = makeLesson({
+      kind: 'reassign',
+      message: scene,
+      toAgentId: 'nas',
+      toAgentName: 'NAS 管家',
+      at: NOW,
+    });
+    expect(lessonStrength(lesson, NOW)).toBeCloseTo(1);
+    expect(lessonStrength(lesson, NOW + 90 * DAY)).toBeCloseTo(0.5);
+    expect(lessonStrength(lesson, NOW + 271 * DAY)).toBe(0);
+    // Reinforcement extends life.
+    expect(lessonStrength({ ...lesson, hits: 3 }, NOW + 271 * DAY)).toBeGreaterThan(0);
+  });
+
+  it('a decayed lesson no longer decides alone; a fresh one does', () => {
+    const old = makeLesson({
+      kind: 'reassign',
+      message: scene,
+      toAgentId: 'nas',
+      toAgentName: 'NAS 管家',
+      at: NOW - 200 * DAY,
+    });
+    expect(decisiveLesson('存储池硬盘告警', [old], NOW)).toBeNull();
+    const fresh = { ...old, at: NOW };
+    expect(decisiveLesson('存储池硬盘告警', [fresh], NOW)?.toAgentId).toBe('nas');
+    // Expired lessons leave the prompt set entirely.
+    const expired = { ...old, at: NOW - 300 * DAY };
+    expect(relevantLessons('存储池硬盘告警', [expired], undefined, NOW)).toEqual([]);
+  });
+
+  it('most recent manual switch wins a conflict, older lesson suppressed', () => {
+    const older = makeLesson({
+      kind: 'reassign',
+      message: scene,
+      fromAgentId: 'main',
+      toAgentId: 'nas',
+      toAgentName: 'NAS 管家',
+      at: NOW - 10 * DAY,
+    });
+    const newer = makeLesson({
+      kind: 'reassign',
+      message: scene,
+      fromAgentId: 'nas',
+      toAgentId: 'home',
+      toAgentName: '家庭自动化',
+      at: NOW,
+    });
+    const arbitrated = arbitrateLessons([older, newer], NOW);
+    expect(arbitrated.map(row => row.toAgentId)).toEqual(['home']);
+    expect(decisiveLesson('存储池硬盘告警', [older, newer], NOW)?.toAgentId).toBe('home');
+    // Write-time: merging the newer switch drops the older conflict.
+    expect(mergeLessons([older], newer).map(row => row.toAgentId)).toEqual(['home']);
+  });
+
+  it('manual switch outranks an older right verdict on the same scene', () => {
+    const right = makeLesson({
+      kind: 'right',
+      message: scene,
+      toAgentId: 'nas',
+      toAgentName: 'NAS 管家',
+      at: NOW - DAY,
+    });
+    const manual = makeLesson({
+      kind: 'manual-thread',
+      message: scene,
+      toAgentId: 'home',
+      toAgentName: '家庭自动化',
+      threadId: 't-home',
+      at: NOW - 2 * DAY,
+    });
+    expect(arbitrateLessons([right, manual], NOW).map(row => row.toAgentId)).toEqual(['home']);
   });
 });
