@@ -307,10 +307,10 @@ jobs:
             ${{ runner.os }}-ccache-
       - name: Cache DerivedData
         uses: actions/cache@v6
-        with:
-        path: ios/build/DerivedData
-        key: ${{ runner.os }}-deriveddata-${{ hashFiles('pnpm-lock.yaml') }}
-        restore-keys: |
+          with:
+          path: ios/build/DerivedData
+          key: ${{ runner.os }}-deriveddata-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
           ${{ runner.os }}-deriveddata-
       - name: Install ccache
         timeout-minutes: 3
