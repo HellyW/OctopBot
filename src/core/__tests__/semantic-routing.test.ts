@@ -33,7 +33,7 @@ describe('cosineSimilarity', () => {
 });
 
 describe('rankSemanticExperts', () => {
-  it('ranks by profile similarity and discounts thread-only evidence', () => {
+  it('ranks by profile similarity only; thread evidence never lifts an expert', () => {
     const rows = rankSemanticExperts(
       [1, 0],
       [
@@ -46,8 +46,8 @@ describe('rankSemanticExperts', () => {
         { agentId: 'c', profileVector: [1, 0], threads: [] },
       ],
     );
-    expect(rows.map(row => row.agentId)).toEqual(['c', 'b', 'a']);
-    expect(rows[1].score).toBeCloseTo(0.97);
+    expect(rows.map(row => row.agentId)).toEqual(['c', 'a', 'b']);
+    expect(rows.find(row => row.agentId === 'b')?.score).toBe(0);
   });
 });
 
@@ -190,5 +190,29 @@ describe('narrowRouterCandidates', () => {
     const roster = Array.from({ length: 15 }, (_, i) => candidate(`e${i}`));
     const rows = ranked(roster.map((row, i) => [row.agentId, 0.45 - i * 0.01] as [string, number]));
     expect(narrowRouterCandidates(roster, rows, 'e0')).toHaveLength(15);
+  });
+});
+
+describe('expert-first semantic ranking (Wilson 2026-12-20)', () => {
+  it('thread similarity never lifts an expert over a better profile', () => {
+    const rankedRows = rankSemanticExperts(
+      [1, 0],
+      [
+        {
+          agentId: 'wrong',
+          profileVector: [0, 1],
+          threads: [{ threadId: 'w1', title: 'exact topic', vector: [1, 0] }],
+        },
+        {
+          agentId: 'right',
+          profileVector: [0.9, Math.sqrt(1 - 0.81)],
+          threads: [],
+        },
+      ],
+    );
+    expect(rankedRows[0].agentId).toBe('right');
+    expect(rankedRows.find(row => row.agentId === 'wrong')?.score).toBe(0);
+    // Thread scores survive for reuse inside the chosen expert only.
+    expect(rankedRows.find(row => row.agentId === 'wrong')?.threads[0].score).toBe(1);
   });
 });

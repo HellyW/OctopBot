@@ -152,7 +152,23 @@ import { formatDeviceToolCall } from '@/core/device-tool-summary';
 import { currentDeviceConsent } from '@/features/calendar-sync-context';
 import { buildDeviceTools } from '@/platform/device-tools';
 import { useDeviceToolsStore } from '@/store/device-tools-store';
+import { recordDeviceCall } from '@/store/device-call-log-store';
 import { draftKey } from '@/core/drafts';
+// Fork extension: main-chat self-healing + conservative subtask splitting.
+import { diagnoseMainChatHealth } from '@/core/main-chat-health';
+import { splitSubtasks } from '@/core/subtasks';
+import {
+  makeCorrection,
+  mergeCorrections,
+  parseCorrections,
+  serializeCorrections,
+} from '@/core/routing-corrections';
+import {
+  parseDeclinedSuggestions,
+  recordDecline,
+  serializeDeclinedSuggestions,
+  shouldOfferNewExpert,
+} from '@/core/expert-suggestion';
 import {
   HISTORY_PAGE_SIZE,
   joinHistoryRows,
@@ -717,13 +733,17 @@ function ThreadScreenInner({
   // messages behind it are untouched and drain afterwards in order.
   // Corrections arriving during classification fold into `corrections`
   // and are forwarded with the original, before any expert acts on it.
-  const activeRouteRef = useRef<{
+  type ActiveRoute = {
     phase: 'routing' | 'running';
     cancelled: boolean;
     corrections: string[];
     pinned: PinnedRoute | null;
     entryId?: string;
-  } | null>(null);
+  };
+  const activeRouteRef = useRef<ActiveRoute | null>(null);
+  // Fork extension: parallel subtask groups track every in-flight route,
+  // not just the latest; the singleton above stays for correction folding.
+  const activeRoutesRef = useRef(new Map<string, ActiveRoute>());
   // Main-chat data layer bookkeeping: snapshot is safe to overwrite only
   // after the local copy loaded (or seeded from memory); the default
   // expert owns the server data thread; one watcher per restored entry.
@@ -2334,6 +2354,7 @@ function ThreadScreenInner({
       correction?: boolean;
       queueId?: string;
       entryId?: string;
+      parallel?: boolean;
     },
   ): Promise<void> => {
     const sentAt = at ?? stampSend();
@@ -2367,10 +2388,14 @@ function ThreadScreenInner({
     // Serialize: a retry/handoff path must never run two routed turns at
     // once (they would overwrite each other's cancel/HITL refs). Queued
     // follow-ups therefore execute strictly in send order.
-    const run = routeChainRef.current.then(() =>
-      routeAndSendInner(text, attachments, sentAt, { ...opts, entryId }),
-    );
-    routeChainRef.current = run.catch(() => undefined);
+    // Fork extension: a subtask group runs its members in parallel; the
+    // chain still waits for the whole group before the next message.
+    const run = opts?.parallel
+      ? routeAndSendInner(text, attachments, sentAt, { ...opts, entryId })
+      : routeChainRef.current.then(() =>
+          routeAndSendInner(text, attachments, sentAt, { ...opts, entryId }),
+        );
+    routeChainRef.current = Promise.allSettled([routeChainRef.current, run]).then(() => undefined);
     return run;
   };
   const routeAndSendInner = async (
@@ -2393,6 +2418,7 @@ function ThreadScreenInner({
       entryId,
     };
     activeRouteRef.current = active;
+    activeRoutesRef.current.set(entryId, active);
     if (!baseUrl || !user) {
       activeRouteRef.current = null;
       lastFailedRouteRef.current = {
@@ -2474,8 +2500,91 @@ function ThreadScreenInner({
           transcript: mainTranscriptRef.current,
           hasAttachments: (attachments?.length ?? 0) > 0,
           pinned: opts?.pinned ?? null,
+          corrections: scope
+            ? parseCorrections(await readDataCache<unknown>(scope, 'routing-corrections'))
+            : [],
         },
       );
+      // Fork extension: proactive assignment. No existing expert fits
+      // and the classifier suggests a new one — ask before falling back.
+      // Declining (or a create failure) keeps the default expert; a
+      // decline is remembered so the same domain is not re-offered.
+      let routedTarget = target;
+      if (
+        !active.cancelled &&
+        target.suggestedExpert &&
+        scope &&
+        shouldOfferNewExpert({
+          suggested: target.suggestedExpert,
+          confidence: target.confidence ?? null,
+          declined: parseDeclinedSuggestions(
+            await readDataCache<unknown>(scope, 'declined-expert-suggestions'),
+          ),
+          now: Date.now(),
+          message: text,
+        })
+      ) {
+        const suggestion = target.suggestedExpert;
+        const accepted = await new Promise<boolean>(resolve => {
+          Alert.alert(
+            stringsRef.current.mainChat.newExpertTitle(suggestion.name),
+            stringsRef.current.mainChat.newExpertBody(
+              suggestion.description ? `${suggestion.description}。` : '',
+            ),
+            [
+              {
+                text: stringsRef.current.mainChat.newExpertDecline,
+                style: 'cancel',
+                onPress: () => resolve(false),
+              },
+              {
+                text: stringsRef.current.mainChat.newExpertCreate,
+                onPress: () => resolve(true),
+              },
+            ],
+            { cancelable: false },
+          );
+        });
+        if (accepted && !active.cancelled) {
+          try {
+            const api = new AgentsApi(httpClientRef.current);
+            const created = await api.create(buildExpertCreateBody(suggestion));
+            await api.start(created.agent_id).catch(() => undefined);
+            invalidateAgentsCache();
+            const thread = await new ThreadsApi(httpClientRef.current).create(created.agent_id);
+            routedTarget = {
+              expert: created,
+              threadId: thread.thread_id,
+              threadTitle: '',
+              reused: false,
+              reason: stringsRef.current.mainChat.newExpertCreatedReason(suggestion.name),
+              suggestedExpert: null,
+              confidence: target.confidence ?? null,
+            };
+            setCreatedSuggestions(prev => new Set(prev).add(suggestion.name));
+          } catch {
+            routedTarget = {
+              ...target,
+              reason: stringsRef.current.mainChat.expertCreateFailed,
+              suggestedExpert: null,
+            };
+          }
+        } else if (!accepted) {
+          const declined = parseDeclinedSuggestions(
+            await readDataCache<unknown>(scope, 'declined-expert-suggestions'),
+          );
+          void writeDataCache(
+            scope,
+            'declined-expert-suggestions',
+            serializeDeclinedSuggestions(recordDecline(declined, suggestion, Date.now())),
+          );
+          routedTarget = {
+            ...target,
+            reason: stringsRef.current.mainChat.newExpertDeclinedReason,
+            suggestedExpert: null,
+          };
+        }
+      }
       if (active.cancelled) {
         const waiting = mainTranscriptRef.current.find(row => row.id === entryId);
         if (waiting) {
@@ -2505,10 +2614,10 @@ function ThreadScreenInner({
       // longer fold into it and instead queues pinned to this thread.
       active.phase = 'running';
       const pinned: PinnedRoute = {
-        agentId: target.expert.agent_id,
-        agentName: target.expert.name,
-        threadId: target.threadId,
-        threadTitle: target.threadTitle,
+        agentId: routedTarget.expert.agent_id,
+        agentName: routedTarget.expert.name,
+        threadId: routedTarget.threadId,
+        threadTitle: routedTarget.threadTitle,
       };
       active.pinned = pinned;
       lastPinnedRef.current = pinned;
@@ -2518,12 +2627,16 @@ function ThreadScreenInner({
       dispatchQueue({ type: 'pinCorrections', correctsId: 'active', pinned });
       const mergedText = mergeCorrectionText(text, active.corrections);
       const isCorrection = opts?.correction === true || active.corrections.length > 0;
-      routedRef.current = { agentId: target.expert.agent_id, threadId: target.threadId, entryId };
+      routedRef.current = {
+        agentId: routedTarget.expert.agent_id,
+        threadId: routedTarget.threadId,
+        entryId,
+      };
       const executor = {
-        name: target.expert.name,
-        iconName: target.expert.icon_name,
-        iconUrl: target.expert.icon_url,
-        color: target.expert.color,
+        name: routedTarget.expert.name,
+        iconName: routedTarget.expert.icon_name,
+        iconUrl: routedTarget.expert.icon_url,
+        color: routedTarget.expert.color,
       };
       mainExecutorRef.current = executor;
       setMainExecutor(executor);
@@ -2535,34 +2648,34 @@ function ThreadScreenInner({
         at,
         userText: [text, ...active.corrections].join('\n'),
         correction: isCorrection,
-        agentId: target.expert.agent_id,
-        agentName: target.expert.name,
-        iconName: target.expert.icon_name,
-        iconUrl: target.expert.icon_url,
-        color: target.expert.color,
-        threadId: target.threadId,
-        threadTitle: target.threadTitle,
-        reused: target.reused,
+        agentId: routedTarget.expert.agent_id,
+        agentName: routedTarget.expert.name,
+        iconName: routedTarget.expert.icon_name,
+        iconUrl: routedTarget.expert.icon_url,
+        color: routedTarget.expert.color,
+        threadId: routedTarget.threadId,
+        threadTitle: routedTarget.threadTitle,
+        reused: routedTarget.reused,
         assistantText: '',
         status: 'running',
-        suggestedExpert: target.suggestedExpert,
-        routeReason: target.reason,
+        suggestedExpert: routedTarget.suggestedExpert,
+        routeReason: routedTarget.reason,
         attachments,
       });
       dispatch({
         type: 'routeNotice',
         entryId,
-        agentId: target.expert.agent_id,
-        agentName: target.expert.name,
-        iconName: target.expert.icon_name,
-        iconUrl: target.expert.icon_url,
-        color: target.expert.color,
-        threadId: target.threadId,
-        threadTitle: target.threadTitle,
-        reused: target.reused,
-        suggestedExpert: target.suggestedExpert,
+        agentId: routedTarget.expert.agent_id,
+        agentName: routedTarget.expert.name,
+        iconName: routedTarget.expert.icon_name,
+        iconUrl: routedTarget.expert.icon_url,
+        color: routedTarget.expert.color,
+        threadId: routedTarget.threadId,
+        threadTitle: routedTarget.threadTitle,
+        reused: routedTarget.reused,
+        suggestedExpert: routedTarget.suggestedExpert,
         correction: isCorrection,
-        routeReason: target.reason,
+        routeReason: routedTarget.reason,
         at,
       });
       setMainRouting(false);
@@ -2597,17 +2710,20 @@ function ThreadScreenInner({
             input: call.input,
             summary: card.summary,
             detail: card.detail,
-            threadId: mainThreadId ?? target.threadId,
-            agentId: target.expert.agent_id,
+            threadId: mainThreadId ?? routedTarget.threadId,
+            agentId: routedTarget.expert.agent_id,
           });
           if (!approved) {
+            recordDeviceCall(call.tool, false, stringsRef.current.deviceTools.cancelled);
             return { ok: false, error: stringsRef.current.deviceTools.cancelled };
           }
         }
         if (active.cancelled) {
           return { ok: false, error: stringsRef.current.deviceTools.cancelled };
         }
-        return dispatchDeviceTool(deviceToolList, call.tool, call.input);
+        const outcome = await dispatchDeviceTool(deviceToolList, call.tool, call.input);
+        recordDeviceCall(call.tool, outcome.ok, outcome.ok ? undefined : outcome.error);
+        return outcome;
       };
       let forwardedText = mergedText;
       if (deviceToolList.length > 0) {
@@ -2634,8 +2750,8 @@ function ThreadScreenInner({
           awaitTurnEnd: true,
           baseUrl,
           token: () => tokenRef.current,
-          agentId: target.expert.agent_id,
-          threadId: target.threadId,
+          agentId: routedTarget.expert.agent_id,
+          threadId: routedTarget.threadId,
           text: roundText,
           attachments: withAttachments ? attachments : undefined,
           turnFields: { ...turnOptionsRef.current },
@@ -2741,18 +2857,18 @@ function ThreadScreenInner({
         at,
         userText: [text, ...active.corrections].join('\n'),
         correction: isCorrection,
-        agentId: target.expert.agent_id,
-        agentName: target.expert.name,
-        iconName: target.expert.icon_name,
-        iconUrl: target.expert.icon_url,
-        color: target.expert.color,
-        threadId: target.threadId,
-        threadTitle: result.threadTitle?.trim() || target.threadTitle || text.slice(0, 40),
-        reused: target.reused,
+        agentId: routedTarget.expert.agent_id,
+        agentName: routedTarget.expert.name,
+        iconName: routedTarget.expert.icon_name,
+        iconUrl: routedTarget.expert.icon_url,
+        color: routedTarget.expert.color,
+        threadId: routedTarget.threadId,
+        threadTitle: result.threadTitle?.trim() || routedTarget.threadTitle || text.slice(0, 40),
+        reused: routedTarget.reused,
         assistantText: finalAssistantText,
         status: result.hitlPaused ? 'waiting' : result.failed && !result.text ? 'failed' : 'done',
-        suggestedExpert: target.suggestedExpert,
-        routeReason: target.reason,
+        suggestedExpert: routedTarget.suggestedExpert,
+        routeReason: routedTarget.reason,
         // Keep attachments on the settled entry: without them the bubble
         // loses its files on return/restart and retry sends text only.
         attachments,
@@ -2777,7 +2893,7 @@ function ThreadScreenInner({
         // belongs there — never on the expert's thread, focused or
         // not. Baseline one acked reply in case no drawer row exists
         // for the thread yet.
-        ackRoutedReplyRead(target.expert.agent_id, target.threadId);
+        ackRoutedReplyRead(routedTarget.expert.agent_id, routedTarget.threadId);
       }
       persistMainStateRef.current();
       if (result.cancelled) {
@@ -2827,10 +2943,11 @@ function ThreadScreenInner({
         retryAttachments: attachments,
       });
     } finally {
+      activeRoutesRef.current.delete(entryId);
       if (activeRouteRef.current === active) {
-        activeRouteRef.current = null;
+        activeRouteRef.current = [...activeRoutesRef.current.values()].at(-1) ?? null;
       }
-      setMainRouting(false);
+      if (activeRoutesRef.current.size === 0) setMainRouting(false);
     }
   };
   useEffect(() => {
@@ -2912,6 +3029,7 @@ function ThreadScreenInner({
       at?: number;
       skipUserBubble?: boolean;
       entryId?: string;
+      parallel?: boolean;
     },
   ) => {
     instantScrollRef.current = false;
@@ -2976,6 +3094,17 @@ function ThreadScreenInner({
       dispatch({ type: 'userSend', entryId: active.entryId, text, at: stampSend() });
       askPermissionInContext();
       return true;
+    }
+    // Fork extension: explicit multi-task messages split into parallel
+    // subtasks (conservative splitter; uncertain shapes stay one message).
+    if (mainChat && !correction && !attachments?.length && !chat.busy) {
+      const subtasks = splitSubtasks(text);
+      if (subtasks) {
+        for (const subtask of subtasks) {
+          sendNow(subtask, undefined, { parallel: true });
+        }
+        return true;
+      }
     }
     // Busy reply or dead link: park it in the queue (persisted per
     // thread) and drain in order once idle — never lost, never sent
@@ -3061,6 +3190,105 @@ function ThreadScreenInner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queue, chat.busy]);
 
+  // Fork extension: state self-healing. Entries are the source of truth;
+  // a lost frame must never strand the queue/busy/routing flags forever.
+  const lastMainActivityRef = useRef(0);
+  useEffect(() => {
+    lastMainActivityRef.current = Date.now();
+  }, [queue, chat.busy, mainRouting]);
+  useEffect(() => {
+    if (!mainChat) return undefined;
+    const timer = setInterval(() => {
+      const diagnosis = diagnoseMainChatHealth({
+        entries: mainTranscriptRef.current,
+        turnOpen: queue.turnOpen,
+        held: queue.held,
+        busy: chat.busy,
+        routing: mainRouting,
+        hasActiveRoute: activeRoutesRef.current.size > 0,
+        now: Date.now(),
+        lastActivityAt: lastMainActivityRef.current,
+        queuedCount: queue.items.length,
+      });
+      if (diagnosis.releaseTurn) dispatchQueue({ type: 'turnSettled' });
+      if (diagnosis.releaseHeld) dispatchQueue({ type: 'resume' });
+      if (diagnosis.failRouting) setMainRouting(false);
+      if (diagnosis.resetBusy) {
+        dispatch({
+          type: 'historyLoaded',
+          threadId: existingThreadId ?? threadRef.current ?? 'main-chat-local',
+          turns: mainChatEntriesToTurns(mainTranscriptRef.current),
+          hitl: null,
+          turnActive: false,
+        });
+      }
+    }, 10_000);
+    return () => clearInterval(timer);
+    // queue/chat/mainRouting are read fresh via closure each render;
+    // the interval re-arms when they change, which is the activity signal.
+  }, [mainChat, queue, chat.busy, mainRouting, dispatch, existingThreadId]);
+
+  // Fork extension: long-press a route chip to reassign that message to
+  // another expert. The choice is learned (routing-corrections) so
+  // similar messages route there directly next time.
+  const reassignEntry = (entryId: string | undefined) => {
+    if (!mainChat || !user || !entryId) return;
+    const entry = mainTranscriptRef.current.find(row => row.id === entryId);
+    if (!entry) return;
+    void (async () => {
+      const agents = await fetchAgents(httpClientRef.current, user).catch(() => []);
+      const others = agents.filter(agent => agent.agent_id !== entry.agentId).slice(0, 8);
+      if (others.length === 0) return;
+      Alert.alert(stringsRef.current.mainChat.reassign, entry.userText.slice(0, 80), [
+        ...others.map(agent => ({
+          text: stringsRef.current.mainChat.reassignTo(agent.name),
+          onPress: () => {
+            void (async () => {
+              const scope = cacheScope(baseUrl, user.id);
+              if (scope) {
+                const existing = parseCorrections(
+                  await readDataCache<unknown>(scope, 'routing-corrections'),
+                );
+                void writeDataCache(
+                  scope,
+                  'routing-corrections',
+                  serializeCorrections(
+                    mergeCorrections(
+                      existing,
+                      makeCorrection(entry.userText, agent.agent_id, agent.name, Date.now()),
+                    ),
+                  ),
+                );
+              }
+              const thread = await new ThreadsApi(httpClientRef.current)
+                .create(agent.agent_id)
+                .catch(() => null);
+              if (!thread) return;
+              const pinned: PinnedRoute = {
+                agentId: agent.agent_id,
+                agentName: agent.name,
+                threadId: thread.thread_id,
+                threadTitle: '',
+              };
+              if (chatRef.current.busy) {
+                dispatchQueue({
+                  type: 'enqueue',
+                  text: entry.userText,
+                  at: Date.now(),
+                  correction: true,
+                  pinned,
+                });
+              } else {
+                sendNow(entry.userText, undefined, { correction: true, pinned });
+              }
+            })();
+          },
+        })),
+        { text: stringsRef.current.common.cancel, style: 'cancel' as const },
+      ]);
+    })();
+  };
+
   const stop = () => {
     if (chatRef.current.stopRequested) {
       return;
@@ -3076,6 +3304,9 @@ function ThreadScreenInner({
       // its place and drains once this turn settles.
       if (activeRouteRef.current) {
         activeRouteRef.current.cancelled = true;
+      }
+      for (const route of activeRoutesRef.current.values()) {
+        route.cancelled = true;
       }
       routedCancelRef.current?.();
       const routed = routedRef.current;
@@ -3956,6 +4187,8 @@ function ThreadScreenInner({
               }，${strings.mainChat.openThread}`}
               testID={`main-chat-route-${item.agentId}`}
               style={styles.routeRow}
+              onLongPress={() => reassignEntry(item.entryId)}
+              accessibilityHint={strings.mainChat.reassignHint}
               onPress={() => {
                 haptics.selection();
                 router.push({

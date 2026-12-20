@@ -51,9 +51,10 @@ export interface SemanticExpertScore {
 }
 
 /**
- * Ranks experts by embedding similarity. An expert's score is the better of
- * its profile similarity and its best conversation similarity (discounted:
- * having once discussed a topic is weaker evidence than the remit itself).
+ * Ranks experts by embedding similarity of the PROFILE only
+ * (expert-first principle, Wilson 2026-12-20): a similar old conversation
+ * under the wrong expert must not steal the task. Thread similarities are
+ * carried along solely to pick a reuse thread inside the chosen expert.
  */
 export function rankSemanticExperts(
   messageVector: EmbeddingVector,
@@ -76,17 +77,9 @@ export function rankSemanticExperts(
           score: cosineSimilarity(messageVector, thread.vector as EmbeddingVector),
         }))
         .sort((a, b) => b.score - a.score);
-      const bestThread = threads[0]?.score ?? 0;
-      const secondThread = threads[1]?.score ?? 0;
-      // Agreement bonus: profile and conversations pointing the same way
-      // (or two conversations) is stronger than either alone — the max
-      // threw that corroboration away.
-      const agreement =
-        Math.min(Math.max(profileScore, 0), Math.max(bestThread, 0)) * 0.03 +
-        (secondThread > 0.6 ? 0.01 : 0);
       return {
         agentId: expert.agentId,
-        score: Math.min(0.99, Math.max(profileScore, bestThread * 0.97) + agreement),
+        score: Math.min(0.99, Math.max(0, profileScore)),
         profileScore,
         threads,
       };

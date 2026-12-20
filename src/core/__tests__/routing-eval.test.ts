@@ -234,3 +234,43 @@ describe('routing eval set', () => {
     expect(prompt).toContain('"agent_id":"main"');
   });
 });
+
+describe('expert-first principle (Wilson 2026-12-20)', () => {
+  it('a similar old thread under the wrong expert cannot steal the task', () => {
+    // A once discussed the exact topic; B owns the remit. B must win,
+    // and reuse (if any) happens only inside B.
+    const experts: RouteCandidateExpert[] = [
+      { agentId: 'main', name: '通用助手', description: '日常问答', threads: [] },
+      {
+        agentId: 'chatty',
+        name: '闲聊伙伴',
+        description: '陪聊、讲故事、日常闲谈',
+        topics: ['闲聊', '故事'],
+        threads: [
+          {
+            threadId: 't-chatty-1',
+            title: '本周提交记录汇总',
+            summary: '统计各仓库提交记录与合并请求流水线',
+            keywords: ['提交记录', '合并请求', '流水线'],
+          },
+        ],
+      },
+      {
+        agentId: 'gitlab',
+        name: 'GitLab',
+        description: '代码仓库、提交记录、流水线与合并请求管理',
+        topics: ['提交记录', '流水线', '合并请求'],
+        threads: [],
+      },
+    ];
+    const decision = heuristicRoute('查一下本周提交记录和流水线状态', experts, 'main');
+    expect(decision.agentId).toBe('gitlab');
+    expect(decision.threadId).toBeNull();
+  });
+
+  it('router prompt states expert-first, then thread', () => {
+    const prompt = buildRouterPrompt('查提交记录', roster, [], 'main');
+    expect(prompt).toContain('先匹配专家、再匹配会话');
+    expect(prompt).toContain('跨专家复用会话禁止');
+  });
+});

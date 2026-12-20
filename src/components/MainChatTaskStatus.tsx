@@ -1,17 +1,27 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanimated';
 
 import { useI18n } from '@/i18n/I18nProvider';
-import { Check, CirclePause } from '@/platform/icons';
-import { continuousCorners, layout, radius, typeScale, useTokens } from '@/theme';
-import { mainTaskStatus, taskElapsedLabel, type MainTaskStepState } from '@/utils/main-task-status';
 import { GlassSurface } from '@/platform/glass';
+import { Check, CirclePause } from '@/platform/icons';
+import { layout, typeScale, useTokens } from '@/theme';
+import {
+  advancePhaseTimer,
+  createTaskPhaseTimer,
+  mainTaskStatus,
+  TASK_FINISH_LINGER_MS,
+  taskPhaseTimerView,
+  type MainTaskStepState,
+} from '@/utils/main-task-status';
 
 /**
  * The current main-chat task as visible steps — assign, execute, finish —
- * Muse-style, with the queue behind it and elapsed time. One message is
- * one routed task; the card names its stage instead of leaving the user
+ * Muse-style, in a centred glass capsule sized to its content. Each step
+ * carries its own elapsed time underneath (ticking while it runs, frozen
+ * once it ends); when the reply lands the capsule shows every step done
+ * with the total for a short linger, then hides. One message is one
+ * routed task; the capsule names its stage instead of leaving the user
  * to guess from a spinner. Hidden when idle with an empty queue.
  */
 export function MainChatTaskStatus({
@@ -30,78 +40,127 @@ export function MainChatTaskStatus({
   const t = useTokens();
   const { t: strings } = useI18n();
   const reduceMotion = useReducedMotion();
+  const { width } = useWindowDimensions();
   const status = mainTaskStatus({ routing, busy, waiting, queued, held });
-  const [now, setNow] = useState(() => Date.now());
-  const [startedAt, setStartedAt] = useState<number | null>(null);
-  const active = routing || busy || waiting;
+  const phase = status.phase;
+  // Starts empty; the phase effect below stamps the first observation
+  // (including a task already running on mount) on mount.
+  const [clock, setClock] = useState(() => ({ now: 0, timer: createTaskPhaseTimer() }));
+  const { now, timer } = clock;
 
+  // The timer is driven purely by observed phase changes; the props
+  // carry no timestamps, so this component is the clock's only source.
+  // Stamping the transition is synchronising with that external clock,
+  // which is the effect's job here.
   useEffect(() => {
-    if (!active) {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- phase-transition timestamp
+    setClock(prev => {
+      const at = Date.now();
+      return { now: at, timer: advancePhaseTimer(prev.timer, phase, at) };
+    });
+  }, [phase]);
+
+  const running = timer.phase !== null;
+  useEffect(() => {
+    if (!running) {
       return;
     }
-    const start = Date.now();
-    const timer = setInterval(() => {
-      setStartedAt(prev => prev ?? start);
-      setNow(Date.now());
+    const interval = setInterval(() => {
+      setClock(prev => ({ ...prev, now: Date.now() }));
     }, 1000);
     return () => {
-      clearInterval(timer);
-      setStartedAt(null);
+      clearInterval(interval);
     };
-  }, [active]);
+  }, [running]);
 
-  if (!status.visible) {
+  // After the finish linger runs out, re-render once so the capsule
+  // hides even though no prop changed.
+  const finishedAt = timer.finishedAt;
+  useEffect(() => {
+    if (finishedAt === null || running) {
+      return;
+    }
+    const remaining = finishedAt + TASK_FINISH_LINGER_MS - Date.now();
+    if (remaining <= 0) {
+      return;
+    }
+    const timeout = setTimeout(() => {
+      setClock(prev => ({ ...prev, now: Date.now() }));
+    }, remaining);
+    return () => {
+      clearTimeout(timeout);
+    };
+  }, [finishedAt, running]);
+
+  const view = taskPhaseTimerView(timer, now);
+  if (!status.visible && !view.shouldShow) {
     return null;
   }
+  // Past the linger the capsule can still be up for the queue alone;
+  // then the finished task's times no longer belong on it.
+  const showTimer = view.shouldShow;
+  const completed = view.completed && showTimer;
+  const stepState = (state: MainTaskStepState): MainTaskStepState => (completed ? 'done' : state);
 
-  const step = (state: MainTaskStepState, label: string) => (
+  const step = (state: MainTaskStepState, label: string, elapsed: string) => (
     <View style={styles.step}>
-      <View
-        style={[
-          styles.stepMark,
-          {
-            backgroundColor:
-              state === 'done'
-                ? t.success
-                : state === 'waiting'
-                  ? t.danger
-                  : state === 'active'
-                    ? t.accentSoft
-                    : t.surface,
-          },
-        ]}
-      >
-        {state === 'done' ? (
-          <Check size={11} color={t.textInverse} />
-        ) : state === 'waiting' ? (
-          <CirclePause size={12} color={t.textInverse} />
-        ) : state === 'active' ? (
-          <ActivityIndicator size="small" color={t.accent} style={styles.spinner} />
-        ) : (
-          <View style={[styles.pendingDot, { backgroundColor: t.textSecondary }]} />
-        )}
+      <View style={styles.stepHead}>
+        <View
+          style={[
+            styles.stepMark,
+            {
+              backgroundColor:
+                state === 'done'
+                  ? t.success
+                  : state === 'waiting'
+                    ? t.danger
+                    : state === 'active'
+                      ? t.accentSoft
+                      : t.surface,
+            },
+          ]}
+        >
+          {state === 'done' ? (
+            <Check size={11} color={t.textInverse} />
+          ) : state === 'waiting' ? (
+            <CirclePause size={12} color={t.textInverse} />
+          ) : state === 'active' ? (
+            <ActivityIndicator size="small" color={t.accent} style={styles.spinner} />
+          ) : (
+            <View style={[styles.pendingDot, { backgroundColor: t.textSecondary }]} />
+          )}
+        </View>
+        <Text
+          style={[
+            styles.stepLabel,
+            {
+              color: state === 'pending' ? t.textSecondary : t.textPrimary,
+              fontWeight: state === 'active' || state === 'waiting' ? '600' : '400',
+            },
+          ]}
+          numberOfLines={1}
+        >
+          {label}
+        </Text>
       </View>
       <Text
         style={[
-          styles.stepLabel,
-          {
-            color: state === 'pending' ? t.textSecondary : t.textPrimary,
-            fontWeight: state === 'active' || state === 'waiting' ? '600' : '400',
-          },
+          styles.stepElapsed,
+          { color: state === 'active' || state === 'waiting' ? t.textPrimary : t.textSecondary },
         ]}
         numberOfLines={1}
       >
-        {label}
+        {elapsed}
       </Text>
     </View>
   );
 
-  // No executor name at the end: the conversation's route chip already
-  // names the expert; repeating it here only added noise.
+  // No executor name: the conversation's route chip already names the
+  // expert; repeating it here only added noise.
   const trailing = [
+    showTimer && view.totalLabel !== null ? strings.mainChat.taskTotal(view.totalLabel) : null,
     queued > 0 ? strings.mainChat.taskQueued(queued) : null,
     held ? strings.mainChat.taskHeld : null,
-    startedAt !== null && (routing || busy || waiting) ? taskElapsedLabel(startedAt, now) : null,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -112,30 +171,44 @@ export function MainChatTaskStatus({
       entering={reduceMotion ? undefined : FadeIn.duration(180)}
       exiting={reduceMotion ? undefined : FadeOut.duration(140)}
       accessibilityLabel={[
-        status.phase === 'assign'
-          ? strings.mainChat.routing
-          : status.phase === 'execute'
-            ? strings.mainChat.taskExecute
-            : status.phase === 'waiting'
-              ? strings.mainChat.statusWaitingGeneric
-              : null,
+        completed
+          ? strings.mainChat.taskFinish
+          : phase === 'assign'
+            ? strings.mainChat.routing
+            : phase === 'execute'
+              ? strings.mainChat.taskExecute
+              : phase === 'waiting'
+                ? strings.mainChat.statusWaitingGeneric
+                : null,
         trailing || null,
       ]
         .filter(Boolean)
         .join(' · ')}
-      style={styles.cardWrap}
+      style={[styles.capsuleWrap, { maxWidth: Math.min(420, width * 0.92) }]}
     >
       <GlassSurface
         glassStyle="regular"
-        style={[styles.card, { borderColor: t.borderSubtle }]}
+        style={[styles.capsule, { borderColor: t.borderSubtle }]}
         fallbackStyle={{ borderColor: t.borderSubtle }}
       >
         <View style={styles.steps}>
-          {step(status.assign, strings.mainChat.taskAssign)}
+          {step(
+            stepState(status.assign),
+            strings.mainChat.taskAssign,
+            showTimer ? view.assignLabel : '--',
+          )}
           <View style={[styles.connector, { backgroundColor: t.borderSubtle }]} />
-          {step(status.execute, strings.mainChat.taskExecute)}
+          {step(
+            stepState(status.execute),
+            strings.mainChat.taskExecute,
+            showTimer ? view.executeLabel : '--',
+          )}
           <View style={[styles.connector, { backgroundColor: t.borderSubtle }]} />
-          {step(status.finish, strings.mainChat.taskFinish)}
+          {step(
+            stepState(status.finish),
+            strings.mainChat.taskFinish,
+            showTimer ? view.finishLabel : '--',
+          )}
         </View>
         {trailing ? (
           <Text style={[styles.trailing, { color: t.textSecondary }]} numberOfLines={1}>
@@ -148,27 +221,31 @@ export function MainChatTaskStatus({
 }
 
 const styles = StyleSheet.create({
-  cardWrap: {
+  capsuleWrap: {
+    alignSelf: 'center',
     marginHorizontal: layout.screenMargin,
     marginTop: 8,
   },
-  card: {
+  capsule: {
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: radius.card,
-    ...continuousCorners,
-    paddingHorizontal: 12,
+    borderRadius: 999,
+    paddingHorizontal: 16,
     paddingVertical: 8,
-    flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 2,
   },
   steps: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 8,
     flexShrink: 1,
   },
   step: {
+    alignItems: 'center',
+    gap: 1,
+    flexShrink: 1,
+  },
+  stepHead: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
@@ -193,13 +270,22 @@ const styles = StyleSheet.create({
   stepLabel: {
     ...typeScale.footnote,
   },
+  stepElapsed: {
+    ...typeScale.caption2,
+    fontVariant: ['tabular-nums'],
+    textAlign: 'center',
+  },
   connector: {
     width: 14,
     height: StyleSheet.hairlineWidth,
+    // Centre on the step head row (18pt mark), not the whole column.
+    marginTop: 9,
+    flexShrink: 1,
   },
   trailing: {
-    ...typeScale.footnote,
-    flex: 1,
-    textAlign: 'right',
+    ...typeScale.caption1,
+    fontVariant: ['tabular-nums'],
+    textAlign: 'center',
+    maxWidth: '100%',
   },
 });

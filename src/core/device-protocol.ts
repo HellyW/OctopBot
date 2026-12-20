@@ -44,6 +44,14 @@ export function localDeviceProtocolEnabled(): boolean {
   return !serverPresenceSeen;
 }
 
+/**
+ * Fork extension: read-only presence probe for the Connect apps
+ * self-check panel. Not reactive — callers re-read on render.
+ */
+export function serverDevicePresenceSeen(): boolean {
+  return serverPresenceSeen;
+}
+
 /** Test hook. */
 export function resetServerDevicePresenceForTests(): void {
   serverPresenceSeen = false;

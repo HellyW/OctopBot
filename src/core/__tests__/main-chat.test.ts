@@ -42,6 +42,7 @@ const experts: RouteCandidateExpert[] = [
     agentId: 'coder',
     name: '代码专家',
     description: '写代码、查 bug、做 code review',
+    topics: ['崩溃', '登录页'],
     threads: [
       { threadId: 'thr_code1', title: '修复登录页崩溃 bug' },
       { threadId: 'thr_code2', title: 'React 性能优化' },
@@ -824,9 +825,9 @@ describe('strict routing (宁可兜底不要错分)', () => {
     {
       agentId: 'nas',
       name: 'NAS 管家',
-      description: '家庭服务器维护',
-      capabilities: ['Docker 容器巡检', '存储池与硬盘健康'],
-      topics: ['docker', '容器', '存储池', '硬盘'],
+      description: '家庭服务器维护：存储、容器、挂载与备份',
+      capabilities: ['Docker 容器巡检', '存储池与硬盘健康', 'OpenList 挂载维护'],
+      topics: ['docker', '容器', '存储池', '硬盘', '挂载'],
       threads: [
         {
           threadId: 't-nas-1',
@@ -861,6 +862,7 @@ describe('strict routing (宁可兜底不要错分)', () => {
       agentId: 'coder',
       name: '代码专家',
       description: '写代码、查 bug、做 code review',
+      topics: ['崩溃', '登录页'],
       threads: [{ threadId: 't-code', title: '修复登录页崩溃 bug', summary: '登录页打开就崩溃' }],
     },
   ];

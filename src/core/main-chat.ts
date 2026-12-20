@@ -170,6 +170,7 @@ export function buildRouterPrompt(
     '根据下面的专家名单（职责 description、能力 capabilities、常处理的话题 topics）和他们已有的对话（标题、摘要 summary、关键词），把新消息分配给最合适的一位专家。判断顺序：先看消息要办的事属于谁的职责/能力，再看话题；历史对话只是辅助证据，某专家聊过沾边的话题不等于这件事归他管。',
     '分配原则：有明确归属就分配给对应专家，不要因为消息没有复述专家名或平台名就兜底。专家名、职责、能力、话题、recent_conversations（该专家最近实际处理过的会话标题）共同界定其管辖范围：某专家名或职责指向某个系统/平台/数据源时，查询该领域的数据、记录、状态、历史，或执行该领域的操作，都归他管，哪怕消息只说事情本身、没提系统名。recent_conversations 只作管辖证据，不是可复用对话，绝不能把其中标题当 thread_id。',
     '只有以下情况才选 is_default 为 true 的默认专家（thread_id 填 null）：日常通用问题、信号太弱看不出归属、几位专家确实难分高下、或没有任何专家管这件事。只是个别词重叠不构成归属；但领域归属明确时也不要以“没把握”为由兜底，confidence 填真实把握即可。',
+    '先匹配专家、再匹配会话：专家选择只看职责/能力/话题的管辖范围；某专家处理过类似会话不能成为把任务转给他的理由。选定专家后，才在该专家自己的对话里决定是否复用；跨专家复用会话禁止。',
     '复用对话的门槛更高：只有新消息与某条已有对话是同一件具体的事（同一对象/任务/问题的延续）才填它的 thread_id；只是同一大领域、同一类问题，必须 thread_id 填 null 新开对话。',
     '最近上下文只在新消息明显是追问/延续（指代刚才的对象、接着上一步）时才参考；新消息是新话题时完全忽略最近上下文，不要因为上一条分给了谁就继续分给谁。',
     '判定程序（在心里完成，不要输出过程）：1) 先识别消息要办的事——对象、动作、数据来源/要操作的系统；2) 在名单里找管辖范围覆盖这件事的专家，按职责/能力/话题/recent_conversations 逐一对照，列出最像的两位；3) 两位之间比谁的管辖更具体（专管该系统/领域的胜过泛泛沾边）；4) 只有最像的一位也只是个别词重叠、或确实难分高下时，才选默认专家。默认专家是最后兜底，不是平局裁决者：领域归属清楚时选对应专家，哪怕把握只有 0.65-0.8。',
@@ -335,19 +336,21 @@ export function applyRouterConfidenceGate(
   const bestSpecialist = scored.find(row => row.expert.agentId !== defaultAgentId);
   const specialistRunnerUp =
     scored.filter(row => row.expert.agentId !== defaultAgentId)[1]?.score ?? 0;
-  const localCorroborates = (agentId: string): boolean =>
+  const localCorroborates = (agentId: string, allowSingleUnique = false): boolean =>
     bestSpecialist?.expert.agentId === agentId &&
-    bestSpecialist.score >= 0.5 &&
-    bestSpecialist.score - specialistRunnerUp >= 0.12 &&
+    bestSpecialist.score >= 0.42 &&
+    bestSpecialist.score - specialistRunnerUp >= 0.15 &&
     (bestSpecialist.matched.length >= 2 ||
-      (bestSpecialist.matched.length === 1 && isStrongToken(bestSpecialist.matched[0])));
+      (bestSpecialist.matched.length === 1 &&
+        (isStrongToken(bestSpecialist.matched[0]) ||
+          (allowSingleUnique && specialistRunnerUp < 0.15))));
   if (
     decision.agentId === defaultAgentId &&
     bestSpecialist &&
-    localCorroborates(bestSpecialist.expert.agentId) &&
-    bestSpecialist.score >= 1.0 &&
-    bestSpecialist.score - specialistRunnerUp >= 0.35 &&
-    bestSpecialist.matched.length >= 3
+    localCorroborates(bestSpecialist.expert.agentId, true) &&
+    bestSpecialist.score >= 0.42 &&
+    bestSpecialist.score - specialistRunnerUp >= 0.3 &&
+    (bestSpecialist.matched.length >= 2 || specialistRunnerUp < 0.15)
   ) {
     const similar = pickSimilarThread(message, bestSpecialist.expert.threads);
     return {
@@ -632,18 +635,17 @@ export function scoreHeuristicExperts(
   // expert mentions （挂载/积存金） is remit evidence; a token half the
   // roster mentions （数据/记录） is not. IDF-style weighting is what
   // separates the owner from experts that merely share vocabulary.
+  // Expert-first principle (Wilson 2026-12-20): match the expert by
+  // remit (name/description/capabilities/topics) FIRST; conversation
+  // reuse is chosen only inside the winning expert. Thread text must
+  // therefore never feed the expert score — a similar old conversation
+  // under the wrong expert cannot steal the task.
   const expertTexts = experts.map(expert =>
     [
       expert.name,
       expert.description ?? '',
       ...(expert.capabilities ?? []),
       ...(expert.topics ?? []),
-      ...(expert.recentConversationTitles ?? []),
-      ...expert.threads.flatMap(thread => [
-        thread.title,
-        thread.summary ?? '',
-        ...(thread.keywords ?? []),
-      ]),
     ].join(' '),
   );
   const df = new Map<string, number>();
@@ -655,11 +657,9 @@ export function scoreHeuristicExperts(
   const lowered = message.toLowerCase();
   return experts
     .map((expert, expertAt) => {
-      const profileRows = [
-        expert.description ?? '',
-        ...(expert.capabilities ?? []),
-        ...(expert.recentConversationTitles ?? []),
-      ].filter(Boolean);
+      const profileRows = [expert.description ?? '', ...(expert.capabilities ?? [])].filter(
+        Boolean,
+      );
       const profileScore = Math.max(
         textSimilarity(message, expert.name) * 0.9,
         ...profileRows.map(row =>
@@ -694,13 +694,9 @@ export function scoreHeuristicExperts(
             : 0;
       return {
         expert,
-        score:
-          profileScore +
-          topicScore * 0.35 +
-          (threadScores[0] ?? 0) * 0.9 +
-          (threadScores[1] ?? 0) * 0.1 +
-          uniqueBonus +
-          nameMention,
+        // Thread scores deliberately excluded (expert-first, above);
+        // bestThreadScore only picks a thread inside the chosen expert.
+        score: profileScore * 1.15 + topicScore * 0.6 + uniqueBonus * 1.4 + nameMention,
         matched,
         bestThreadScore: threadScores[0] ?? 0,
       };
@@ -709,8 +705,8 @@ export function scoreHeuristicExperts(
 }
 
 /** A non-default heuristic win must clear all three bars, else default. */
-export const HEURISTIC_EXPERT_THRESHOLD = 0.62;
-export const HEURISTIC_EXPERT_MARGIN = 0.18;
+export const HEURISTIC_EXPERT_THRESHOLD = 0.42;
+export const HEURISTIC_EXPERT_MARGIN = 0.15;
 
 /**
  * Deterministic fallback routing. Strict by design (宁可兜底不要错分):
@@ -734,7 +730,8 @@ export function heuristicRoute(
   const runnerUp = scored[1]?.score ?? 0;
   const strongEvidence =
     best !== undefined &&
-    (best.matched.length >= 2 || (best.matched.length === 1 && isStrongToken(best.matched[0])));
+    (best.matched.length >= 2 ||
+      (best.matched.length === 1 && (isStrongToken(best.matched[0]) || runnerUp < 0.15)));
   if (
     best &&
     best.expert.agentId !== defaultAgentId &&

@@ -106,6 +106,14 @@ XCODEBUILD_COMMON_ARGS=(
   VALIDATE_PRODUCT=NO
   ENABLE_PREVIEWS=NO
 )
+# Fork: dSYM generation is pure overhead for sideloaded daily builds
+# (crash logs cannot be symbolicated without it — accepted tradeoff,
+# Wilson 2026-12-20). CI sets OCTOPBOT_SKIP_DSYM=1; local/release
+# builds keep dSYMs by default.
+if [[ "${OCTOPBOT_SKIP_DSYM:-0}" == "1" ]]; then
+  XCODEBUILD_COMMON_ARGS+=(DEBUG_INFORMATION_FORMAT=dwarf)
+  echo "==> dSYM generation skipped (OCTOPBOT_SKIP_DSYM=1)"
+fi
 
 HAS_SIGNING=0
 if [[ -n "${IOS_EXPORT_OPTIONS_PLIST:-}" && -f "${IOS_EXPORT_OPTIONS_PLIST}" ]]; then

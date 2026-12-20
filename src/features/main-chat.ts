@@ -67,6 +67,8 @@ import {
   semanticRouteDecision,
   type SemanticExpertScore,
 } from '@/core/semantic-routing';
+// Fork extension: reassignment learning (expert-first corrections).
+import { bestCorrectionAgent, type RoutingCorrection } from '@/core/routing-corrections';
 import { readDurable, writeDurable } from '@/platform/durable-store';
 
 const MAIN_THREAD_KEY = 'main-chat.thread';
@@ -1021,6 +1023,7 @@ export interface RoutedTarget {
   reused: boolean;
   reason: string | null;
   suggestedExpert: import('@/core/main-chat').SuggestedExpert | null;
+  confidence?: number | null;
 }
 
 /**
@@ -1053,6 +1056,8 @@ export async function routeMainChatMessage(
      * expert no longer exists (falls through to normal routing).
      */
     pinned?: PinnedRoute | null;
+    /** Fork extension: past user reassignments, strongest routing signal. */
+    corrections?: readonly RoutingCorrection[];
   },
 ): Promise<RoutedTarget> {
   if (
@@ -1128,7 +1133,26 @@ export async function routeMainChatMessage(
     lastRouted ? [lastRouted.threadId] : [],
   );
   let decision: MainChatRouteDecision | null = null;
-  if (input.hasAttachments) {
+  // Fork extension: a past reassignment of a similar message outranks
+  // every automatic signal — the user already told us who owns this.
+  const corrected = input.corrections?.length
+    ? bestCorrectionAgent(input.corrections, input.message)
+    : null;
+  if (
+    corrected &&
+    corrected.agentId !== input.defaultExpert.agent_id &&
+    input.agents.some(agent => agent.agent_id === corrected.agentId) &&
+    !input.hasAttachments
+  ) {
+    decision = {
+      agentId: corrected.agentId,
+      threadId: null,
+      reason: '按你上次的改派',
+      confidence: Math.min(0.95, 0.7 + corrected.boost),
+      suggestedExpert: null,
+      source: 'heuristic',
+    };
+  } else if (input.hasAttachments) {
     decision = heuristicRoute(
       input.message,
       candidates.filter(candidate => candidate.agentId === input.defaultExpert.agent_id),
@@ -1221,6 +1245,7 @@ export async function routeMainChatMessage(
       reused: true,
       reason: decision.reason,
       suggestedExpert: decision.suggestedExpert ?? null,
+      confidence: decision.confidence ?? null,
     };
   }
   try {
@@ -1232,6 +1257,7 @@ export async function routeMainChatMessage(
       reused: false,
       reason: decision.reason,
       suggestedExpert: decision.suggestedExpert ?? null,
+      confidence: decision.confidence ?? null,
     };
   } catch (error) {
     // Chosen expert deleted/disabled mid-route: fall back to the default
@@ -1245,6 +1271,7 @@ export async function routeMainChatMessage(
       reused: false,
       reason: decision.reason,
       suggestedExpert: decision.suggestedExpert ?? null,
+      confidence: decision.confidence ?? null,
     };
   }
 }

@@ -1,8 +1,9 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import {
+  Activity,
   Bell,
   CalendarDays,
   ChevronRight,
@@ -18,13 +19,21 @@ import {
 } from '@/platform/icons';
 
 import { PressableHighlight } from '@/components/PressableHighlight';
+import { PressableScale } from '@/components/PressableScale';
+import { localDeviceProtocolEnabled, serverDevicePresenceSeen } from '@/core/device-protocol';
+import { formatDeviceToolCall } from '@/core/device-tool-summary';
+import { consentedDeviceTools, dispatchDeviceTool } from '@/core/device-tools';
 import { useCalendarSync } from '@/features/calendar-sync-context';
 import { useI18n } from '@/i18n/I18nProvider';
 import { haptics } from '@/platform/haptics';
 import { openAppSettings } from '@/platform/linking';
 import { useTabBarFootprint } from '@/platform/tab-bar';
 import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
+import { buildDeviceTools } from '@/platform/device-tools';
 import { telephony } from '@/platform/telephony';
+import { recordDeviceCall, useLastDeviceCall } from '@/store/device-call-log-store';
+import { useDeviceToolsStore } from '@/store/device-tools-store';
+import { useSessionSocketStore } from '@/store/session-socket-store';
 import {
   continuousCorners,
   layout,
@@ -105,6 +114,24 @@ function ConsentCard({
   );
 }
 
+/** One label/value line in the self-check status card. */
+function StatusRow({ label, value, testID }: { label: string; value: string; testID: string }) {
+  const tokens = useTokens();
+  return (
+    <View style={styles.statusRow} testID={testID}>
+      <Text style={[styles.statusLabel, { color: tokens.textSecondary }]}>{label}</Text>
+      <Text style={[styles.statusValue, { color: tokens.textPrimary }]}>{value}</Text>
+    </View>
+  );
+}
+
+/** Local wall-clock rendering; no Intl dependency (Hermes-safe). */
+function formatCallTime(at: number): string {
+  const date = new Date(at);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
 export function ConnectAppsScreen() {
   const tokens = useTokens();
   const { t: strings } = useI18n();
@@ -133,6 +160,83 @@ export function ConnectAppsScreen() {
     [setConsent],
   );
 
+  // Fork extension: self-check panel. Presence is a plain module flag (not
+  // reactive), so re-read it on a slow tick while this screen is mounted.
+  const socketStatus = useSessionSocketStore(s => s.status);
+  const lastCall = useLastDeviceCall();
+  const [, setPresenceTick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setPresenceTick(tick => tick + 1), 2000);
+    return () => clearInterval(timer);
+  }, []);
+  const consentedCount = useMemo(
+    () => consentedDeviceTools(buildDeviceTools(), consent).length,
+    [consent],
+  );
+  const socketLabel = {
+    idle: strings.connectApps.selfCheckSocketIdle,
+    connecting: strings.connectApps.selfCheckSocketConnecting,
+    open: strings.connectApps.selfCheckSocketOpen,
+    reconnecting: strings.connectApps.selfCheckSocketReconnecting,
+    closed: strings.connectApps.selfCheckSocketClosed,
+    unauthorized: strings.connectApps.selfCheckSocketUnauthorized,
+  }[socketStatus];
+
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<string | null>(null);
+
+  // One-tap test: clipboard.read through the exact formal local path —
+  // consent-filtered registry, enqueueLocal approval card (presented by
+  // the app-level banner, threadId null), then dispatchDeviceTool. The
+  // clipboard content itself is never shown or logged, only its length.
+  const runSelfTest = useCallback(async () => {
+    if (!consent.clipboard || testing) {
+      return;
+    }
+    haptics.selection();
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const tools = consentedDeviceTools(buildDeviceTools(), consent);
+      const tool = tools.find(candidate => candidate.name === 'clipboard.read');
+      if (!tool) {
+        const error = 'unknown device tool: clipboard.read';
+        recordDeviceCall('clipboard.read', false, error);
+        setTestResult(strings.connectApps.selfCheckFailed(error));
+        return;
+      }
+      if (tool.requiresConfirmation) {
+        const card = formatDeviceToolCall(tool.name, {}, strings.deviceTools.card);
+        const approved = await useDeviceToolsStore.getState().enqueueLocal({
+          callId: `self-check-${Date.now()}`,
+          name: tool.name,
+          input: {},
+          summary: card.summary,
+          detail: card.detail,
+          threadId: null,
+          agentId: null,
+        });
+        if (!approved) {
+          recordDeviceCall(tool.name, false, strings.deviceTools.cancelled);
+          setTestResult(strings.connectApps.selfCheckFailed(strings.deviceTools.cancelled));
+          return;
+        }
+      }
+      const outcome = await dispatchDeviceTool(tools, tool.name, {});
+      if (outcome.ok) {
+        const text = (outcome.output as { text?: unknown } | null)?.text;
+        const chars = typeof text === 'string' ? text.length : 0;
+        recordDeviceCall(tool.name, true, strings.connectApps.selfCheckClipboardChars(chars));
+        setTestResult(strings.connectApps.selfCheckPassed(chars));
+      } else {
+        recordDeviceCall(tool.name, false, outcome.error);
+        setTestResult(strings.connectApps.selfCheckFailed(outcome.error));
+      }
+    } finally {
+      setTesting(false);
+    }
+  }, [consent, strings, testing]);
+
   return (
     <View style={[styles.screen, { backgroundColor: tokens.groupedBg }]}>
       <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
@@ -142,6 +246,93 @@ export function ConnectAppsScreen() {
           showsVerticalScrollIndicator={false}
           showsHorizontalScrollIndicator={false}
         >
+          {/* Fork extension: connection self-check status + one-tap test */}
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: tokens.surface, borderColor: tokens.borderSubtle },
+            ]}
+            testID="connect-self-check-card"
+          >
+            <View style={styles.cardHeader}>
+              <View style={[styles.cardIcon, { backgroundColor: tokens.accentSoft }]}>
+                <Activity size={20} color={tokens.accent} />
+              </View>
+              <View style={styles.cardTitles}>
+                <Text style={[styles.cardName, { color: tokens.textPrimary }]}>
+                  {strings.connectApps.selfCheckTitle}
+                </Text>
+              </View>
+            </View>
+            <StatusRow
+              label={strings.connectApps.selfCheckLocalProtocol}
+              value={
+                localDeviceProtocolEnabled()
+                  ? strings.connectApps.selfCheckOn
+                  : strings.connectApps.selfCheckOff
+              }
+              testID="connect-self-check-protocol"
+            />
+            <StatusRow
+              label={strings.connectApps.selfCheckConsentedTools}
+              value={strings.connectApps.selfCheckToolCount(consentedCount)}
+              testID="connect-self-check-consented"
+            />
+            <StatusRow
+              label={strings.connectApps.selfCheckSocket}
+              value={socketLabel}
+              testID="connect-self-check-socket"
+            />
+            <StatusRow
+              label={strings.connectApps.selfCheckServerPresence}
+              value={
+                serverDevicePresenceSeen()
+                  ? strings.connectApps.selfCheckPresenceSeen
+                  : strings.connectApps.selfCheckPresenceNotSeen
+              }
+              testID="connect-self-check-presence"
+            />
+            <StatusRow
+              label={strings.connectApps.selfCheckLastCall}
+              value={
+                lastCall
+                  ? `${lastCall.name} · ${formatCallTime(lastCall.at)} · ${
+                      lastCall.ok
+                        ? strings.connectApps.selfCheckCallOk
+                        : strings.connectApps.selfCheckCallFailed
+                    }${lastCall.detail ? ` · ${lastCall.detail}` : ''}`
+                  : strings.connectApps.selfCheckNoCall
+              }
+              testID="connect-self-check-last-call"
+            />
+            <PressableScale
+              accessibilityRole="button"
+              accessibilityLabel={strings.connectApps.selfCheckTest}
+              accessibilityState={{ disabled: !consent.clipboard || testing }}
+              disabled={!consent.clipboard || testing}
+              testID="connect-self-check-test"
+              style={[styles.testButton, { backgroundColor: tokens.accent }]}
+              onPress={() => void runSelfTest()}
+            >
+              <Text style={[styles.testButtonLabel, { color: tokens.textInverse }]}>
+                {testing ? strings.connectApps.selfCheckTesting : strings.connectApps.selfCheckTest}
+              </Text>
+            </PressableScale>
+            {!consent.clipboard ? (
+              <Text style={[styles.hint, { color: tokens.textTertiary }]}>
+                {strings.connectApps.selfCheckTestHint}
+              </Text>
+            ) : null}
+            {testResult ? (
+              <Text
+                style={[styles.hint, { color: tokens.textSecondary }]}
+                testID="connect-self-check-result"
+              >
+                {testResult}
+              </Text>
+            ) : null}
+          </View>
+
           {/* Calendar — read + create, on demand */}
           <View
             style={[
@@ -560,5 +751,32 @@ const styles = StyleSheet.create({
   },
   hint: {
     ...typeScale.footnote,
+  },
+  statusRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+  },
+  statusLabel: {
+    ...typeScale.footnote,
+    flexShrink: 0,
+  },
+  statusValue: {
+    ...typeScale.footnote,
+    flex: 1,
+    textAlign: 'right',
+  },
+  testButton: {
+    minHeight: layout.hitTarget,
+    borderRadius: radius.field,
+    ...continuousCorners,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  testButtonLabel: {
+    ...typeScale.body,
+    fontWeight: '600',
+    textAlign: 'center',
   },
 });

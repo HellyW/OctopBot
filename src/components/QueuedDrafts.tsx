@@ -12,6 +12,10 @@ import { continuousCorners, layout, radius, typeScale, useTheme } from '@/theme'
  * Cards use the system material (Liquid Glass where available, frosted
  * blur elsewhere) like the composer and task status, never an opaque
  * grey fill — the conversation stays visible behind the queue.
+ *
+ * Button labels carry a preview of their own draft: with several drafts
+ * queued, bare "Edit" / "Cancel" labels are indistinguishable to
+ * VoiceOver, and acting on the wrong draft loses the message.
  */
 export function QueuedDrafts({
   items,
@@ -64,6 +68,11 @@ export function QueuedDrafts({
             .filter(name => name.length > 0);
           const label = [item.text, ...names].filter(part => part.length > 0).join('\n');
           const note = noteFor?.(item, index);
+          const preview = (item.text.trim().split('\n')[0] || names[0] || '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 40);
+          const labelFor = (base: string) => (preview ? `${base}, ${preview}` : base);
           return (
             <GlassSurface
               key={item.id}
@@ -87,7 +96,7 @@ export function QueuedDrafts({
               </View>
               {showSteer ? (
                 <IconButton
-                  label={steerLabel}
+                  label={labelFor(steerLabel)}
                   testID={`${testID}-steer`}
                   size={layout.hitTarget}
                   onPress={() => onSteer(item.id)}
@@ -96,7 +105,7 @@ export function QueuedDrafts({
                 </IconButton>
               ) : null}
               <IconButton
-                label={editLabel}
+                label={labelFor(editLabel)}
                 testID={`${testID}-edit`}
                 size={layout.hitTarget}
                 onPress={() => onEdit(item.id)}
@@ -104,7 +113,7 @@ export function QueuedDrafts({
                 <Pencil size={18} color={t.textSecondary} />
               </IconButton>
               <IconButton
-                label={cancelLabel}
+                label={labelFor(cancelLabel)}
                 testID={`${testID}-cancel`}
                 size={layout.hitTarget}
                 onPress={() => onCancel(item.id)}
