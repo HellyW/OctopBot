@@ -4589,6 +4589,7 @@ function ThreadScreenInner({
                             accessibilityRole="button"
                             accessibilityLabel={strings.mainChat.reassignTo(row.name)}
                             testID={`main-chat-pending-choice-${item.entryId}-${row.agentId}`}
+                            hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
                             style={styles.routeFeedbackButton}
                             onPress={() => {
                               setPendingRouteChoices(prev => {
@@ -4650,6 +4651,7 @@ function ThreadScreenInner({
                     accessibilityRole="button"
                     accessibilityLabel={strings.mainChat.feedbackRight}
                     testID={`main-chat-feedback-right-${entryId}`}
+                    hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
                     style={[
                       styles.routeFeedbackButton,
                       { backgroundColor: tokens.successSoft, borderColor: tokens.success },
@@ -4665,7 +4667,7 @@ function ThreadScreenInner({
                       setRouteFeedbackGiven(prev => new Set(prev).add(entryId));
                     }}
                   >
-                    <Check size={16} strokeWidth={2.5} color={tokens.success} />
+                    <Check size={13} strokeWidth={2.5} color={tokens.success} />
                     <Text style={[styles.routeFeedbackText, { color: tokens.textPrimary }]}>
                       {strings.mainChat.feedbackRight}
                     </Text>
@@ -4674,6 +4676,7 @@ function ThreadScreenInner({
                     accessibilityRole="button"
                     accessibilityLabel={strings.mainChat.feedbackWrong}
                     testID={`main-chat-feedback-wrong-${entryId}`}
+                    hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
                     style={[
                       styles.routeFeedbackButton,
                       { backgroundColor: tokens.dangerSoft, borderColor: tokens.danger },
@@ -4689,7 +4692,7 @@ function ThreadScreenInner({
                       openRouteAdjust(entryId);
                     }}
                   >
-                    <CircleX size={16} color={tokens.danger} />
+                    <CircleX size={13} color={tokens.danger} />
                     <Text style={[styles.routeFeedbackText, { color: tokens.textPrimary }]}>
                       {strings.mainChat.feedbackWrong}
                     </Text>
@@ -6377,24 +6380,27 @@ const styles = StyleSheet.create({
   routeFeedbackRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
     alignSelf: 'flex-start',
     paddingLeft: 32,
+    marginVertical: 2,
   },
+  // Fork extension (alpha.38): small visual pill in step with the route
+  // label; hitSlop restores the 44pt touch target.
   routeFeedbackButton: {
-    minHeight: layout.hitTarget,
+    minHeight: 28,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    borderRadius: layout.hitTarget / 2,
+    gap: 4,
+    borderRadius: 14,
     ...continuousCorners,
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'transparent',
-    paddingHorizontal: 14,
+    paddingHorizontal: 10,
   },
   routeFeedbackText: {
-    ...typeScale.subheadline,
+    ...typeScale.footnote,
     fontWeight: '600',
   },
   routeRow: {
