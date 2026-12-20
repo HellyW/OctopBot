@@ -30,7 +30,11 @@ export const SHADOW_RELAX_MIN_RIGHT_RATE = 0.9;
 /** Recent verdict ring kept for inspection; older ones drop off. */
 export const SHADOW_RECENT_LIMIT = 50;
 
+export type RoutingMethod = 'cascade' | 'classifier' | 'context' | 'lesson' | 'other';
+
 export interface ShadowRecord {
+  /** Which layer decided (alpha.49 quality dashboard). */
+  method?: RoutingMethod;
   winnerAgentId: string;
   runnerUpAgentId: string | null;
   runnerUpName: string | null;
@@ -50,6 +54,8 @@ export interface ShadowState {
   version: 1;
   /** Assignments shadow-recorded (runner-up captured). */
   decisions: number;
+  /** Decisions per deciding layer (alpha.49). */
+  byMethod: Record<RoutingMethod, number>;
   right: number;
   wrong: number;
   thresholds: CascadeThresholds;
@@ -63,6 +69,7 @@ export function emptyShadowState(now = 0): ShadowState {
   return {
     version: 1,
     decisions: 0,
+    byMethod: { cascade: 0, classifier: 0, context: 0, lesson: 0, other: 0 },
     right: 0,
     wrong: 0,
     thresholds: { ...SHADOW_DEFAULT_THRESHOLDS },
@@ -103,10 +110,42 @@ export function clampThresholds(
 /** Records one assignment's runner-up; thresholds do not move yet. */
 export function recordShadowDecision(
   state: ShadowState,
-  _record: ShadowRecord,
+  record: ShadowRecord,
   now: number,
 ): ShadowState {
-  return { ...state, decisions: state.decisions + 1, updatedAt: now };
+  const method = record.method ?? 'other';
+  return {
+    ...state,
+    decisions: state.decisions + 1,
+    byMethod: { ...state.byMethod, [method]: state.byMethod[method] + 1 },
+    updatedAt: now,
+  };
+}
+
+/** Assignment-quality summary for settings (alpha.49). Rates are
+ * null until there is data — never a fake 0%. */
+export interface RoutingQualitySummary {
+  decisions: number;
+  cascadeRate: number | null;
+  classifierRate: number | null;
+  contextRate: number | null;
+  judged: number;
+  rightRate: number | null;
+  thresholds: CascadeThresholds;
+}
+
+export function routingQualitySummary(state: ShadowState): RoutingQualitySummary {
+  const rate = (n: number) => (state.decisions > 0 ? n / state.decisions : null);
+  const judged = state.right + state.wrong;
+  return {
+    decisions: state.decisions,
+    cascadeRate: rate(state.byMethod.cascade),
+    classifierRate: rate(state.byMethod.classifier),
+    contextRate: rate(state.byMethod.context),
+    judged,
+    rightRate: judged > 0 ? state.right / judged : null,
+    thresholds: clampThresholds(state.thresholds),
+  };
 }
 
 /**
@@ -190,9 +229,20 @@ export function parseShadowState(raw: unknown): ShadowState {
       }
     }
   }
+  const byMethodRaw =
+    typeof record.byMethod === 'object' && record.byMethod !== null
+      ? (record.byMethod as Record<string, unknown>)
+      : {};
   return {
     version: 1,
     decisions: sanitizeCount(record.decisions),
+    byMethod: {
+      cascade: sanitizeCount(byMethodRaw.cascade),
+      classifier: sanitizeCount(byMethodRaw.classifier),
+      context: sanitizeCount(byMethodRaw.context),
+      lesson: sanitizeCount(byMethodRaw.lesson),
+      other: sanitizeCount(byMethodRaw.other),
+    },
     right: sanitizeCount(record.right),
     wrong: sanitizeCount(record.wrong),
     thresholds: clampThresholds(thresholdsRaw),

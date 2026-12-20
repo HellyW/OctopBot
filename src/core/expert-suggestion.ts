@@ -379,6 +379,29 @@ function canonicalize(declined: readonly DeclinedExpertSuggestion[]): DeclinedEx
   return [...byKey.values()].sort((a, b) => b.at - a.at).slice(0, DECLINED_SUGGESTION_LIMIT);
 }
 
+/** Existing expert remit for duplicate comparison (alpha.49). */
+export interface ExistingExpertRemit { name: string; description?: string | null }
+
+/**
+ * True when a proposal duplicates an existing expert's remit: same
+ * name core, or remit keywords substantially overlapping (same
+ * same-domain test as decline cooldown). Suggesting a near-copy only
+ * fragments routing, so the caller suppresses the popup and the
+ * existing expert (or context fallback) takes the task.
+ */
+export function suggestionDuplicatesExisting(
+  suggested: ExpertSuggestion,
+  existing: readonly ExistingExpertRemit[],
+): boolean {
+  if (!suggested.name.trim()) return false;
+  const key = suggestionKey(suggested);
+  return existing.some(row => {
+    if (!row.name.trim()) return false;
+    if (normalizeNameCore(row.name) === normalizeNameCore(suggested.name)) return true;
+    return sameDomainKey(key, suggestionKey({ name: row.name, description: row.description ?? '' }));
+  });
+}
+
 /**
  * Whether to pop the "create this expert?" prompt for a proposal.
  *

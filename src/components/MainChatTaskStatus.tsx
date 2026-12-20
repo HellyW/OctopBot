@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanimated';
 
 import { useI18n } from '@/i18n/I18nProvider';
@@ -33,6 +33,7 @@ export function MainChatTaskStatus({
   tasks = [],
   onCancelTask,
   onSupplementTask,
+  onOpenTask,
   notice,
   onVisibilityChange,
 }: {
@@ -47,6 +48,8 @@ export function MainChatTaskStatus({
   tasks?: ParallelTaskView[];
   onCancelTask?: (entryId: string) => void;
   onSupplementTask?: (entryId: string) => void;
+  /** Jump to the task's expert conversation (alpha.49 task board). */
+  onOpenTask?: (task: ParallelTaskView) => void;
   /**
    * Transient notice / connection issue. While the capsule owns the
    * header status slot it rides the capsule's trailing line instead of
@@ -65,6 +68,7 @@ export function MainChatTaskStatus({
   // Starts empty; the phase effect below stamps the first observation
   // (including a task already running on mount) on mount.
   const [clock, setClock] = useState(() => ({ now: 0, timer: createTaskPhaseTimer() }));
+  const [boardOpen, setBoardOpen] = useState(false);
   const { now, timer } = clock;
 
   // The timer is driven purely by observed phase changes; the props
@@ -207,48 +211,57 @@ export function MainChatTaskStatus({
             {trailing}
           </Text>
         ) : null}
-        {tasks.length > 1
-          ? tasks.slice(0, 4).map(task => (
+        {tasks.length > 0 ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={boardOpen ? strings.mainChat.taskBoardCollapse : strings.mainChat.taskBoardExpand}
+            accessibilityState={{ expanded: boardOpen }}
+            hitSlop={8}
+            testID="main-chat-task-board-toggle"
+            onPress={() => setBoardOpen(open => !open)}
+          >
+            <Text style={[styles.taskAction, { color: t.accent }]}>
+              {`${strings.mainChat.taskBoardTitle(tasks.length)} ${boardOpen ? '▴' : '▾'}`}
+            </Text>
+          </Pressable>
+        ) : null}
+        {boardOpen && tasks.length > 0 ? (
+          <ScrollView
+            style={styles.board}
+            showsVerticalScrollIndicator={false}
+            nestedScrollEnabled
+            testID="main-chat-task-board"
+          >
+            {tasks.map(task => (
               <View key={task.entryId} style={styles.taskRow}>
-                <Text
-                  style={[styles.taskText, { color: t.textSecondary }]}
-                  numberOfLines={1}
-                >
+                <Text style={[styles.taskText, { color: t.textSecondary }]} numberOfLines={2}>
                   {`${task.agentName || strings.mainChat.taskRoutingShort} · ${
                     task.status === 'routing'
                       ? strings.mainChat.taskRoutingShort
                       : task.status === 'waiting'
                         ? strings.mainChat.taskWaitingThread
                         : strings.mainChat.taskRunningShort
-                  } · ${task.userText}`}
+                  }${task.threadTitle ? ` · ${task.threadTitle}` : ''} · ${task.userText}`}
                 </Text>
+                {onOpenTask && task.agentId && task.threadId ? (
+                  <Pressable accessibilityRole="button" accessibilityLabel={strings.mainChat.taskOpenThread} hitSlop={8} onPress={() => onOpenTask(task)}>
+                    <Text style={[styles.taskAction, { color: t.accent }]}>{strings.mainChat.taskOpenThread}</Text>
+                  </Pressable>
+                ) : null}
                 {onSupplementTask && task.agentName ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={strings.mainChat.taskSupplement}
-                    hitSlop={8}
-                    onPress={() => onSupplementTask(task.entryId)}
-                  >
-                    <Text style={[styles.taskAction, { color: t.accent }]}>
-                      {strings.mainChat.taskSupplement}
-                    </Text>
+                  <Pressable accessibilityRole="button" accessibilityLabel={strings.mainChat.taskSupplement} hitSlop={8} onPress={() => onSupplementTask(task.entryId)}>
+                    <Text style={[styles.taskAction, { color: t.accent }]}>{strings.mainChat.taskSupplement}</Text>
                   </Pressable>
                 ) : null}
                 {onCancelTask ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={strings.mainChat.taskCancel}
-                    hitSlop={8}
-                    onPress={() => onCancelTask(task.entryId)}
-                  >
-                    <Text style={[styles.taskAction, { color: t.danger }]}>
-                      {strings.mainChat.taskCancel}
-                    </Text>
+                  <Pressable accessibilityRole="button" accessibilityLabel={strings.mainChat.taskCancel} hitSlop={8} onPress={() => onCancelTask(task.entryId)}>
+                    <Text style={[styles.taskAction, { color: t.danger }]}>{strings.mainChat.taskCancel}</Text>
                   </Pressable>
                 ) : null}
               </View>
-            ))
-          : null}
+            ))}
+          </ScrollView>
+        ) : null}
       </GlassSurface>
     </Animated.View>
   );
@@ -313,6 +326,10 @@ const styles = StyleSheet.create({
     width: 10,
     height: StyleSheet.hairlineWidth,
     flexShrink: 0,
+  },
+  board: {
+    maxHeight: 220,
+    alignSelf: 'stretch',
   },
   taskRow: {
     flexDirection: 'row',

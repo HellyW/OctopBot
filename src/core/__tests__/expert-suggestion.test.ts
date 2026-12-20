@@ -5,6 +5,7 @@ import {
   recordDecline,
   serializeDeclinedSuggestions,
   shouldOfferNewExpert,
+  suggestionDuplicatesExisting,
   suggestionKey,
   type DeclinedExpertSuggestion,
 } from '../expert-suggestion';
@@ -303,5 +304,19 @@ describe('serialize/parseDeclinedSuggestions', () => {
     const parsed = parseDeclinedSuggestions(rows);
     expect(parsed).toHaveLength(DECLINED_SUGGESTION_LIMIT);
     expect(parsed[0]?.name).toBe('更新的专家0');
+  });
+});
+
+describe('alpha.49 suggestion de-duplication', () => {
+  it('suppresses a near-copy of an existing expert', () => {
+    expect(suggestionDuplicatesExisting(TAX, [{ name: '税务专家', description: '个税与发票' }])).toBe(true);
+    expect(suggestionDuplicatesExisting(
+      { name: '个税申报助手', description: '处理个税申报与发票' },
+      [{ name: '财务管家', description: '处理个税申报与发票' }],
+    )).toBe(true);
+  });
+  it('keeps a genuinely new domain', () => {
+    expect(suggestionDuplicatesExisting(TAX, [{ name: '健身教练', description: '减脂训练计划' }])).toBe(false);
+    expect(suggestionDuplicatesExisting(TAX, [])).toBe(false);
   });
 });

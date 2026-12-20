@@ -92,6 +92,8 @@ export class ThreadTurnLocks {
 
 export interface ParallelTaskView {
   entryId: string;
+  agentId: string;
+  threadId: string;
   agentName: string;
   threadTitle: string;
   status: 'routing' | 'waiting' | 'running';
@@ -123,6 +125,8 @@ export function parallelTaskSummary(
     else running += 1;
     tasks.push({
       entryId: entry.id,
+      agentId: entry.agentId,
+      threadId: entry.threadId,
       agentName: entry.agentName,
       threadTitle: entry.threadTitle,
       status: entry.status,

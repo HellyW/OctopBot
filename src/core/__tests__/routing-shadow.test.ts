@@ -4,6 +4,7 @@ import {
   parseShadowState,
   recordShadowDecision,
   recordShadowOutcome,
+  routingQualitySummary,
   serializeShadowState,
   SHADOW_DEFAULT_THRESHOLDS,
 } from '../routing-shadow';
@@ -114,5 +115,23 @@ describe('alpha.48 cold-start remit', () => {
   it('deriveRemitDescription falls back to keywords', () => {
     expect(deriveRemitDescription('影音管家', [], ['字幕', '转码'])).toContain('字幕');
     expect(deriveRemitDescription('影音管家', [], [])).toBe('');
+  });
+});
+
+describe('alpha.49 routing quality summary', () => {
+  it('rates per deciding layer, null without data', () => {
+    expect(routingQualitySummary(emptyShadowState()).cascadeRate).toBeNull();
+    let state = emptyShadowState();
+    const rec = (method: 'cascade' | 'classifier' | 'context') =>
+      recordShadowDecision(state, { method, winnerAgentId: 'a', runnerUpAgentId: null, runnerUpName: null, winnerScore: 1, runnerUpScore: 0, margin: 1 }, 1000);
+    state = rec('cascade'); state = rec('cascade'); state = rec('classifier'); state = rec('context');
+    state = recordShadowOutcome(state, { margin: 0.5, verdict: 'right', at: 2000 });
+    const summary = routingQualitySummary(state);
+    expect(summary.decisions).toBe(4);
+    expect(summary.cascadeRate).toBe(0.5);
+    expect(summary.classifierRate).toBe(0.25);
+    expect(summary.rightRate).toBe(1);
+    // Round-trips through storage.
+    expect(parseShadowState(serializeShadowState(state)).byMethod.cascade).toBe(2);
   });
 });

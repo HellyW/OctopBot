@@ -333,6 +333,7 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
   );
   let decision: MainChatRouteDecision | null = null;
   let corrected = false;
+  let method: ShadowRecord['method'] = 'other';
   // Context claim over the recent segments; only honoured when the
   // claiming expert still exists on the roster.
   const rawClaim = input.hasAttachments
@@ -415,6 +416,7 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
     // (alpha.40 self-learning): same tier as a correction sample,
     // including its conversation when the lesson names one.
     corrected = true;
+    method = 'lesson';
     decision = lessonDecision;
   } else if (input.hasAttachments) {
     decision = heuristicRoute(
@@ -427,6 +429,7 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
     // （把文件发我） belongs to the previous expert + thread outright.
     // It never reaches the cascade or classifier — fresh classification
     // of a message with no standalone topic only invents a switch.
+    method = 'context';
     decision = {
       agentId: contextClaim.context.agentId,
       threadId: contextClaim.context.threadId,
@@ -444,7 +447,9 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
       performanceWeights: performanceWeights(input.feedbackStats),
       thresholds: input.cascadeThresholds ?? null,
     });
+    if (decision) method = 'cascade';
     decision ??= input.semanticDecision ?? null;
+    if (decision && method !== 'cascade') method = 'cascade';
     if (!decision) {
       if (input.classifierDecision === undefined) {
         return {
@@ -457,6 +462,7 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
           explanation: [],
         };
       }
+      method = 'classifier';
       decision = input.classifierDecision
         ? applyRouterConfidenceGate(input.classifierDecision, roster, message, defaultAgentId)
         : null;
@@ -540,6 +546,7 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
   const winnerScore = ranked.find(row => row.agentId === finalDecision.agentId)?.score ?? 0;
   const runnerUp = ranked.find(row => row.agentId !== finalDecision.agentId) ?? null;
   const shadow: ShadowRecord = {
+    method,
     winnerAgentId: finalDecision.agentId,
     runnerUpAgentId: runnerUp?.agentId ?? null,
     runnerUpName: runnerUp?.name ?? null,
