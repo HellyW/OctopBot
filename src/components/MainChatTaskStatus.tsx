@@ -5,7 +5,7 @@ import Animated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanim
 import { useI18n } from '@/i18n/I18nProvider';
 import { GlassSurface } from '@/platform/glass';
 import { Check, CirclePause } from '@/platform/icons';
-import { layout, typeScale, useTokens } from '@/theme';
+import { continuousCorners, layout, typeScale, useTokens } from '@/theme';
 import {
   advancePhaseTimer,
   createTaskPhaseTimer,
@@ -31,6 +31,8 @@ export function MainChatTaskStatus({
   queued,
   held,
   parallel = 0,
+  notice,
+  onVisibilityChange,
 }: {
   routing: boolean;
   busy: boolean;
@@ -39,6 +41,14 @@ export function MainChatTaskStatus({
   held: boolean;
   /** In-flight subtasks of a parallel group (alpha.33 summary). */
   parallel?: number;
+  /**
+   * Transient notice / connection issue. While the capsule owns the
+   * header status slot it rides the capsule's trailing line instead of
+   * a separate chip row above it (alpha.36 merge).
+   */
+  notice?: string | null;
+  /** Lets the header hide its idle status row while the capsule shows. */
+  onVisibilityChange?: (visible: boolean) => void;
 }) {
   const t = useTokens();
   const { t: strings } = useI18n();
@@ -96,7 +106,11 @@ export function MainChatTaskStatus({
   }, [finishedAt, running]);
 
   const view = taskPhaseTimerView(timer, now);
-  if (!status.visible && !view.shouldShow) {
+  const visible = status.visible || view.shouldShow;
+  useEffect(() => {
+    onVisibilityChange?.(visible);
+  }, [visible, onVisibilityChange]);
+  if (!visible) {
     return null;
   }
   // Past the linger the capsule can still be up for the queue alone;
@@ -165,6 +179,7 @@ export function MainChatTaskStatus({
     parallel > 1 ? strings.mainChat.taskParallel(parallel) : null,
     queued > 0 ? strings.mainChat.taskQueued(queued) : null,
     held ? strings.mainChat.taskHeld : null,
+    notice ?? null,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -228,15 +243,20 @@ const styles = StyleSheet.create({
   capsuleWrap: {
     alignSelf: 'center',
     marginHorizontal: layout.screenMargin,
-    marginTop: 8,
+    // Sits in the header's status slot (alpha.36): tight to the title,
+    // the idle chip row it replaces had the same small gap.
+    marginTop: 4,
   },
   capsule: {
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 999,
-    paddingHorizontal: 16,
-    paddingVertical: 8,
+    // Squircle, not a full pill: with the elapsed row (and sometimes a
+    // trailing line) a 999 radius pinches the ends around the text.
+    borderRadius: 26,
+    ...continuousCorners,
+    paddingHorizontal: 18,
+    paddingVertical: 9,
     alignItems: 'center',
-    gap: 2,
+    gap: 3,
   },
   steps: {
     flexDirection: 'row',

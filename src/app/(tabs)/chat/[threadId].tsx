@@ -767,6 +767,9 @@ function ThreadScreenInner({
   // not just the latest; the singleton above stays for correction folding.
   const activeRoutesRef = useRef(new Map<string, ActiveRoute>());
   const [parallelRouteCount, setParallelRouteCount] = useState(0);
+  // Fork extension (alpha.36): the task capsule owns the header status
+  // slot while it shows (work + finish linger); the idle chip row hides.
+  const [taskCapsuleVisible, setTaskCapsuleVisible] = useState(false);
   // Main-chat data layer bookkeeping: snapshot is safe to overwrite only
   // after the local copy loaded (or seeded from memory); the default
   // expert owns the server data thread; one watcher per restored entry.
@@ -5037,18 +5040,13 @@ function ThreadScreenInner({
               <View style={styles.mainChromeOverlay} pointerEvents="box-none">
                 <MainChatHeader
                   title={strings.mainChat.title}
+                  // Alpha.36: one status slot. Idle shows the chip row;
+                  // once work starts the capsule below takes the slot
+                  // (queue/held/notice ride its trailing line), so the
+                  // header no longer repeats routing/executing in text.
+                  hideStatus={mainRouting || chat.busy || chat.hitl !== null || taskCapsuleVisible}
                   statusChips={[
-                    mainRouting
-                      ? strings.mainChat.statusRouting
-                      : chat.hitl
-                        ? strings.mainChat.statusWaitingGeneric
-                        : chat.busy
-                          ? strings.mainChat.statusExecutingGeneric
-                          : strings.mainChat.statusIdle,
-                    queue.items.length > 0
-                      ? strings.mainChat.statusQueued(queue.items.length).trim()
-                      : null,
-                    queue.held ? strings.chat.sendFailed : null,
+                    strings.mainChat.statusIdle,
                     notice ?? headerSubtitle ?? null,
                   ].filter((chip): chip is string => Boolean(chip))}
                   state={
@@ -5083,6 +5081,8 @@ function ThreadScreenInner({
                   queued={queue.items.length}
                   held={queue.held}
                   parallel={parallelRouteCount}
+                  notice={notice ?? headerSubtitle ?? null}
+                  onVisibilityChange={setTaskCapsuleVisible}
                 />
               </View>
             </>

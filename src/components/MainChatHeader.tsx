@@ -24,6 +24,7 @@ import { continuousCorners, layout, typeScale, useTokens } from '@/theme';
 export function MainChatHeader({
   title,
   statusChips,
+  hideStatus = false,
   state,
   choice,
   pinnedExpert,
@@ -40,6 +41,11 @@ export function MainChatHeader({
    * truncated the queue/notice away behind a long expert name.
    */
   statusChips: string[];
+  /**
+   * The task capsule owns the status slot while work runs (alpha.36):
+   * the idle chip row steps aside instead of duplicating the capsule.
+   */
+  hideStatus?: boolean;
   state: MainChatAvatarState;
   choice: MainChatAvatarChoice;
   pinnedExpert: AvatarExpert | null;
@@ -139,31 +145,37 @@ export function MainChatHeader({
           >
             {title}
           </Text>
-          <View style={styles.statusRow}>
-            <View style={[styles.dot, { backgroundColor: dotColor }]} />
-            {statusChips.map((chip, index) => (
-              <Animated.View
-                key={`${index}:${chip}`}
-                entering={reduceMotion ? undefined : FadeIn.duration(220)}
-                exiting={reduceMotion ? undefined : FadeOut.duration(120)}
-                style={styles.statusChipWrap}
-              >
-                <GlassSurface
-                  glassStyle="regular"
-                  style={[styles.statusChip, { borderColor: t.borderSubtle }]}
-                  fallbackStyle={{ borderColor: t.borderSubtle }}
+          {hideStatus ? null : (
+            <Animated.View
+              entering={reduceMotion ? undefined : FadeIn.duration(180)}
+              exiting={reduceMotion ? undefined : FadeOut.duration(120)}
+              style={styles.statusRow}
+            >
+              <View style={[styles.dot, { backgroundColor: dotColor }]} />
+              {statusChips.map((chip, index) => (
+                <Animated.View
+                  key={`${index}:${chip}`}
+                  entering={reduceMotion ? undefined : FadeIn.duration(220)}
+                  exiting={reduceMotion ? undefined : FadeOut.duration(120)}
+                  style={styles.statusChipWrap}
                 >
-                  <Text
-                    style={[styles.status, { color: t.textSecondary }]}
-                    numberOfLines={1}
-                    ellipsizeMode="tail"
+                  <GlassSurface
+                    glassStyle="regular"
+                    style={[styles.statusChip, { borderColor: t.borderSubtle }]}
+                    fallbackStyle={{ borderColor: t.borderSubtle }}
                   >
-                    {chip}
-                  </Text>
-                </GlassSurface>
-              </Animated.View>
-            ))}
-          </View>
+                    <Text
+                      style={[styles.status, { color: t.textSecondary }]}
+                      numberOfLines={1}
+                      ellipsizeMode="tail"
+                    >
+                      {chip}
+                    </Text>
+                  </GlassSurface>
+                </Animated.View>
+              ))}
+            </Animated.View>
+          )}
         </PressableScale>
       </View>
       <View style={[styles.sideSlot, styles.sideSlotEnd, { width: sideSlotWidth }]}>
