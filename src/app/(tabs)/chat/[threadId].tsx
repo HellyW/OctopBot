@@ -57,6 +57,7 @@ import { AgentAvatar } from '@/components/AgentAvatar';
 import { MainChatAvatar, type AvatarExpert } from '@/components/MainChatAvatar';
 import { MainChatHeader } from '@/components/MainChatHeader';
 import { MainChatTaskStatus } from '@/components/MainChatTaskStatus';
+import { MainChatTaskBoardSheet } from '@/components/MainChatTaskBoardSheet';
 import { AgentRuntimeBanner } from '@/components/AgentRuntimeBanner';
 import { ChatSkeleton, EmptyState } from '@/components/ListStates';
 import {
@@ -174,9 +175,9 @@ import { diagnoseMainChatHealth } from '@/core/main-chat-health';
 import {
   ThreadTurnLocks,
   mainChatDispatchesImmediately,
-  parallelTaskSummary,
+  taskBoardRows,
   threadTurnKey,
-  type ParallelTaskView,
+  type TaskBoardRow,
 } from '@/core/main-chat-parallel';
 import { useNotificationsStore } from '@/store/notifications-store';
 import { splitSubtasks } from '@/core/subtasks';
@@ -793,15 +794,8 @@ function ThreadScreenInner({
   // the per-conversation lock serializes only same-thread turns.
   const activeRoutesRef = useRef(new Map<string, ActiveRoute>());
   const threadTurnLocksRef = useRef(new ThreadTurnLocks());
-  const [parallelRouteCount, setParallelRouteCount] = useState(0);
-  const [parallelTasks, setParallelTasks] = useState<ParallelTaskView[]>([]);
-  const syncParallelTasks = () => {
-    setParallelRouteCount(activeRoutesRef.current.size);
-    setParallelTasks(parallelTaskSummary(mainTranscriptRef.current).tasks);
-  };
-  // Fork extension (alpha.36): the task capsule owns the header status
-  // slot while it shows (work + finish linger); the idle chip row hides.
-  const [taskCapsuleVisible, setTaskCapsuleVisible] = useState(false);
+  // Avatar task list (alpha.49): null closed, rows snapshot on open.
+  const [taskBoard, setTaskBoard] = useState<TaskBoardRow[] | null>(null);
   // Main-chat data layer bookkeeping: snapshot is safe to overwrite only
   // after the local copy loaded (or seeded from memory); the default
   // expert owns the server data thread; one watcher per restored entry.
@@ -2457,7 +2451,6 @@ function ThreadScreenInner({
     // background on its expert conversation; a new message routes with
     // full context to a new expert, a new conversation, or the same
     // conversation (whose turn lock serializes only that thread).
-    syncParallelTasks();
     return routeAndSendInner(text, attachments, sentAt, { ...opts, entryId });
   };
   const routeAndSendInner = async (
@@ -2481,10 +2474,8 @@ function ThreadScreenInner({
     };
     activeRouteRef.current = active;
     activeRoutesRef.current.set(entryId, active);
-    syncParallelTasks();
     if (!baseUrl || !user) {
       activeRoutesRef.current.delete(entryId);
-      syncParallelTasks();
       activeRouteRef.current = [...activeRoutesRef.current.values()].at(-1) ?? null;
       lastFailedRouteRef.current = {
         text,
@@ -2852,7 +2843,6 @@ function ThreadScreenInner({
       setMainRouting(
         [...activeRoutesRef.current.values()].some(route => route.phase === 'routing'),
       );
-      syncParallelTasks();
       // Same-conversation serialization only: another task on this
       // expert thread holds its turn, so this task waits (visible as
       // waiting, cancellable per task) while other conversations run.
@@ -2862,7 +2852,6 @@ function ThreadScreenInner({
         active.phase = 'waiting';
         const waitingEntry = mainTranscriptRef.current.find(row => row.id === entryId);
         if (waitingEntry) updateMainEntry({ ...waitingEntry, status: 'waiting' });
-        syncParallelTasks();
       }
       const acquired = await threadTurnLocksRef.current.acquire(lockKey, entryId);
       if (!acquired || active.cancelled) {
@@ -2876,7 +2865,6 @@ function ThreadScreenInner({
             completedAt: Date.now(),
           });
         }
-        syncParallelTasks();
         return;
       }
       heldLockKey = lockKey;
@@ -2885,7 +2873,6 @@ function ThreadScreenInner({
       if (runningEntry && runningEntry.status !== 'running') {
         updateMainEntry({ ...runningEntry, status: 'running' });
       }
-      syncParallelTasks();
       const mainThreadId = threadRef.current ?? existingThreadId ?? undefined;
       let sawError = false;
       let partialText = '';
@@ -3251,7 +3238,6 @@ function ThreadScreenInner({
     } finally {
       if (heldLockKey) threadTurnLocksRef.current.release(heldLockKey, entryId);
       activeRoutesRef.current.delete(entryId);
-      syncParallelTasks();
       dispatch({
         type: 'routedSettled',
         entryId,
@@ -5316,15 +5302,16 @@ function ThreadScreenInner({
               <View style={styles.mainChromeOverlay} pointerEvents="box-none">
                 <MainChatHeader
                   title={strings.mainChat.title}
-                  // Alpha.36: one status slot. Idle shows the chip row;
-                  // once work starts the capsule below takes the slot
-                  // (queue/held/notice ride its trailing line), so the
-                  // header no longer repeats routing/executing in text.
-                  hideStatus={mainRouting || chat.busy || chat.hitl !== null || taskCapsuleVisible}
-                  statusChips={[
-                    strings.mainChat.statusIdle,
-                    notice ?? headerSubtitle ?? null,
-                  ].filter((chip): chip is string => Boolean(chip))}
+                  capsule={
+                    <MainChatTaskStatus
+                      routing={mainRouting}
+                      busy={chat.busy}
+                      waiting={chat.hitl !== null}
+                      queued={queue.items.length}
+                      held={queue.held}
+                      notice={notice ?? headerSubtitle ?? null}
+                    />
+                  }
                   state={
                     mainRouting
                       ? 'routing'
@@ -5347,32 +5334,8 @@ function ThreadScreenInner({
                   }
                   callLabel={strings.call.start}
                   onMore={() => setShareMenuOpen(true)}
-                  onIdentity={() => router.push('/settings')}
-                  identityLabel={strings.settings.mainChatAvatar}
-                />
-                <MainChatTaskStatus
-                  routing={mainRouting}
-                  busy={chat.busy}
-                  waiting={chat.hitl !== null}
-                  queued={queue.items.length}
-                  held={queue.held}
-                  parallel={parallelRouteCount}
-                  tasks={parallelTasks}
-                  onCancelTask={cancelTask}
-                  onSupplementTask={supplementTask}
-                  onOpenTask={task =>
-                    router.push({
-                      pathname: '/chat/[threadId]',
-                      params: {
-                        threadId: 'open',
-                        agent: task.agentId,
-                        thread: task.threadId,
-                        title: task.threadTitle || task.agentName,
-                      },
-                    })
-                  }
-                  notice={notice ?? headerSubtitle ?? null}
-                  onVisibilityChange={setTaskCapsuleVisible}
+                  onIdentity={() => setTaskBoard(taskBoardRows(mainTranscriptRef.current))}
+                  identityLabel={strings.mainChat.taskListTitle}
                 />
               </View>
             </>
@@ -5798,6 +5761,31 @@ function ThreadScreenInner({
         testID="share-actions"
       />
       {fileViewer ? <ImageViewer image={fileViewer} onClose={() => setFileViewer(null)} /> : null}
+      <MainChatTaskBoardSheet
+        visible={taskBoard !== null}
+        rows={taskBoard ?? []}
+        onClose={() => setTaskBoard(null)}
+        onOpenTask={row => {
+          setTaskBoard(null);
+          router.push({
+            pathname: '/chat/[threadId]',
+            params: {
+              threadId: 'open',
+              agent: row.agentId,
+              thread: row.threadId,
+              title: row.threadTitle || row.agentName,
+            },
+          });
+        }}
+        onCancelTask={entryId => {
+          cancelTask(entryId);
+          setTaskBoard(taskBoardRows(mainTranscriptRef.current));
+        }}
+        onSupplementTask={entryId => {
+          setTaskBoard(null);
+          supplementTask(entryId);
+        }}
+      />
       <RouteAdjustSheet
         visible={routeAdjustEntry !== null}
         target={

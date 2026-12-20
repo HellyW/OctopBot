@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanimated';
 
 import { useI18n } from '@/i18n/I18nProvider';
 import { GlassSurface } from '@/platform/glass';
 import { Check, CirclePause } from '@/platform/icons';
 import { continuousCorners, layout, typeScale, useTokens } from '@/theme';
-import type { ParallelTaskView } from '@/core/main-chat-parallel';
 import {
   advancePhaseTimer,
   createTaskPhaseTimer,
@@ -29,35 +28,19 @@ export function MainChatTaskStatus({
   waiting,
   queued,
   held,
-  parallel = 0,
-  tasks = [],
-  onCancelTask,
-  onSupplementTask,
-  onOpenTask,
   notice,
-  onVisibilityChange,
 }: {
   routing: boolean;
   busy: boolean;
   waiting: boolean;
   queued: number;
   held: boolean;
-  /** In-flight parallel tasks (alpha.45). */
-  parallel?: number;
-  /** Per-task rows: expert, phase, cancel / insert-supplement. */
-  tasks?: ParallelTaskView[];
-  onCancelTask?: (entryId: string) => void;
-  onSupplementTask?: (entryId: string) => void;
-  /** Jump to the task's expert conversation (alpha.49 task board). */
-  onOpenTask?: (task: ParallelTaskView) => void;
   /**
    * Transient notice / connection issue. While the capsule owns the
    * header status slot it rides the capsule's trailing line instead of
    * a separate chip row above it (alpha.36 merge).
    */
   notice?: string | null;
-  /** Lets the header hide its idle status row while the capsule shows. */
-  onVisibilityChange?: (visible: boolean) => void;
 }) {
   const t = useTokens();
   const { t: strings } = useI18n();
@@ -68,7 +51,6 @@ export function MainChatTaskStatus({
   // Starts empty; the phase effect below stamps the first observation
   // (including a task already running on mount) on mount.
   const [clock, setClock] = useState(() => ({ now: 0, timer: createTaskPhaseTimer() }));
-  const [boardOpen, setBoardOpen] = useState(false);
   const { now, timer } = clock;
 
   // The timer is driven purely by observed phase changes; the props
@@ -105,13 +87,9 @@ export function MainChatTaskStatus({
   }, [finishedAt, running]);
 
   const view = taskPhaseTimerView(timer, now);
-  const visible = status.visible || view.shouldShow;
-  useEffect(() => {
-    onVisibilityChange?.(visible);
-  }, [visible, onVisibilityChange]);
-  if (!visible) {
-    return null;
-  }
+  // Wilson (alpha.49): the capsule owns the title slot permanently —
+  // idle shows the idle state, work morphs it through the phases.
+  const idle = !status.visible && !view.shouldShow;
   // Past the linger the capsule can still be up for the queue alone;
   // then the finished task's times no longer belong on it.
   const showTimer = view.shouldShow;
@@ -165,7 +143,6 @@ export function MainChatTaskStatus({
   // No executor name: the conversation's route chip already names the
   // expert; repeating it here only added noise.
   const trailing = [
-    parallel > 1 ? strings.mainChat.taskParallel(parallel) : null,
     queued > 0 ? strings.mainChat.taskQueued(queued) : null,
     held ? strings.mainChat.taskHeld : null,
     notice ?? null,
@@ -179,8 +156,10 @@ export function MainChatTaskStatus({
       entering={reduceMotion ? undefined : FadeIn.duration(180)}
       exiting={reduceMotion ? undefined : FadeOut.duration(140)}
       accessibilityLabel={[
-        completed
-          ? strings.mainChat.taskFinish
+        idle
+          ? strings.mainChat.statusIdle
+          : completed
+            ? strings.mainChat.taskFinish
           : phase === 'assign'
             ? strings.mainChat.routing
             : phase === 'execute'
@@ -199,6 +178,14 @@ export function MainChatTaskStatus({
         style={[styles.capsule, { borderColor: t.borderSubtle }]}
         fallbackStyle={{ borderColor: t.borderSubtle }}
       >
+        {idle ? (
+          <View style={styles.steps}>
+            <View style={[styles.idleDot, { backgroundColor: t.success }]} />
+            <Text style={[styles.stepLabel, { color: t.textSecondary }]}>
+              {strings.mainChat.statusIdle}
+            </Text>
+          </View>
+        ) : (
         <View style={styles.steps}>
           {step(stepState(status.assign), strings.mainChat.taskAssign)}
           <View style={[styles.connector, { backgroundColor: t.borderSubtle }]} />
@@ -206,61 +193,11 @@ export function MainChatTaskStatus({
           <View style={[styles.connector, { backgroundColor: t.borderSubtle }]} />
           {step(stepState(status.finish), strings.mainChat.taskFinish)}
         </View>
+        )}
         {trailing ? (
           <Text style={[styles.trailing, { color: t.textSecondary }]} numberOfLines={1}>
             {trailing}
           </Text>
-        ) : null}
-        {tasks.length > 0 ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={boardOpen ? strings.mainChat.taskBoardCollapse : strings.mainChat.taskBoardExpand}
-            accessibilityState={{ expanded: boardOpen }}
-            hitSlop={8}
-            testID="main-chat-task-board-toggle"
-            onPress={() => setBoardOpen(open => !open)}
-          >
-            <Text style={[styles.taskAction, { color: t.accent }]}>
-              {`${strings.mainChat.taskBoardTitle(tasks.length)} ${boardOpen ? '▴' : '▾'}`}
-            </Text>
-          </Pressable>
-        ) : null}
-        {boardOpen && tasks.length > 0 ? (
-          <ScrollView
-            style={styles.board}
-            showsVerticalScrollIndicator={false}
-            nestedScrollEnabled
-            testID="main-chat-task-board"
-          >
-            {tasks.map(task => (
-              <View key={task.entryId} style={styles.taskRow}>
-                <Text style={[styles.taskText, { color: t.textSecondary }]} numberOfLines={2}>
-                  {`${task.agentName || strings.mainChat.taskRoutingShort} · ${
-                    task.status === 'routing'
-                      ? strings.mainChat.taskRoutingShort
-                      : task.status === 'waiting'
-                        ? strings.mainChat.taskWaitingThread
-                        : strings.mainChat.taskRunningShort
-                  }${task.threadTitle ? ` · ${task.threadTitle}` : ''} · ${task.userText}`}
-                </Text>
-                {onOpenTask && task.agentId && task.threadId ? (
-                  <Pressable accessibilityRole="button" accessibilityLabel={strings.mainChat.taskOpenThread} hitSlop={8} onPress={() => onOpenTask(task)}>
-                    <Text style={[styles.taskAction, { color: t.accent }]}>{strings.mainChat.taskOpenThread}</Text>
-                  </Pressable>
-                ) : null}
-                {onSupplementTask && task.agentName ? (
-                  <Pressable accessibilityRole="button" accessibilityLabel={strings.mainChat.taskSupplement} hitSlop={8} onPress={() => onSupplementTask(task.entryId)}>
-                    <Text style={[styles.taskAction, { color: t.accent }]}>{strings.mainChat.taskSupplement}</Text>
-                  </Pressable>
-                ) : null}
-                {onCancelTask ? (
-                  <Pressable accessibilityRole="button" accessibilityLabel={strings.mainChat.taskCancel} hitSlop={8} onPress={() => onCancelTask(task.entryId)}>
-                    <Text style={[styles.taskAction, { color: t.danger }]}>{strings.mainChat.taskCancel}</Text>
-                  </Pressable>
-                ) : null}
-              </View>
-            ))}
-          </ScrollView>
         ) : null}
       </GlassSurface>
     </Animated.View>
@@ -311,6 +248,11 @@ const styles = StyleSheet.create({
   spinner: {
     transform: [{ scale: 0.55 }],
   },
+  idleDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
   pendingDot: {
     width: 5,
     height: 5,
@@ -326,24 +268,6 @@ const styles = StyleSheet.create({
     width: 10,
     height: StyleSheet.hairlineWidth,
     flexShrink: 0,
-  },
-  board: {
-    maxHeight: 220,
-    alignSelf: 'stretch',
-  },
-  taskRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    maxWidth: '100%',
-  },
-  taskText: {
-    ...typeScale.caption1,
-    flexShrink: 1,
-  },
-  taskAction: {
-    ...typeScale.caption1,
-    fontWeight: '600',
   },
   trailing: {
     ...typeScale.caption1,

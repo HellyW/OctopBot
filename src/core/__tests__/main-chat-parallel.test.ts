@@ -2,6 +2,7 @@ import {
   ThreadTurnLocks,
   mainChatDispatchesImmediately,
   parallelTaskSummary,
+  taskBoardRows,
   threadTurnKey,
 } from '../main-chat-parallel';
 import type { MainChatEntry } from '../main-chat';
@@ -88,5 +89,17 @@ describe('mainChatDispatchesImmediately', () => {
   it('main chat never parks behind a running task; ordinary threads queue', () => {
     expect(mainChatDispatchesImmediately(true)).toBe(true);
     expect(mainChatDispatchesImmediately(false)).toBe(false);
+  });
+});
+
+describe('taskBoardRows (avatar task list)', () => {
+  it('in-flight first in dispatch order, then finished newest first', () => {
+    const rows = taskBoardRows([
+      entry({ id: 'done-old', status: 'done', at: 1, completedAt: 10 }),
+      entry({ id: 'run-2', status: 'running', at: 5 }),
+      entry({ id: 'done-new', status: 'failed', at: 2, completedAt: 20 }),
+      entry({ id: 'run-1', status: 'routing', at: 3 }),
+    ]);
+    expect(rows.map(row => row.entryId)).toEqual(['run-1', 'run-2', 'done-new', 'done-old']);
   });
 });

@@ -1,5 +1,5 @@
-import { StyleSheet, Text, View } from 'react-native';
-import Animated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanimated';
+import type { ReactNode } from 'react';
+import { StyleSheet, View } from 'react-native';
 import { Ellipsis, Menu, Phone } from '@/platform/icons';
 
 import {
@@ -12,7 +12,7 @@ import type { MainChatAvatar as MainChatAvatarChoice } from '@/core/chat-prefere
 import { useI18n } from '@/i18n/I18nProvider';
 import { GlassSurface } from '@/platform/glass';
 import { haptics } from '@/platform/haptics';
-import { continuousCorners, layout, typeScale, useTokens } from '@/theme';
+import { continuousCorners, layout, useTokens } from '@/theme';
 
 /**
  * The main chat's own chrome, Muse-style: no navigation bar. Floating
@@ -23,8 +23,7 @@ import { continuousCorners, layout, typeScale, useTokens } from '@/theme';
  */
 export function MainChatHeader({
   title,
-  statusChips,
-  hideStatus = false,
+  capsule,
   state,
   choice,
   pinnedExpert,
@@ -37,15 +36,11 @@ export function MainChatHeader({
 }: {
   title: string;
   /**
-   * Status as separate chips (state, queue, notice): one joined line
-   * truncated the queue/notice away behind a long expert name.
+   * Status capsule occupying the title slot (Wilson, alpha.49): no
+   * "主聊" text — avatar above, capsule below showing idle or the
+   * live task phase.
    */
-  statusChips: string[];
-  /**
-   * The task capsule owns the status slot while work runs (alpha.36):
-   * the idle chip row steps aside instead of duplicating the capsule.
-   */
-  hideStatus?: boolean;
+  capsule: ReactNode;
   state: MainChatAvatarState;
   choice: MainChatAvatarChoice;
   pinnedExpert: AvatarExpert | null;
@@ -57,15 +52,7 @@ export function MainChatHeader({
   identityLabel: string;
 }) {
   const t = useTokens();
-  const status = statusChips.join(' · ');
   const { t: strings } = useI18n();
-  const reduceMotion = useReducedMotion();
-  const dotColor =
-    state === 'waiting' || state === 'error'
-      ? t.danger
-      : state === 'idle' || state === 'done'
-        ? t.success
-        : t.accent;
 
   // Both side slots reserve the wider (call + more) width when a call
   // button is present, so the identity column stays centred on screen
@@ -109,7 +96,7 @@ export function MainChatHeader({
       <View style={styles.identityWrap}>
         <PressableScale
           accessibilityRole="button"
-          accessibilityLabel={`${title}, ${status}. ${identityLabel}`}
+          accessibilityLabel={identityLabel}
           testID="main-chat-identity"
           scaleTo={0.97}
           onPress={() => {
@@ -138,45 +125,8 @@ export function MainChatHeader({
               fallbackTextSecondary={t.textSecondary}
             />
           </View>
-          <Text
-            style={[styles.title, { color: t.textPrimary }]}
-            numberOfLines={1}
-            ellipsizeMode="tail"
-          >
-            {title}
-          </Text>
-          {hideStatus ? null : (
-            <Animated.View
-              entering={reduceMotion ? undefined : FadeIn.duration(180)}
-              exiting={reduceMotion ? undefined : FadeOut.duration(120)}
-              style={styles.statusRow}
-            >
-              <View style={[styles.dot, { backgroundColor: dotColor }]} />
-              {statusChips.map((chip, index) => (
-                <Animated.View
-                  key={`${index}:${chip}`}
-                  entering={reduceMotion ? undefined : FadeIn.duration(220)}
-                  exiting={reduceMotion ? undefined : FadeOut.duration(120)}
-                  style={styles.statusChipWrap}
-                >
-                  <GlassSurface
-                    glassStyle="regular"
-                    style={[styles.statusChip, { borderColor: t.borderSubtle }]}
-                    fallbackStyle={{ borderColor: t.borderSubtle }}
-                  >
-                    <Text
-                      style={[styles.status, { color: t.textSecondary }]}
-                      numberOfLines={1}
-                      ellipsizeMode="tail"
-                    >
-                      {chip}
-                    </Text>
-                  </GlassSurface>
-                </Animated.View>
-              ))}
-            </Animated.View>
-          )}
         </PressableScale>
+        {capsule}
       </View>
       <View style={[styles.sideSlot, styles.sideSlotEnd, { width: sideSlotWidth }]}>
         {onCall
@@ -280,43 +230,5 @@ const styles = StyleSheet.create({
     shadowOpacity: 1,
     shadowRadius: 10,
     elevation: 2,
-  },
-  title: {
-    ...typeScale.footnote,
-    fontWeight: '600',
-    maxWidth: '100%',
-    textAlign: 'center',
-  },
-  statusRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    maxWidth: '100%',
-  },
-  statusChipWrap: {
-    flexShrink: 1,
-    minWidth: 0,
-  },
-  statusChip: {
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    flexShrink: 1,
-    minWidth: 0,
-  },
-  dot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    flexShrink: 0,
-  },
-  status: {
-    ...typeScale.caption1,
-    flexShrink: 1,
-    minWidth: 0,
-    textAlign: 'center',
   },
 });

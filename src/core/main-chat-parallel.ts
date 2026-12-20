@@ -9,7 +9,7 @@
  * dispatch order. Results return to the main chat as they finish.
  */
 
-import type { MainChatEntry } from './main-chat';
+import type { MainChatEntry, MainChatEntryStatus } from './main-chat';
 
 /** Lock key for one expert conversation. */
 export function threadTurnKey(agentId: string, threadId: string): string {
@@ -143,4 +143,37 @@ export function parallelTaskSummary(
  */
 export function mainChatDispatchesImmediately(mainChat: boolean): boolean {
   return mainChat;
+}
+
+/** One row of the avatar task list: in-flight and finished alike. */
+export interface TaskBoardRow extends Omit<ParallelTaskView, 'status'> {
+  status: MainChatEntryStatus;
+  at: number;
+  completedAt: number | null;
+}
+
+/**
+ * Every main-chat task for the avatar task list (Wilson, alpha.49):
+ * in-flight first (oldest first, dispatch order), then finished
+ * newest first. The capsule itself stays minimal — no task counts.
+ */
+export function taskBoardRows(entries: readonly MainChatEntry[]): TaskBoardRow[] {
+  const rows = entries.map(entry => ({
+    entryId: entry.id,
+    agentId: entry.agentId,
+    threadId: entry.threadId,
+    agentName: entry.agentName,
+    threadTitle: entry.threadTitle,
+    status: entry.status,
+    userText: entry.userText,
+    at: entry.at,
+    completedAt: entry.completedAt ?? null,
+  }));
+  const inFlight = rows
+    .filter(row => row.status === 'routing' || row.status === 'waiting' || row.status === 'running')
+    .sort((a, b) => a.at - b.at);
+  const finished = rows
+    .filter(row => row.status === 'done' || row.status === 'failed')
+    .sort((a, b) => (b.completedAt ?? b.at) - (a.completedAt ?? a.at));
+  return [...inFlight, ...finished];
 }
