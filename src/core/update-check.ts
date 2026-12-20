@@ -6,10 +6,13 @@
  *
  * Two tag families exist: semver tags (`v1.0.0-alpha.12`) compared against
  * the installed marketing version, and daily tags (`daily-20261218`,
- * optionally `-r<run>` for a same-day rebuild). A daily build carries no
- * date in its version string, so "newer" for dailies is judged against
- * the last daily tag the user acknowledged (persisted by the caller):
- * an unacknowledged latest daily prompts once, then reads as latest.
+ * optionally `-r<run>` for a same-day rebuild). The release workflow
+ * stamps the native build number with its run number, and the `-r<run>`
+ * suffix is that same run number, so an installed build number identifies
+ * exactly which daily release is installed: build >= the latest tag's run
+ * means already latest, no acknowledgement needed. The acknowledged tag
+ * (persisted by the caller when the user downloads or dismisses in-app)
+ * remains as a fallback for builds without a usable build number.
  */
 
 export interface ReleaseAsset {
@@ -146,6 +149,12 @@ export type UpdateVerdict =
 
 export function evaluateUpdate(input: {
   currentVersion: string;
+  /**
+   * Installed native build number. Daily releases stamp it with the
+   * release workflow's run number — the same number as the tag's
+   * `-r<run>` suffix — so it identifies the installed daily release.
+   */
+  currentBuild?: number | null;
   /** Last daily tag the user already downloaded or dismissed, if any. */
   acknowledgedTag: string | null;
   releases: readonly AppRelease[];
@@ -163,6 +172,29 @@ export function evaluateUpdate(input: {
   if (tag.kind === 'daily') {
     if (input.acknowledgedTag && compareDailyTags(latest.tag, input.acknowledgedTag) <= 0) {
       return { status: 'latest', release: latest };
+    }
+    const build = input.currentBuild ?? null;
+    if (build !== null && Number.isFinite(build) && build > 0) {
+      if (tag.rerun > 0) {
+        // The tag suffix is the release run number, which is also the
+        // build number stamped into that release's binaries. Run numbers
+        // only grow, so build >= rerun means this release (or a newer
+        // one) is already installed — however it was installed.
+        return build >= tag.rerun
+          ? { status: 'latest', release: latest }
+          : { status: 'update', release: latest };
+      }
+      // A plain daily tag (first release of its day) carries no run
+      // number. Its run is newer than every `-r<run>` release before it,
+      // so an installed build above all listed rerun numbers can only be
+      // that plain release itself (or a later build not yet listed).
+      const maxRerun = input.releases.reduce((max, release) => {
+        const parsed = parseReleaseTag(release.tag);
+        return parsed.kind === 'daily' ? Math.max(max, parsed.rerun) : max;
+      }, 0);
+      if (build > maxRerun) {
+        return { status: 'latest', release: latest };
+      }
     }
     return { status: 'update', release: latest };
   }

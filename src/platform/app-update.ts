@@ -27,8 +27,11 @@ export async function checkForUpdate(acknowledgedTag: string | null): Promise<Up
   const releases = Array.isArray(body)
     ? body.map(parseGitHubRelease).filter((release): release is AppRelease => release !== null)
     : [];
+  const { version, build } = getAppVersion();
+  const buildNumber = build !== null && /^\d+$/.test(build) ? Number(build) : null;
   return evaluateUpdate({
-    currentVersion: getAppVersion().version,
+    currentVersion: version,
+    currentBuild: buildNumber,
     acknowledgedTag,
     releases,
   });

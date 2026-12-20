@@ -83,6 +83,67 @@ describe('evaluateUpdate', () => {
     ).toBe('update');
   });
 
+  it('does not prompt when the installed build is the latest daily run', () => {
+    // Build number = release workflow run number = the tag's -r suffix.
+    // Installed outside the app (no acknowledgement) must still read latest.
+    const releases = [release('daily-20261220-r34'), release('daily-20261220-r33')];
+    expect(
+      evaluateUpdate({
+        currentVersion: '1.0.0-alpha.47',
+        currentBuild: 34,
+        acknowledgedTag: null,
+        releases,
+      }).status,
+    ).toBe('latest');
+    expect(
+      evaluateUpdate({
+        currentVersion: '1.0.0-alpha.47',
+        currentBuild: 35,
+        acknowledgedTag: null,
+        releases,
+      }).status,
+    ).toBe('latest');
+    expect(
+      evaluateUpdate({
+        currentVersion: '1.0.0-alpha.47',
+        currentBuild: 33,
+        acknowledgedTag: null,
+        releases,
+      }).status,
+    ).toBe('update');
+  });
+
+  it('handles a plain daily tag (first release of the day) by build number', () => {
+    const releases = [release('daily-20261221'), release('daily-20261220-r34')];
+    // Installed yesterday's last rerun: the plain tag is newer.
+    expect(
+      evaluateUpdate({
+        currentVersion: '1.0.0-alpha.47',
+        currentBuild: 34,
+        acknowledgedTag: null,
+        releases,
+      }).status,
+    ).toBe('update');
+    // Installed the plain release itself (its run is above every rerun).
+    expect(
+      evaluateUpdate({
+        currentVersion: '1.0.0-alpha.47',
+        currentBuild: 35,
+        acknowledgedTag: null,
+        releases,
+      }).status,
+    ).toBe('latest');
+    // No usable build number: acknowledgement fallback still applies.
+    expect(
+      evaluateUpdate({
+        currentVersion: '1.0.0-alpha.47',
+        currentBuild: null,
+        acknowledgedTag: 'daily-20261221',
+        releases,
+      }).status,
+    ).toBe('latest');
+  });
+
   it('compares semver tags against the installed version', () => {
     expect(
       evaluateUpdate({
