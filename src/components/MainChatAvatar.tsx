@@ -35,7 +35,7 @@ export type MainChatAvatarState = 'idle' | 'routing' | 'executing' | 'waiting' |
 // enough to read at 44pt on a real device (the previous CSS-keyframe
 // version moved ~1pt / 3% and was effectively invisible in the header).
 // Shared-value animation on the UI thread, no JS timer; Reduce Motion
-// stills it and the ring/badge remain as static state.
+// stills it and the badge remains as static state.
 const STATE_PERIOD_MS: Record<MainChatAvatarState, number> = {
   idle: 2200,
   routing: 850,
@@ -83,27 +83,17 @@ export function MainChatAvatar({
   const t = useTokens();
   const reduceMotion = useReducedMotion();
   const progress = useSharedValue(0);
-  const ringProgress = useSharedValue(0);
 
   useEffect(() => {
     cancelAnimation(progress);
-    cancelAnimation(ringProgress);
     progress.value = 0;
-    ringProgress.value = 0;
     if (reduceMotion) return;
     progress.value = withRepeat(
       withTiming(1, { duration: STATE_PERIOD_MS[state], easing: Easing.inOut(Easing.quad) }),
       -1,
       true,
     );
-    if (state === 'executing' || state === 'done' || state === 'routing') {
-      ringProgress.value = withRepeat(
-        withTiming(1, { duration: 1150, easing: Easing.out(Easing.quad) }),
-        -1,
-        false,
-      );
-    }
-  }, [progress, ringProgress, reduceMotion, state]);
+  }, [progress, reduceMotion, state]);
 
   const livelyStyle = useAnimatedStyle(() => {
     const p = progress.value;
@@ -159,11 +149,6 @@ export function MainChatAvatar({
         };
     }
   });
-
-  const ringStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(ringProgress.value, [0, 1], [0.65, 0]),
-    transform: [{ scale: interpolate(ringProgress.value, [0, 1], [1.02, 1.6]) }],
-  }));
 
   const badgeStyle = useAnimatedStyle(() => ({
     transform: [{ scale: interpolate(progress.value, [0, 1], [1, 1.45]) }],
@@ -228,21 +213,6 @@ export function MainChatAvatar({
 
   const lively = (
     <View style={[styles.wrap, { width: size, height: size }]}>
-      {state === 'executing' || state === 'done' || state === 'routing' ? (
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            styles.ring,
-            {
-              width: size,
-              height: size,
-              borderRadius: size / 2,
-              borderColor: state === 'done' ? t.success : t.accent,
-            },
-            reduceMotion ? styles.ringStill : ringStyle,
-          ]}
-        />
-      ) : null}
       <Animated.View
         key={identity}
         entering={reduceMotion ? undefined : FadeIn.duration(280)}
@@ -314,14 +284,6 @@ const styles = StyleSheet.create({
   },
   octopusDisc: {
     overflow: 'hidden',
-  },
-  ring: {
-    position: 'absolute',
-    borderWidth: 2,
-  },
-  ringStill: {
-    opacity: 0.45,
-    transform: [{ scale: 1.12 }],
   },
   badge: {
     position: 'absolute',

@@ -266,8 +266,8 @@ const styles = StyleSheet.create({
     marginBottom: 3,
   },
   avatarGlass: {
-    // Glass halo behind (not around) the avatar, so the avatar's
-    // executing ring and state badge are never clipped by the surface.
+    // Liquid-glass / frosted disc behind the avatar (alpha.37: no
+    // halo ring animation — glass material only, octopus motion stays).
     position: 'absolute',
     top: 0,
     right: 0,

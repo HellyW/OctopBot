@@ -17,12 +17,10 @@ import {
 
 /**
  * The current main-chat task as visible steps — assign, execute, finish —
- * Muse-style, in a centred glass capsule sized to its content. Each step
- * carries its own elapsed time underneath (ticking while it runs, frozen
- * once it ends); when the reply lands the capsule shows every step done
- * with the total for a short linger, then hides. One message is one
- * routed task; the capsule names its stage instead of leaving the user
- * to guess from a spinner. Hidden when idle with an empty queue.
+ * in a small centred glass capsule, one line, no elapsed times
+ * (alpha.37 minimal redesign). When the reply lands the capsule shows
+ * every step done for a short linger, then hides. Hidden when idle
+ * with an empty queue.
  */
 export function MainChatTaskStatus({
   routing,
@@ -74,17 +72,6 @@ export function MainChatTaskStatus({
   }, [phase]);
 
   const running = timer.phase !== null;
-  useEffect(() => {
-    if (!running) {
-      return;
-    }
-    const interval = setInterval(() => {
-      setClock(prev => ({ ...prev, now: Date.now() }));
-    }, 1000);
-    return () => {
-      clearInterval(interval);
-    };
-  }, [running]);
 
   // After the finish linger runs out, re-render once so the capsule
   // hides even though no prop changed.
@@ -119,7 +106,7 @@ export function MainChatTaskStatus({
   const completed = view.completed && showTimer;
   const stepState = (state: MainTaskStepState): MainTaskStepState => (completed ? 'done' : state);
 
-  const step = (state: MainTaskStepState, label: string, elapsed: string) => (
+  const step = (state: MainTaskStepState, label: string) => (
     <View style={styles.step}>
       <View style={styles.stepHead}>
         <View
@@ -160,22 +147,12 @@ export function MainChatTaskStatus({
           {label}
         </Text>
       </View>
-      <Text
-        style={[
-          styles.stepElapsed,
-          { color: state === 'active' || state === 'waiting' ? t.textPrimary : t.textSecondary },
-        ]}
-        numberOfLines={1}
-      >
-        {elapsed}
-      </Text>
     </View>
   );
 
   // No executor name: the conversation's route chip already names the
   // expert; repeating it here only added noise.
   const trailing = [
-    showTimer && view.totalLabel !== null ? strings.mainChat.taskTotal(view.totalLabel) : null,
     parallel > 1 ? strings.mainChat.taskParallel(parallel) : null,
     queued > 0 ? strings.mainChat.taskQueued(queued) : null,
     held ? strings.mainChat.taskHeld : null,
@@ -203,7 +180,7 @@ export function MainChatTaskStatus({
       ]
         .filter(Boolean)
         .join(' · ')}
-      style={[styles.capsuleWrap, { width: Math.min(380, width * 0.92) }]}
+      style={[styles.capsuleWrap, { maxWidth: width * 0.92 }]}
     >
       <GlassSurface
         glassStyle="regular"
@@ -211,23 +188,11 @@ export function MainChatTaskStatus({
         fallbackStyle={{ borderColor: t.borderSubtle }}
       >
         <View style={styles.steps}>
-          {step(
-            stepState(status.assign),
-            strings.mainChat.taskAssign,
-            showTimer ? view.assignLabel : '--',
-          )}
+          {step(stepState(status.assign), strings.mainChat.taskAssign)}
           <View style={[styles.connector, { backgroundColor: t.borderSubtle }]} />
-          {step(
-            stepState(status.execute),
-            strings.mainChat.taskExecute,
-            showTimer ? view.executeLabel : '--',
-          )}
+          {step(stepState(status.execute), strings.mainChat.taskExecute)}
           <View style={[styles.connector, { backgroundColor: t.borderSubtle }]} />
-          {step(
-            stepState(status.finish),
-            strings.mainChat.taskFinish,
-            showTimer ? view.finishLabel : '--',
-          )}
+          {step(stepState(status.finish), strings.mainChat.taskFinish)}
         </View>
         {trailing ? (
           <Text style={[styles.trailing, { color: t.textSecondary }]} numberOfLines={1}>
@@ -249,39 +214,33 @@ const styles = StyleSheet.create({
   },
   capsule: {
     borderWidth: StyleSheet.hairlineWidth,
-    // Squircle, not a full pill: with the elapsed row (and sometimes a
-    // trailing line) a 999 radius pinches the ends around the text.
-    borderRadius: 26,
+    // Full pill: one line only now (alpha.37 minimal capsule).
+    borderRadius: 999,
     ...continuousCorners,
-    paddingHorizontal: 18,
-    paddingVertical: 9,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
     alignItems: 'center',
     gap: 3,
   },
   steps: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    alignSelf: 'stretch',
-    gap: 8,
-  },
-  // Equal columns: each stage gets the same width whatever its label or
-  // elapsed text, so the three heads and times sit on one grid.
-  step: {
-    flex: 1,
     alignItems: 'center',
-    gap: 1,
+    gap: 6,
+  },
+  step: {
+    alignItems: 'center',
   },
   stepHead: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    height: 18,
-    gap: 5,
+    height: 16,
+    gap: 4,
   },
   stepMark: {
-    width: 18,
-    height: 18,
-    borderRadius: 9,
+    width: 16,
+    height: 16,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
@@ -300,19 +259,9 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
     textAlign: 'center',
   },
-  stepElapsed: {
-    ...typeScale.caption2,
-    fontVariant: ['tabular-nums'],
-    includeFontPadding: false,
-    textAlign: 'center',
-    alignSelf: 'stretch',
-    height: typeScale.caption2.lineHeight,
-  },
   connector: {
-    width: 14,
+    width: 10,
     height: StyleSheet.hairlineWidth,
-    // Centre on the step head row (18pt mark), not the whole column.
-    marginTop: 9,
     flexShrink: 0,
   },
   trailing: {

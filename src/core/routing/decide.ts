@@ -101,12 +101,15 @@ function rankedForChoice(input: DecideRouteInput, roster: readonly RouteCandidat
 /** The classifier expert must never be selected (dead loop). Excluded
  * by id AND by its system name marker, whichever is known. */
 export const CLASSIFIER_EXPERT_NAME = '主聊路由 · 分类';
+export function isClassifierExpertName(name: string | null | undefined): boolean {
+  return name?.trim() === CLASSIFIER_EXPERT_NAME;
+}
 
 export function decideRoute(input: DecideRouteInput): DecideRouteResult {
   const { message, defaultAgentId } = input;
   const roster = input.candidates.filter(
     row =>
-      row.agentId !== input.classifierAgentId && row.name !== CLASSIFIER_EXPERT_NAME,
+      row.agentId !== input.classifierAgentId && !isClassifierExpertName(row.name),
   );
   let decision: MainChatRouteDecision | null = null;
   let corrected = false;

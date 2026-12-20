@@ -83,7 +83,9 @@ export const ROUTER_CONFIDENCE_MIN = 0.65;
 export const ROUTER_THREAD_CONFIDENCE_MIN = 0.85;
 
 /** How many recent threads per expert the router is offered. */
-export const ROUTE_CANDIDATE_THREADS_PER_EXPERT = 12;
+// 6 (alpha.37, was 12): reuse needs the same concrete matter, which
+// ranks first; a longer tail mostly bloats every classification prompt.
+export const ROUTE_CANDIDATE_THREADS_PER_EXPERT = 6;
 
 /**
  * Title of the dedicated main-chat thread on the default expert. The thread
@@ -125,20 +127,21 @@ export function buildRouterPrompt(
   // to the keyword heuristic's guess (including its false positives), and
   // roster order is name-sorted for the same reason — the classifier must
   // judge semantics, not ratify a pre-ranking.
-  // Cap the roster at 32 for prompt size, but never by name order alone:
+  // Cap the roster at 16 for prompt size (callers pre-filter to ~8;
+  // alpha.37 slimming), but never by name order alone:
   // an expert past the alphabetical cut would be invisible to the
   // classifier and its messages would always fall to the default. Keep
   // the default plus the strongest local contenders, then name-sort the
   // survivors so position still carries no ranking signal.
   const selected =
-    experts.length <= 32
+    experts.length <= 16
       ? experts
       : [
           ...experts.filter(expert => expert.agentId === defaultAgentId),
           ...[...experts]
             .filter(expert => expert.agentId !== defaultAgentId)
             .sort((a, b) => (b.localScore ?? 0) - (a.localScore ?? 0))
-            .slice(0, 31),
+            .slice(0, 15),
         ];
   const roster = [...selected]
     .sort((a, b) => a.name.localeCompare(b.name) || a.agentId.localeCompare(b.agentId))
@@ -146,23 +149,23 @@ export function buildRouterPrompt(
       agent_id: expert.agentId,
       name: clean(expert.name, 60),
       is_default: defaultAgentId !== undefined && expert.agentId === defaultAgentId,
-      description: clean(expert.description ?? '', 400),
-      capabilities: (expert.capabilities ?? []).slice(0, 12).map(row => clean(row, 160)),
-      topics: (expert.topics ?? []).slice(0, 18).map(row => clean(row, 40)),
+      description: clean(expert.description ?? '', 240),
+      capabilities: (expert.capabilities ?? []).slice(0, 8).map(row => clean(row, 80)),
+      topics: (expert.topics ?? []).slice(0, 12).map(row => clean(row, 32)),
       thread_count: expert.threadCount ?? expert.threads.length,
       recent_conversations: (expert.recentConversationTitles ?? [])
-        .slice(0, 8)
-        .map(row => clean(row, 80)),
+        .slice(0, 5)
+        .map(row => clean(row, 60)),
       threads: expert.threads.slice(0, ROUTE_CANDIDATE_THREADS_PER_EXPERT).map(thread => ({
         thread_id: thread.threadId,
         title: clean(thread.title, 80),
-        summary: clean(thread.summary ?? '', 220),
-        keywords: (thread.keywords ?? []).slice(0, 10).map(row => clean(row, 40)),
+        summary: clean(thread.summary ?? '', 120),
+        keywords: (thread.keywords ?? []).slice(0, 6).map(row => clean(row, 32)),
       })),
     }));
   const context =
     recentContext.length > 0
-      ? `\n最近的主聊上下文（JSON 数组，仅供判断话题延续）：\n${JSON.stringify(recentContext.slice(-5).map(line => clean(line, 160)))}\n`
+      ? `\n最近的主聊上下文（JSON 数组，仅供判断话题延续）：\n${JSON.stringify(recentContext.slice(-5).map(line => clean(line, 120)))}\n`
       : '';
   return [
     '你是主聊的消息路由器。只做分类，不要回答消息本身，不要调用任何工具。',
@@ -183,7 +186,7 @@ export function buildRouterPrompt(
     // JSON-encoding the message keeps embedded quotes/newlines/fake JSON from
     // breaking out of its field; capped so a huge paste cannot bloat the
     // classification turn (routing only needs the gist).
-    `新消息（JSON 字符串）：\n${JSON.stringify(message.slice(0, 4000))}`,
+    `新消息（JSON 字符串）：\n${JSON.stringify(message.slice(0, 2000))}`,
     '',
     '只输出一个 JSON 对象，不要输出任何其他文字：',
     '{"agent_id":"专家id","thread_id":"已有对话id或null","reason":"一句话理由","confidence":0.9,"thread_confidence":0.9,"evidence":"依据原词","no_match":false,"suggested_expert":null}',

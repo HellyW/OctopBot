@@ -6,6 +6,7 @@ import { cacheScope } from '@/core/data-cache';
 import { feedbackSummary, parseFeedbackStats } from '@/core/routing-strategy';
 import {
   forgetClassifierExpert,
+  isClassifierExpertName,
   readClassifierExpertRecord,
   type ClassifierExpertRecord,
 } from '@/features/main-chat';
@@ -83,7 +84,7 @@ export function SettingsMainChatExpertScreen() {
           }}
         />
         {agents
-          .filter(agent => agent.name !== '主聊路由 · 分类')
+          .filter(agent => !isClassifierExpertName(agent.name))
           .map((agent, index, visible) => (
           <SettingsRow
             key={agent.agent_id}

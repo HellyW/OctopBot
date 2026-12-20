@@ -21,7 +21,9 @@
 
 export {
   applyRouteChoicePick,
+  CLASSIFIER_EXPERT_NAME,
   decideRoute,
+  isClassifierExpertName,
   type DecideRouteInput,
   type DecideRouteResult,
 } from './decide';

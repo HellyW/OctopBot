@@ -39,6 +39,7 @@ import Animated, {
 import {
   Check,
   ChevronDown,
+  CircleX,
   ChevronRight,
   Copy,
   Plus,
@@ -172,6 +173,7 @@ import {
 // Fork extension (alpha.32): routing feedback stats (calibration +
 // settings summary), recorded beside correction samples.
 import {
+  isClassifierExpertName,
   parseFeedbackStats,
   recordRouteFeedback,
   serializeFeedbackStats,
@@ -3512,7 +3514,7 @@ function ThreadScreenInner({
     void (async () => {
       const agents = await fetchAgents(httpClientRef.current, user).catch(() => []);
       const others = agents
-        .filter(agent => agent.agent_id !== entry.agentId && agent.name !== '主聊路由 · 分类')
+        .filter(agent => agent.agent_id !== entry.agentId && !isClassifierExpertName(agent.name))
         .slice(0, 8);
       if (others.length === 0) return;
       Alert.alert(stringsRef.current.mainChat.reassign, entry.userText.slice(0, 80), [
@@ -4648,7 +4650,10 @@ function ThreadScreenInner({
                     accessibilityRole="button"
                     accessibilityLabel={strings.mainChat.feedbackRight}
                     testID={`main-chat-feedback-right-${entryId}`}
-                    style={styles.routeFeedbackButton}
+                    style={[
+                      styles.routeFeedbackButton,
+                      { backgroundColor: tokens.successSoft, borderColor: tokens.success },
+                    ]}
                     onPress={() => {
                       recordCorrectionSample(entry.userText, entry.agentId, entry.agentName);
                       recordRouteFeedbackEvent({
@@ -4660,7 +4665,8 @@ function ThreadScreenInner({
                       setRouteFeedbackGiven(prev => new Set(prev).add(entryId));
                     }}
                   >
-                    <Text style={[styles.routeText, { color: tokens.textTertiary }]}>
+                    <Check size={16} strokeWidth={2.5} color={tokens.success} />
+                    <Text style={[styles.routeFeedbackText, { color: tokens.textPrimary }]}>
                       {strings.mainChat.feedbackRight}
                     </Text>
                   </PressableScale>
@@ -4668,7 +4674,10 @@ function ThreadScreenInner({
                     accessibilityRole="button"
                     accessibilityLabel={strings.mainChat.feedbackWrong}
                     testID={`main-chat-feedback-wrong-${entryId}`}
-                    style={styles.routeFeedbackButton}
+                    style={[
+                      styles.routeFeedbackButton,
+                      { backgroundColor: tokens.dangerSoft, borderColor: tokens.danger },
+                    ]}
                     onPress={() => {
                       recordRouteFeedbackEvent({
                         kind: 'wrong',
@@ -4680,7 +4689,8 @@ function ThreadScreenInner({
                       openRouteAdjust(entryId);
                     }}
                   >
-                    <Text style={[styles.routeText, { color: tokens.textTertiary }]}>
+                    <CircleX size={16} color={tokens.danger} />
+                    <Text style={[styles.routeFeedbackText, { color: tokens.textPrimary }]}>
                       {strings.mainChat.feedbackWrong}
                     </Text>
                   </PressableScale>
@@ -6367,16 +6377,25 @@ const styles = StyleSheet.create({
   routeFeedbackRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 8,
     alignSelf: 'flex-start',
     paddingLeft: 32,
   },
   routeFeedbackButton: {
     minHeight: layout.hitTarget,
+    flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'center',
+    gap: 6,
     borderRadius: layout.hitTarget / 2,
     ...continuousCorners,
-    paddingHorizontal: 8,
+    borderWidth: 1,
+    borderColor: 'transparent',
+    paddingHorizontal: 14,
+  },
+  routeFeedbackText: {
+    ...typeScale.subheadline,
+    fontWeight: '600',
   },
   routeRow: {
     flexDirection: 'row',

@@ -80,7 +80,7 @@ import {
   type ExpertProfile,
   type RoutingFeedbackStats,
 } from '@/core/routing';
-import { CLASSIFIER_EXPERT_NAME } from '@/core/routing/decide';
+import { CLASSIFIER_EXPERT_NAME, isClassifierExpertName } from '@/core/routing/decide';
 import { readDataCache, writeDataCache } from '@/platform/data-cache';
 import {
   embedTexts,
@@ -106,7 +106,10 @@ import { readDurable, writeDurable } from '@/platform/durable-store';
 const MAIN_THREAD_KEY = 'main-chat.thread';
 const TRANSCRIPT_KEY = 'main-chat.transcript';
 /** Classification is a short JSON reply; a slow router must not stall sends. */
-const ROUTER_TIMEOUT_MS = 25_000;
+// 15s: classification early-finishes when the JSON closes, so a turn
+// still open at 15s is a stalled model, not a slow decision — fall
+// back to local heuristic/context instead of stalling the send.
+const ROUTER_TIMEOUT_MS = 15_000;
 
 export interface StoredMainThread {
   agentId: string;
@@ -1028,7 +1031,7 @@ function expertTurn(options: ExpertTurnOptions, send: boolean): Promise<ExpertTu
  * workspace-file write API, so nothing is written server-side beyond
  * creating the expert itself. Creation failure falls back to the
  * default expert and never blocks a send. */
-export { CLASSIFIER_EXPERT_NAME } from '@/core/routing/decide';
+export { CLASSIFIER_EXPERT_NAME, isClassifierExpertName } from '@/core/routing/decide';
 const CLASSIFIER_EXPERT_KEY = 'routing-classifier-expert';
 const CLASSIFIER_MEMORY_KEY = 'routing-classifier-memory';
 
@@ -1070,7 +1073,8 @@ async function ensureClassifierExpert(
   if (record && agents.some(agent => agent.agent_id === record.agentId)) {
     return record.agentId;
   }
-  const existing = agents.find(agent => agent.name === CLASSIFIER_EXPERT_NAME);
+  // Id record above wins; name match adopts an already-created expert.
+  const existing = agents.find(agent => isClassifierExpertName(agent.name));
   if (existing) {
     if (scope) {
       void writeDataCache(scope, CLASSIFIER_EXPERT_KEY, {
@@ -1087,11 +1091,14 @@ async function ensureClassifierExpert(
       buildExpertCreateBody({
         name: CLASSIFIER_EXPERT_NAME,
         description: '系统专家：仅供主聊分配消息，请勿手动对话',
+        // Slim by design (alpha.37): the per-turn router prompt carries
+        // the full rules/roster/context, so the standing role prompt only
+        // pins identity + output shape — duplicating rules here costs
+        // tokens on every classification and can drift from the prompt.
         rolePrompt: [
-          '你是主聊的路由分类专家，只做专家分配判断，不回答用户问题。',
-          '只输出一个 JSON 对象（agent_id/thread_id/reason/confidence/thread_confidence/evidence/no_match/suggested_expert），不要解释、不要寒暄、不要 markdown 代码块。',
-          '分配三条原则：1) 先根据上下文，消息可能延续上文某段对话；2) 先分配专家、再分配会话，旧会话相似不能跨专家抢任务；3) 没有合适专家时判断是否值得新建专家并建议，否则交给上下文最相似的专家，默认专家只作最后兜底。',
-          'confidence 填真实把握（0-1），evidence 填可核查依据原词。判断保守、稳定、低随机：同类问题给一致结论，绝不瞎分配。',
+          '你是「主聊路由 · 分类」，只做专家分配判断，不回答问题、不调用工具。',
+          '只输出一个 JSON 对象（agent_id/thread_id/reason/confidence/thread_confidence/evidence/no_match/suggested_expert），无解释、无寒暄、无代码块。',
+          '先上下文、先专家后会话、无合适专家先建议新建；保守稳定，绝不瞎分配。',
         ].join('\n'),
       }),
     );
@@ -1172,9 +1179,10 @@ async function classifierMemoryNote(
     for (const row of corrections) {
       byExpert.set(row.agentName, (byExpert.get(row.agentName) ?? 0) + 1);
     }
-    lines.push(
-      `用户历史改派倾向：${[...byExpert.entries()].map(([name, n]) => `${name}×${n}`).join('、')}`,
-    );
+    // Bounded sediment: top 8 experts by count, one compact line —
+    // memory must not grow the prompt with history length.
+    const top = [...byExpert.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
+    lines.push(`用户历史改派倾向：${top.map(([name, n]) => `${name}×${n}`).join('、')}`);
   }
   if (scope && lines.length) {
     void writeDataCache(scope, CLASSIFIER_MEMORY_KEY, {
@@ -1401,7 +1409,7 @@ export async function routeMainChatMessage(
   const index = await ensureRoutingIndex(
     deps.http,
     deps.scope ?? null,
-    input.agents.filter(agent => agent.name !== CLASSIFIER_EXPERT_NAME),
+    input.agents.filter(agent => !isClassifierExpertName(agent.name)),
     input.mainThreadId,
   ).catch((): RoutingIndex => ({
     version: ROUTING_INDEX_VERSION,
