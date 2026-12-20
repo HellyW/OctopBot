@@ -667,7 +667,7 @@ export function cascadeRouteDecision(
     // pickSimilarThread already applied its own strict bar (evidence
     // threshold + margin + matched words), so a reuse it approved
     // carries at least the router thread-confidence floor.
-    threadConfidence: similar ? Math.min(0.95, Math.max(0.85, 0.75 + bestThreadScore * 0.1)) : null,
+    threadConfidence: similar ? Math.min(0.95, Math.max(0.7, 0.65 + bestThreadScore * 0.1)) : null,
     evidence: matchedText || best.expert.name,
     source: 'heuristic',
   };

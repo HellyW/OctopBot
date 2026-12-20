@@ -129,7 +129,7 @@ describe('semanticRouteDecision (宁可兜底不要错分)', () => {
     ).toBeNull();
   });
 
-  it('reuses a conversation only on a near-duplicate thread match', () => {
+  it('reuses a conversation on a same-topic semantic match (alpha.51 bar 0.80)', () => {
     const rows: SemanticExpertScore[] = [
       {
         agentId: 'nas',
@@ -143,7 +143,11 @@ describe('semanticRouteDecision (宁可兜底不要错分)', () => {
       { agentId: 'main', score: 0.6, profileScore: 0.6, threads: [] },
     ];
     expect(semanticRouteDecision(rows, roster, 'main', null)?.threadId).toBe('nas-t1');
+    // Same-topic rewording (0.84) now returns to the conversation.
     rows[0].threads[0].score = 0.84;
+    expect(semanticRouteDecision(rows, roster, 'main', null)?.threadId).toBe('nas-t1');
+    // Below the session bar it still opens fresh.
+    rows[0].threads[0].score = 0.75;
     expect(semanticRouteDecision(rows, roster, 'main', null)?.threadId).toBeNull();
   });
 });

@@ -1045,3 +1045,91 @@ describe('parallel completion order (alpha.45)', () => {
     expect(users.map(turn => (turn.kind === 'user' ? turn.entryId : ''))).toEqual(['a', 'b']);
   });
 });
+describe('session reuse (alpha.51: expert strict, session layer relaxed)', () => {
+  const base = {
+    agentId: 'coder',
+    threadId: 'thr_code1',
+    reason: null,
+    suggestedExpert: null,
+    confidence: 0.9,
+    evidence: '代码专家 崩溃',
+    leaveContextReason: null,
+    source: 'router' as const,
+  };
+
+  it('reuses at thread confidence 0.72 (was vetoed by the 0.85 bar)', () => {
+    const decision = applyRouterConfidenceGate(
+      { ...base, threadConfidence: 0.72 },
+      experts,
+      '登录页崩溃那事后来怎么样了',
+      'main',
+    );
+    expect(decision.agentId).toBe('coder');
+    expect(decision.threadId).toBe('thr_code1');
+  });
+
+  it('still opens fresh when thread confidence is low and no local evidence', () => {
+    const decision = applyRouterConfidenceGate(
+      { ...base, threadId: 'thr_code2', threadConfidence: 0.5 },
+      experts,
+      '帮我写一首诗',
+      'main',
+    );
+    expect(decision.threadId).toBeNull();
+  });
+
+  it('expert bar unchanged: low expert confidence still falls to default', () => {
+    const decision = applyRouterConfidenceGate(
+      { ...base, confidence: 0.4, threadConfidence: 0.95, evidence: '无关' },
+      experts,
+      '随便聊聊',
+      'main',
+    );
+    expect(decision.agentId).toBe('main');
+    expect(decision.threadId).toBeNull();
+  });
+
+  it('rescues reuse when classifier picked expert but no conversation', () => {
+    const decision = applyRouterConfidenceGate(
+      { ...base, threadId: null, threadConfidence: null },
+      experts,
+      '登录页崩溃的问题还没好',
+      'main',
+    );
+    expect(decision.threadId).toBe('thr_code1');
+  });
+
+  it('clearly unrelated new topic still opens a fresh conversation', () => {
+    const decision = applyRouterConfidenceGate(
+      { ...base, threadId: null, threadConfidence: null },
+      experts,
+      '帮我订一张去北京的机票',
+      'main',
+    );
+    expect(decision.threadId).toBeNull();
+    expect(pickSimilarThread('帮我订一张去北京的机票', experts[1].threads)).toBeNull();
+  });
+
+  it('recently active conversation wins an otherwise tied match', () => {
+    const now = 1_800_000_000_000;
+    const threads = [
+      { threadId: 'old', title: '登录页崩溃修复', lastActiveAt: now - 90 * 86_400_000 },
+      { threadId: 'fresh', title: '登录页崩溃修复', lastActiveAt: now - 3_600_000 },
+    ];
+    expect(pickSimilarThread('登录页崩溃又出现了', threads, undefined, now)?.threadId).toBe(
+      'fresh',
+    );
+  });
+
+  it('topic fingerprint keywords pull a reworded continuation home', () => {
+    const threads = [
+      {
+        threadId: 'mount',
+        title: '周会记录',
+        keywords: ['openlist', '挂载', '掉线'],
+        lastActiveAt: Date.now(),
+      },
+    ];
+    expect(pickSimilarThread('openlist 挂载又掉线了', threads)?.threadId).toBe('mount');
+  });
+});

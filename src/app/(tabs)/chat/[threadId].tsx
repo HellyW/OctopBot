@@ -4789,7 +4789,8 @@ function ThreadScreenInner({
                 (item.routeReason ? ` · ${item.routeReason}` : '')
               }，${strings.mainChat.openThread}`}
               testID={`main-chat-route-${item.agentId}`}
-              style={styles.routeRow}
+              hitSlop={{ top: 6, bottom: 6, left: 8, right: 8 }}
+              style={[styles.routeRow, { backgroundColor: tokens.overlaySubtle }]}
               onLongPress={() => showRouteExplanation(item.entryId)}
               accessibilityHint={strings.mainChat.adjustHint}
               onPress={() => {
@@ -4802,10 +4803,10 @@ function ThreadScreenInner({
                 iconName={item.iconName ?? null}
                 iconUrl={item.iconUrl ?? null}
                 color={item.color ?? null}
-                size={24}
+                size={18}
                 fallbackTextSecondary={tokens.textSecondary}
               />
-              <Text style={[styles.routeText, { color: tokens.textSecondary }]} numberOfLines={2}>
+              <Text style={[styles.routeText, { color: tokens.textTertiary }]} numberOfLines={2}>
                 {(item.correction ? strings.mainChat.correctionChip : '') +
                   strings.mainChat.routedTo(item.agentName, item.threadTitle, item.reused) +
                   (item.routeReason ? ` · ${item.routeReason}` : '')}
@@ -4934,7 +4935,8 @@ function ThreadScreenInner({
                 accessibilityRole="button"
                 accessibilityLabel={strings.mainChat.noExpertFits(suggestion.name)}
                 testID="main-chat-create-expert"
-                style={styles.routeRow}
+                hitSlop={{ top: 6, bottom: 6, left: 8, right: 8 }}
+                style={[styles.routeRow, { backgroundColor: tokens.overlaySubtle }]}
                 onPress={() => {
                   Alert.alert(
                     strings.mainChat.createExpert,
@@ -6079,9 +6081,11 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
         ? strings.readAloud.stop
         : strings.readAloud.play;
 
-  return (
-    <View style={styles.assistantBlock}>
-      <SpeakerLabel label={speaker} header />
+  // Main chat (alpha.51 classification): the expert reply is a neutral
+  // left bubble headed by the expert's avatar + name — mirror of the
+  // user's accent right bubble. Plain expert chats keep full-width prose.
+  const body = (
+    <>
       {expertName ? (
         <View style={styles.expertLabelRow} testID="main-chat-answer-expert">
           <AgentAvatar
@@ -6092,7 +6096,7 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
             size={20}
             fallbackTextSecondary={t.textSecondary}
           />
-          <Text style={[styles.expertLabelText, { color: t.textSecondary }]} numberOfLines={1}>
+          <Text style={[styles.expertLabelText, { color: t.textPrimary }]} numberOfLines={1}>
             {expertName}
           </Text>
         </View>
@@ -6143,6 +6147,24 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
         <CitationChips citations={citations} onOpen={onOpenCitation} />
       ) : null}
       <AssistantFiles files={replyFiles} access={fileAccess} onOpenImage={onOpenImage} />
+    </>
+  );
+  return (
+    <View style={styles.assistantBlock}>
+      <SpeakerLabel label={speaker} header />
+      {expertName ? (
+        <View
+          testID="main-chat-expert-bubble"
+          style={[
+            styles.expertBubble,
+            { backgroundColor: t.surface, borderColor: t.borderSubtle },
+          ]}
+        >
+          {body}
+        </View>
+      ) : (
+        body
+      )}
       {showActions ? (
         <View style={styles.replyActions}>
           <IconButton
@@ -6220,21 +6242,18 @@ const ErrorTurnItem = memo(function ErrorTurnItem({
 }) {
   const { tokens } = useTheme();
   return (
-    <View
-      style={[
-        styles.errorCard,
-        { backgroundColor: tokens.overlaySubtle, borderColor: tokens.borderSubtle },
-      ]}
-    >
+    <View style={[styles.errorCard, { backgroundColor: tokens.dangerSoft }]}>
+      <CircleX size={14} strokeWidth={2.5} color={tokens.danger} />
       <Text style={[styles.errorText, { color: tokens.textSecondary }]}>{text}</Text>
       {retryText !== undefined ? (
         <PressableScale
           accessibilityRole="button"
           testID="chat-retry-send"
           onPress={() => onRetry(retryText, retryAttachments)}
-          style={[styles.errorAction, { backgroundColor: tokens.surface }]}
+          hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+          style={styles.errorAction}
         >
-          <Text style={[styles.errorActionLabel, { color: tokens.textPrimary }]}>{retryLabel}</Text>
+          <Text style={[styles.errorActionLabel, { color: tokens.accent }]}>{retryLabel}</Text>
         </PressableScale>
       ) : null}
     </View>
@@ -6713,9 +6732,9 @@ const styles = StyleSheet.create({
   routeFeedbackRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 6,
-    alignSelf: 'flex-start',
-    paddingLeft: 32,
+    alignSelf: 'center',
     marginVertical: 2,
   },
   // Fork extension (alpha.38): small visual pill in step with the route
@@ -6736,22 +6755,25 @@ const styles = StyleSheet.create({
     ...typeScale.footnote,
     fontWeight: '600',
   },
+  // Function hint (alpha.51): centered weak strip, never a bubble — the
+  // user/expert bubbles are the only message-shaped things on screen.
   routeRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    alignSelf: 'flex-start',
-    minHeight: layout.hitTarget,
-    borderRadius: layout.hitTarget / 2,
+    gap: 6,
+    alignSelf: 'center',
+    minHeight: 32,
+    borderRadius: 16,
     ...continuousCorners,
-    paddingHorizontal: 2,
-    paddingVertical: 4,
-    marginVertical: 2,
-    maxWidth: '100%',
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    marginVertical: 4,
+    maxWidth: '92%',
   },
   routeText: {
-    ...typeScale.footnote,
+    ...typeScale.caption1,
     flexShrink: 1,
+    textAlign: 'center',
   },
   mainEmpty: {
     flex: 1,
@@ -6769,11 +6791,23 @@ const styles = StyleSheet.create({
   assistantBlock: {
     alignSelf: 'stretch',
   },
+  expertBubble: {
+    alignSelf: 'flex-start',
+    maxWidth: '92%',
+    borderTopLeftRadius: radius.bubble,
+    borderTopRightRadius: radius.bubble,
+    borderBottomLeftRadius: radius.bubbleTail,
+    borderBottomRightRadius: radius.bubble,
+    ...continuousCorners,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
   expertLabelRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    marginBottom: 4,
+    marginBottom: 6,
   },
   expertLabelText: {
     ...typeScale.footnote,
@@ -6792,15 +6826,21 @@ const styles = StyleSheet.create({
   inputWrap: { paddingHorizontal: layout.screenMargin },
   planReady: { paddingBottom: 8 },
   hitlSubmitting: { ...typeScale.footnote, paddingVertical: 6 },
+  // System hint (alpha.51): centered weak strip with a danger tint,
+  // visually below both bubbles; retry stays a tappable text action.
   errorCard: {
-    alignSelf: 'stretch',
-    gap: 10,
-    padding: 14,
-    borderRadius: radius.pill,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    marginVertical: 4,
+    borderRadius: 16,
     ...continuousCorners,
-    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: '92%',
   },
-  errorText: { ...typeScale.headline, flex: 1 },
+  errorText: { ...typeScale.caption1, flexShrink: 1, textAlign: 'center' },
   errorRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   reconnectBar: {
     flexDirection: 'row',
@@ -6816,14 +6856,12 @@ const styles = StyleSheet.create({
   },
   reconnectText: { ...typeScale.headline, flex: 1 },
   errorAction: {
-    alignSelf: 'flex-start',
-    minHeight: layout.hitTarget,
-    paddingHorizontal: 14,
-    borderRadius: radius.pill,
+    minHeight: 28,
+    paddingHorizontal: 6,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  errorActionLabel: { ...typeScale.headline },
+  errorActionLabel: { ...typeScale.caption1, fontWeight: '700' },
   hitlCard: {
     alignSelf: 'stretch',
     gap: 12,

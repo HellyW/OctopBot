@@ -87,8 +87,12 @@ export interface MainChatRouteDecision {
 
 /** Below this, a non-default expert choice is not trusted: default answers. */
 export const ROUTER_CONFIDENCE_MIN = 0.65;
-/** Reusing a conversation needs more certainty than picking the expert. */
-export const ROUTER_THREAD_CONFIDENCE_MIN = 0.85;
+/** Session-layer bar once the expert is settled (alpha.51): 0.7, not 0.85.
+ * Expert choice stays strict (anti-瞎分配); inside the right expert, a
+ * same-topic continuation reworded must return to its conversation instead
+ * of fragmenting into a new one. Only a clearly unrelated new topic opens
+ * a fresh conversation. */
+export const ROUTER_THREAD_CONFIDENCE_MIN = 0.7;
 
 /** How many recent threads per expert the router is offered. */
 // 6 (alpha.37, was 12): reuse needs the same concrete matter, which
@@ -169,6 +173,14 @@ export function buildRouterPrompt(
         title: clean(thread.title, 80),
         summary: clean(thread.summary ?? '', 240),
         keywords: (thread.keywords ?? []).slice(0, 10).map(row => clean(row, 48)),
+        ...(thread.lastActiveAt
+          ? {
+              active_days_ago: Math.max(
+                0,
+                Math.floor((Date.now() - thread.lastActiveAt) / 86_400_000),
+              ),
+            }
+          : {}),
       })),
     }));
   const context =
@@ -182,12 +194,12 @@ export function buildRouterPrompt(
     '分配原则：有明确归属就分配给对应专家，不要因为消息没有复述专家名或平台名就兜底。专家名、职责、能力、话题、recent_conversations（该专家最近实际处理过的会话标题）共同界定其管辖范围：某专家名或职责指向某个系统/平台/数据源时，查询该领域的数据、记录、状态、历史，或执行该领域的操作，都归他管，哪怕消息只说事情本身、没提系统名。recent_conversations 只作管辖证据，不是可复用对话，绝不能把其中标题当 thread_id。',
     '非必要不使用默认专家：只要有任一信号——上文专家、话题/职责/能力归属、分类教训或用户改派倾向——就选对应专家，绝不落默认。几位专家难分高下时选管辖更具体或与上文更相关的那位，不要用默认专家裁决平局。只有同时满足无上文、无话题归属、无教训、且分类无把握（日常通用问题、信号太弱看不出归属、没有任何专家管这件事）时，才选 is_default 为 true 的默认专家（thread_id 填 null）。领域归属明确时不要以“没把握”为由兜底，confidence 填真实把握即可。',
     '先匹配专家、再匹配会话：专家选择只看职责/能力/话题的管辖范围；某专家处理过类似会话不能成为把任务转给他的理由。选定专家后，才在该专家自己的对话里决定是否复用；跨专家复用会话禁止。',
-    '复用对话的门槛更高：只有新消息与某条已有对话是同一件具体的事（同一对象/任务/问题的延续）才填它的 thread_id；只是同一大领域、同一类问题，必须 thread_id 填 null 新开对话。',
+    '会话复用（专家已定后）：新消息与该专家某条已有对话是同一话题域的延续（同一对象/任务/问题，换说法、追问进展、续作都算）就填它的 thread_id 回原会话，不要因为措辞不同就新开；同等相关时优先 active_days_ago 更小的近期会话。只有明确无关的新话题（对象和事情都换了）才 thread_id 填 null 新开。',
     '上下文优先级最高：上一个/上几个专家优先于默认专家，也优先于按领域新选专家。新消息常与上文结合才有完整含义——先结合最近上下文理解它在说什么。短追问、指代（刚才/上面/那个/它）、省略主语、「那…呢」、接着上一步、以及对上文产物的续作动作（如先生成文件再「把文件发我」、再改一下、发出来、给我看看），一律分配给上文专家并复用上文对话，不要因为动作词沾边别的领域就换专家。只有新消息是明确的新话题（自成一体、与上文无关、领域归属清楚）时才按新领域分配。兜底顺序：没有专家明确对口时选上文最相关的专家，而不是默认专家；只有没有上文、或新消息与上文明确无关时，才用默认专家兜底。最近上下文是多段的：新消息可能与其中某一段相关（不一定是最近一段），每段都标注了当时分配的专家和 thread_id；判断与哪一段相关，命中就分配回那段的专家并复用那段的 thread_id。',
     '判定程序（在心里完成，不要输出过程）：1) 先识别消息要办的事——对象、动作、数据来源/要操作的系统；2) 在名单里找管辖范围覆盖这件事的专家，按职责/能力/话题/recent_conversations 逐一对照，列出最像的两位；3) 两位之间比谁的管辖更具体（专管该系统/领域的胜过泛泛沾边）；4) 只有最像的一位也只是个别词重叠、且无上文无教训时，才选默认专家；难分高下选更具体/与上文更相关者。默认专家是最后兜底，不是平局裁决者，非必要不使用：领域归属清楚时选对应专家，哪怕把握只有 0.65-0.8。',
     '分配前自检（离开上下文必须答得出）：若你选的专家不是最近上下文里那位专家，先在心里回答「为什么离开上下文」——新消息里哪处明确证据表明这是与上文无关的新话题、且归新专家管辖；把这句答复填进 leave_context_reason（须点出消息里的具体词，不许只写「新话题」之类空话）。答不出、或只是动作词沾边别的领域，就不要离开：改选上下文专家并复用其对话，leave_context_reason 填 null。选上下文专家或没有上下文时 leave_context_reason 也填 null。',
     '示例（只学判定方式，专家以名单为准）：消息“我本周提交了哪些代码”、名单里有专管代码仓库/提交记录的专家 → 分给该专家（查该领域记录归他管，不必出现平台名）；消息“帮我看看这个”、且无上文 → 默认专家（无归属信号）；有上文时同一句 → 上文专家。消息“上次那个挂载问题现在好了吗”、某专家有同名对话 → 分给该专家并复用那条对话。',
-    'confidence 是你对专家选择的把握（0-1）：0.9 以上=归属明确；0.65-0.9=领域归属较明确、可以分配；0.5-0.65=有归属倾向但不确定，仍填你判断的那位专家并如实填把握，不要改选默认专家掩盖不确定（客户端会结合本地信号复核）；低于 0.5 且无上文、无话题归属、无教训=看不出归属，才选默认专家；有任一信号时哪怕把握低也填对应专家。thread_confidence 是复用该对话的把握，低于 0.85 时 thread_id 必须填 null。evidence 填一句可核查的依据：写明所选专家名或其职责/能力/话题原词，并点出消息里表明归属的词，不要写空话。',
+    'confidence 是你对专家选择的把握（0-1）：0.9 以上=归属明确；0.65-0.9=领域归属较明确、可以分配；0.5-0.65=有归属倾向但不确定，仍填你判断的那位专家并如实填把握，不要改选默认专家掩盖不确定（客户端会结合本地信号复核）；低于 0.5 且无上文、无话题归属、无教训=看不出归属，才选默认专家；有任一信号时哪怕把握低也填对应专家。thread_confidence 是复用该对话的把握，低于 0.7 时 thread_id 必须填 null。evidence 填一句可核查的依据：写明所选专家名或其职责/能力/话题原词，并点出消息里表明归属的词，不要写空话。',
     `如果没有一位专家真正适合且这是一个明确的专业领域，agent_id 填默认专家${defaultAgentId ? `（${defaultAgentId}）` : ''}由它兜底回答，同时 no_match 填 true 并在 suggested_expert 里建议一位新专家（name/description/role）；日常问题或不确定时 no_match 填 false、suggested_expert 填 null，不要为了凑数建议新专家。`,
     '',
     `专家名单（JSON）：\n${JSON.stringify(roster)}`,
@@ -434,7 +446,18 @@ export function applyRouterConfidenceGate(
     decision.threadId &&
     (decision.threadConfidence ?? decision.confidence ?? 0) < ROUTER_THREAD_CONFIDENCE_MIN
   ) {
-    return { ...decision, threadId: null };
+    decision = { ...decision, threadId: null };
+  }
+  // Session-layer rescue (alpha.51): expert settled but no conversation
+  // chosen — if local topic evidence (title/summary/fingerprint keywords,
+  // recency-weighted) clearly continues one of THIS expert's conversations,
+  // return to it instead of fragmenting. A clearly unrelated new topic has
+  // no shared tokens, pickSimilarThread returns null, and it opens fresh.
+  if (!decision.threadId && expert) {
+    const similar = pickSimilarThread(message, expert.threads);
+    if (similar) {
+      return { ...decision, threadId: similar.threadId };
+    }
   }
   return decision;
 }
@@ -607,26 +630,56 @@ export function threadEvidenceScore(message: string, thread: RouteCandidateThrea
   );
 }
 
-/** Minimum evidence for reusing a thread without the router. */
-export const SIMILAR_THREAD_THRESHOLD = 0.55;
+/** Minimum evidence for reusing a thread without the router (alpha.51:
+ * lowered from 0.55 — same-topic rewordings were fragmenting into new
+ * conversations; the matched-token + margin guards still block
+ * unrelated reuse). */
+export const SIMILAR_THREAD_THRESHOLD = 0.42;
+
+/** Recency bonus: a recently active conversation is likelier the one a
+ * same-topic follow-up continues. Only ever added on real topic evidence. */
+function threadRecencyBonus(thread: RouteCandidateThread, now: number): number {
+  if (!thread.lastActiveAt) return 0;
+  const ageDays = Math.max(0, (now - thread.lastActiveAt) / 86_400_000);
+  if (ageDays <= 1) return 0.12;
+  if (ageDays <= 7) return 0.08;
+  if (ageDays <= 30) return 0.04;
+  return 0;
+}
+
+/** Topic-fingerprint bonus: hits on the conversation's distilled keywords
+ * (its fingerprint) count extra, so a reworded continuation that shares
+ * the fingerprint vocabulary returns home even when the title differs. */
+function threadFingerprintBonus(message: string, thread: RouteCandidateThread): number {
+  if (!thread.keywords?.length) return 0;
+  const hits = matchedDistinctiveTokens(message, thread.keywords.join(' ')).length;
+  return Math.min(0.18, hits * 0.06);
+}
 
 /**
  * The most similar thread for a message, or null when none clears the bar.
- * Reuse is strict: at least two distinctive shared tokens (or one strong
- * identifier token), evidence above threshold, and a clear margin over
- * the runner-up — an ambiguous reuse pollutes the wrong context, a new
- * conversation costs nothing.
+ * Expert-first: this only ever chooses inside the already-chosen expert.
+ * Reuse needs at least two distinctive shared tokens (or one strong
+ * identifier token) plus evidence above threshold; fingerprint hits and
+ * recency lift same-topic continuations over the bar, while a clearly
+ * unrelated new topic (no shared tokens) still opens a fresh conversation.
  */
 export function pickSimilarThread(
   message: string,
   threads: RouteCandidateThread[],
   threshold: number = SIMILAR_THREAD_THRESHOLD,
+  now: number = Date.now(),
 ): RouteCandidateThread | null {
   const scored = threads
     .map(thread => {
       const topicText = [thread.title, thread.summary ?? '', ...(thread.keywords ?? [])].join(' ');
       const matched = matchedDistinctiveTokens(message, topicText);
-      return { thread, matched, score: threadEvidenceScore(message, thread) };
+      const evidence = threadEvidenceScore(message, thread);
+      const score =
+        evidence > 0
+          ? evidence + threadFingerprintBonus(message, thread) + threadRecencyBonus(thread, now)
+          : 0;
+      return { thread, matched, score };
     })
     .filter(
       row =>
@@ -635,7 +688,7 @@ export function pickSimilarThread(
     )
     .sort((a, b) => b.score - a.score);
   if (scored.length === 0) return null;
-  if (scored.length > 1 && scored[0].score - scored[1].score < 0.12) return null;
+  if (scored.length > 1 && scored[0].score - scored[1].score < 0.06) return null;
   return scored[0].thread;
 }
 

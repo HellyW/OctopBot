@@ -94,9 +94,11 @@ export const SEMANTIC_ROUTE_MIN_MARGIN = 0.06;
 /** Overwhelming match: may skip even without keyword agreement. */
 export const SEMANTIC_ROUTE_OVERWHELMING_SCORE = 0.88;
 export const SEMANTIC_ROUTE_OVERWHELMING_MARGIN = 0.1;
-/** Reusing a conversation semantically needs near-duplicate similarity. */
-export const SEMANTIC_THREAD_MIN_SCORE = 0.87;
-export const SEMANTIC_THREAD_MIN_MARGIN = 0.05;
+/** Session-layer semantic bar (alpha.51: 0.87 -> 0.80). The expert-level
+ * semantic bars above stay strict; inside the settled expert, a same-topic
+ * rewording should return to its conversation, not fragment. */
+export const SEMANTIC_THREAD_MIN_SCORE = 0.8;
+export const SEMANTIC_THREAD_MIN_MARGIN = 0.03;
 
 /**
  * The strict semantic shortcut. Returns a decision only when the embedding

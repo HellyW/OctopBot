@@ -347,7 +347,9 @@ export function scoreIndexedThread(
       ...matchedTokens(message, thread.summary),
     ]),
   ].slice(0, 4);
-  const relevance = titleScore * 1.2 + summaryScore * 0.8 + keywordScore * 0.6;
+  // Keyword fingerprint weighs more (alpha.51) so reworded continuations
+  // still surface their original conversation as a candidate.
+  const relevance = titleScore * 1.2 + summaryScore * 0.8 + keywordScore * 0.9;
   // Recency/pinned only break ties among genuinely relevant threads.
   // As an additive base they made every recently-active conversation
   // "relevant" to every message — a direct mis-routing driver.
@@ -437,7 +439,7 @@ export function routingCandidatesFromIndex(
       .filter(
         row =>
           include.has(row.thread.threadId) ||
-          (row.score >= 0.38 &&
+          (row.score >= 0.28 &&
             (row.matched.length >= 2 ||
               (row.matched.length === 1 && isStrongToken(row.matched[0])))),
       )

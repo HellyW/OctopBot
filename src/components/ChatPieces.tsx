@@ -91,7 +91,9 @@ export function SpeakerLabel({ label, header = false }: { label: string; header?
   );
 }
 
-/** User bubble per design: 4% overlay, tailed corner, body text; long-press to copy. */
+/** User bubble (alpha.51 classification): accent-filled, right-aligned,
+ * tailed corner — unmistakably the user's own message next to the expert's
+ * neutral left bubble and the centered weak system strips. */
 export function UserBubble({
   text,
   images,
@@ -155,7 +157,7 @@ export function UserBubble({
       onLongPress={onLongPress}
       delayLongPress={350}
       testID="chat-user-bubble"
-      style={[styles.bubble, { backgroundColor: t.overlaySubtle }]}
+      style={[styles.bubble, { backgroundColor: t.accent }]}
     >
       {speakerLabel !== undefined && !grouped ? <SpeakerLabel label={speakerLabel} /> : null}
       {hasImages ? (
@@ -192,7 +194,7 @@ export function UserBubble({
           key={`${name}-${index}`}
           numberOfLines={1}
           ellipsizeMode="middle"
-          style={[styles.bubbleAttachment, { color: t.textSecondary }]}
+          style={[styles.bubbleAttachment, { color: t.textInverse, opacity: 0.85 }]}
         >
           {name}
         </Text>
@@ -203,7 +205,7 @@ export function UserBubble({
           style={[
             styles.bubbleText,
             scaleType(typeScale.reading, textScale),
-            { color: t.textBody },
+            { color: t.textInverse },
           ]}
         >
           {text}

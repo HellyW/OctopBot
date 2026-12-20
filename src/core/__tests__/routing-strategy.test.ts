@@ -108,7 +108,7 @@ describe('cascadeRouteDecision', () => {
     );
     expect(decision?.agentId).toBe('nas');
     expect(decision?.threadId).toBe('t-nas-1');
-    expect(decision?.threadConfidence).toBeGreaterThanOrEqual(0.85);
+    expect(decision?.threadConfidence).toBeGreaterThanOrEqual(0.7);
   });
 
   it('returns null for weak, generic and ambiguous messages (classifier decides)', () => {
