@@ -163,6 +163,14 @@ import {
   parseCorrections,
   serializeCorrections,
 } from '@/core/routing-corrections';
+// Fork extension (alpha.32): routing feedback stats (calibration +
+// settings summary), recorded beside correction samples.
+import {
+  parseFeedbackStats,
+  recordRouteFeedback,
+  serializeFeedbackStats,
+  type RouteFeedbackEvent,
+} from '@/core/routing';
 // Fork extension (alpha.31): rule 3 fallback — most similar context
 // expert instead of the default when no new expert is created.
 import { mostSimilarContext, recentRouteContexts } from '@/core/routing-context';
@@ -2566,6 +2574,9 @@ function ThreadScreenInner({
           corrections: scope
             ? parseCorrections(await readDataCache<unknown>(scope, 'routing-corrections'))
             : [],
+          feedbackStats: scope
+            ? parseFeedbackStats(await readDataCache<unknown>(scope, 'routing-feedback-stats'))
+            : {},
         },
       );
       // Fork extension: proactive assignment (Wilson rule 3). No
@@ -3398,6 +3409,21 @@ function ThreadScreenInner({
       );
     })();
   };
+  const recordRouteFeedbackEvent = (event: RouteFeedbackEvent) => {
+    if (!user) return;
+    const scope = cacheScope(baseUrl, user.id);
+    if (!scope) return;
+    void (async () => {
+      const existing = parseFeedbackStats(
+        await readDataCache<unknown>(scope, 'routing-feedback-stats'),
+      );
+      void writeDataCache(
+        scope,
+        'routing-feedback-stats',
+        serializeFeedbackStats(recordRouteFeedback(existing, event)),
+      );
+    })();
+  };
   const resendPinned = useCallback((userText: string, pinned: PinnedRoute) => {
     if (chatRef.current.busy) {
       dispatchQueue({ type: 'enqueue', text: userText, at: Date.now(), correction: true, pinned });
@@ -3418,6 +3444,14 @@ function ThreadScreenInner({
           text: stringsRef.current.mainChat.reassignTo(agent.name),
           onPress: () => {
             recordCorrectionSample(entry.userText, agent.agent_id, agent.name);
+            recordRouteFeedbackEvent({
+              kind: 'reassign',
+              agentId: entry.agentId,
+              agentName: entry.agentName,
+              toAgentId: agent.agent_id,
+              toAgentName: agent.name,
+              at: Date.now(),
+            });
             void (async () => {
               const thread = await new ThreadsApi(httpClientRef.current)
                 .create(agent.agent_id)
@@ -4488,6 +4522,12 @@ function ThreadScreenInner({
                     style={styles.routeFeedbackButton}
                     onPress={() => {
                       recordCorrectionSample(entry.userText, entry.agentId, entry.agentName);
+                      recordRouteFeedbackEvent({
+                        kind: 'right',
+                        agentId: entry.agentId,
+                        agentName: entry.agentName,
+                        at: Date.now(),
+                      });
                       setRouteFeedbackGiven(prev => new Set(prev).add(entryId));
                     }}
                   >
@@ -4501,6 +4541,12 @@ function ThreadScreenInner({
                     testID={`main-chat-feedback-wrong-${entryId}`}
                     style={styles.routeFeedbackButton}
                     onPress={() => {
+                      recordRouteFeedbackEvent({
+                        kind: 'wrong',
+                        agentId: entry.agentId,
+                        agentName: entry.agentName,
+                        at: Date.now(),
+                      });
                       setRouteFeedbackGiven(prev => new Set(prev).add(entryId));
                       openRouteAdjust(entryId);
                     }}

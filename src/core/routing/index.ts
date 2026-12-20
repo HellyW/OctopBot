@@ -1,0 +1,54 @@
+/**
+ * Fork extension (alpha.32): routing core module group.
+ *
+ * Expert assignment is encapsulated here, pure TypeScript with no
+ * React/RN dependency. The outside world sees one decision entry
+ * (`decideRoute`) plus the profile/feedback persistence shapes; each
+ * concern stays an independent submodule composed behind it:
+ *
+ * - `decide.ts` — cascade composition + Wilson's three rules
+ * - `../routing-strategy.ts` — cascade gate, confidence calibration,
+ *   learned expert profiles, capability awareness, feedback stats
+ * - `../routing-context.ts` — bounded context segments + fallback
+ * - `../routing-corrections.ts` — reassignment learning samples
+ * - `../routing-feedback.ts` — when to ask a one-tap choice
+ * - `../semantic-routing.ts` — embedding recall gate
+ * - `../main-chat.ts` — classifier prompt/parse/gate, heuristic scores
+ * - `../main-chat-index.ts` — local expert/conversation index
+ *
+ * Screens collect inputs and present outputs; they hold no rules.
+ */
+
+export {
+  applyRouteChoicePick,
+  decideRoute,
+  type DecideRouteInput,
+  type DecideRouteResult,
+} from './decide';
+export {
+  buildExpertKeywordIndex,
+  buildExpertProfile,
+  calibrateConfidence,
+  feedbackSummary,
+  mergeLearnedTopics,
+  neededCapabilities,
+  parseExpertProfiles,
+  parseFeedbackStats,
+  profileStale,
+  recordRouteFeedback,
+  serializeExpertProfiles,
+  serializeFeedbackStats,
+  type CapabilityTag,
+  type ExpertFeedbackStats,
+  type ExpertKeywordIndex,
+  type ExpertProfile,
+  type RouteFeedbackEvent,
+  type RoutingFeedbackStats,
+} from '../routing-strategy';
+export {
+  mostSimilarContext,
+  recentRouteContexts,
+  type PreviousRouteContext,
+} from '../routing-context';
+export type { RoutingCorrection } from '../routing-corrections';
+export type { RouteChoice } from '../routing-feedback';

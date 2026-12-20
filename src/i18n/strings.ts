@@ -389,12 +389,20 @@ const zh = {
     textSizeNames: { standard: '标准', large: '较大', larger: '更大' },
     chatFooter: '回复开始、完成或需要你确认时轻微震动，仅在对话页面打开时生效。',
     mainChatTitle: '主聊',
-    mainChatEnabled: '只有一个主聊',
+    mainChatEnabled: '开启主聊',
     mainChatFooter:
       '开启后，对话入口只有一个主聊：消息由默认专家判断后自动分配给合适的专家，有类似对话就继续那条对话，没有就新开。关闭后恢复为每条对话先选专家。',
     mainChatExpert: '默认主聊专家',
     mainChatExpertHint: '负责判断消息该分配给谁，并回答没有更合适专家的问题。',
     mainChatExpertAuto: '自动（通用助手）',
+    routingFeedbackTitle: '分配反馈',
+    routingFeedbackFooter: '来自你在主聊中的「分对了」「不对」评价与改派记录，仅保存在本机。',
+    routingFeedbackEmpty: '还没有分配反馈。在主聊里评价或改派后，这里会汇总每位专家的表现。',
+    routingFeedbackRightRate: (percent: number, judged: number) =>
+      `分对率 ${percent}%（${judged} 次评价）`,
+    routingFeedbackNoJudgement: '暂无评价',
+    routingFeedbackReassigned: (count: number) => `被改派 ${count} 次`,
+    routingFeedbackRemitHint: '经常被改派，建议调整职责描述',
     mainChatAvatar: '主聊头像',
     mainChatAvatarDefault: '章鱼头像（默认）',
     mainChatAvatarPhoto: '从相册选择',
@@ -1773,13 +1781,24 @@ const en: Dict = {
     chatFooter:
       'A light haptic when a reply starts, finishes or needs your decision, only while the conversation is on screen.',
     mainChatTitle: 'Main chat',
-    mainChatEnabled: 'One main chat',
+    mainChatEnabled: 'Enable main chat',
     mainChatFooter:
       'With this on, there is a single main chat: the default expert assigns each message to the right expert, continuing a similar conversation when one exists and opening a new one otherwise. Off restores picking an expert per conversation.',
     mainChatExpert: 'Default main-chat expert',
     mainChatExpertHint:
       'Decides who each message goes to, and answers whatever no other expert fits.',
     mainChatExpertAuto: 'Automatic (general assistant)',
+    routingFeedbackTitle: 'Assignment feedback',
+    routingFeedbackFooter:
+      'From your right/wrong ratings and reassignments in the main chat. Kept on this device only.',
+    routingFeedbackEmpty:
+      'No assignment feedback yet. Rate or reassign in the main chat and each expert’s record will appear here.',
+    routingFeedbackRightRate: (percent: number, judged: number) =>
+      `Right ${percent}% (${judged} ${judged === 1 ? 'rating' : 'ratings'})`,
+    routingFeedbackNoJudgement: 'No ratings yet',
+    routingFeedbackReassigned: (count: number) =>
+      `Reassigned away ${count} ${count === 1 ? 'time' : 'times'}`,
+    routingFeedbackRemitHint: 'Often reassigned away — consider revising its remit',
     mainChatAvatar: 'Main-chat avatar',
     mainChatAvatarDefault: 'Octopus (default)',
     mainChatAvatarPhoto: 'Choose from photos',

@@ -27,14 +27,11 @@ import {
   MAIN_CHAT_DATA_THREAD_TITLE,
   MAIN_CHAT_ROUTER_THREAD_TITLE,
   MAIN_CHAT_THREAD_TITLE,
-  applyRouterConfidenceGate,
   buildRouterPrompt,
-  confidentHeuristicRoute,
-  heuristicRoute,
   isFollowUpMessage,
   parseMainChatTranscript,
   parseRouterDecision,
-  pickSimilarThread,
+  heuristicRoute,
   recentRouteContext,
   type MainChatEntry,
   type PinnedRoute,
@@ -58,12 +55,21 @@ import {
 } from '@/core/main-chat-index';
 // Fork extension (alpha.31): context-aware routing — the previous
 // expert, not the default, is the fallback for continuations.
+import { contextRelation, recentRouteContexts } from '@/core/routing-context';
+import type { RouteChoice } from '@/core/routing-feedback';
+// Fork extension (alpha.32): routing core — one decision entry; this
+// module only collects inputs (index, profiles, samples) and presents
+// outputs. Rules live in src/core/routing/ + routing-*.ts submodules.
 import {
-  applyContextFallback,
-  contextRelation,
-  recentRouteContexts,
-} from '@/core/routing-context';
-import { shouldAskRouteChoice, type RouteChoice } from '@/core/routing-feedback';
+  applyRouteChoicePick,
+  buildExpertProfile,
+  decideRoute,
+  mergeLearnedTopics,
+  parseExpertProfiles,
+  serializeExpertProfiles,
+  type ExpertProfile,
+  type RoutingFeedbackStats,
+} from '@/core/routing';
 import { readDataCache, writeDataCache } from '@/platform/data-cache';
 import {
   embedTexts,
@@ -77,7 +83,7 @@ import {
   type SemanticExpertScore,
 } from '@/core/semantic-routing';
 // Fork extension: reassignment learning (expert-first corrections).
-import { bestCorrectionAgent, type RoutingCorrection } from '@/core/routing-corrections';
+import type { RoutingCorrection } from '@/core/routing-corrections';
 import { readDurable, writeDurable } from '@/platform/durable-store';
 
 const MAIN_THREAD_KEY = 'main-chat.thread';
@@ -259,6 +265,7 @@ export function savePendingRouted(scope: string | null, pending: PendingRouted |
  * vanishing from routing.
  */
 const ROUTING_INDEX_KEY = 'main-chat.routing-index';
+const EXPERT_PROFILES_KEY = 'routing-expert-profiles';
 const ROUTING_INDEX_TTL_MS = 10 * 60_000;
 const indexMemory = new Map<string, RoutingIndex>();
 const indexWrites = new Map<string, Promise<void>>();
@@ -353,6 +360,7 @@ async function refreshRoutingIndex(
   const threadsApi = new ThreadsApi(http);
   const agentsApi = new AgentsApi(http);
   const previousById = new Map((previous?.experts ?? []).map(row => [row.agentId, row]));
+  const configTextsByAgent = new Map<string, string[]>();
   let complete = true;
 
   const experts = await mapLimit(
@@ -360,9 +368,28 @@ async function refreshRoutingIndex(
     4,
     async (agent): Promise<IndexedExpert> => {
       const old = previousById.get(agent.agent_id);
-      const [listed, welcome] = await Promise.all([
+      const [listed, welcome, memoryTexts] = await Promise.all([
         threadsApi.list(agent.agent_id, ROUTING_INDEX_MAX_THREADS_PER_EXPERT).catch(() => null),
         agentsApi.welcome(agent.agent_id).catch(() => null),
+        // Fork extension (alpha.32): expert memory/config files are the
+        // top-priority profile source. Read-only; the client has no
+        // workspace write API, so learned profiles persist locally.
+        Promise.all(
+          ['SOUL.md', 'MEMORY.md', 'IDENTITY.md'].map(path =>
+            agentsApi
+              .workspaceFile(agent.agent_id, path)
+              .then(row => row.content.slice(0, 3000))
+              .catch(() => ''),
+          ),
+        ),
+      ]);
+      configTextsByAgent.set(agent.agent_id, [
+        agent.description ?? '',
+        agent.welcome_message ?? '',
+        ...Object.values(agent.config ?? {}).filter(
+          (value): value is string => typeof value === 'string',
+        ),
+        ...memoryTexts,
       ]);
       if (listed === null) {
         complete = false;
@@ -446,10 +473,33 @@ async function refreshRoutingIndex(
     }
   });
 
-  for (const expert of experts) {
-    expert.topics = deriveExpertTopics(expert.threads);
-  }
   const now = Date.now();
+  // Fork extension (alpha.32): learned expert profiles, persisted
+  // locally per expert (version + updatedAt, incremental rebuild —
+  // previous keywords are kept, new evidence ranks first). Sources by
+  // priority: user config/memory > actual conversations > name.
+  const previousProfiles = scope
+    ? parseExpertProfiles(await readDataCache<unknown>(scope, EXPERT_PROFILES_KEY).catch(() => null))
+    : {};
+  const profiles: Record<string, ExpertProfile> = {};
+  for (const expert of experts) {
+    const profile = buildExpertProfile({
+      agentId: expert.agentId,
+      configTexts: [
+        ...(configTextsByAgent.get(expert.agentId) ?? [expert.description ?? '']),
+        ...expert.capabilities,
+      ],
+      threads: expert.threads,
+      name: expert.name,
+      now,
+      previous: previousProfiles[expert.agentId] ?? null,
+    });
+    profiles[expert.agentId] = profile;
+    expert.topics = mergeLearnedTopics(deriveExpertTopics(expert.threads), profile.keywords);
+  }
+  if (scope) {
+    void writeDataCache(scope, EXPERT_PROFILES_KEY, serializeExpertProfiles(profiles));
+  }
   const index: RoutingIndex = {
     version: ROUTING_INDEX_VERSION,
     builtAt: previous?.builtAt || now,
@@ -981,10 +1031,9 @@ async function classifyWithDefaultExpert(
     if (result.failed || result.hitlPaused) {
       return null;
     }
-    const parsed = parseRouterDecision(result.text, candidates);
-    // Strict gate: low/missing confidence or unverifiable evidence
-    // downgrades to the default expert instead of gambling on a guess.
-    return parsed ? applyRouterConfidenceGate(parsed, candidates, message, defaultAgentId) : null;
+    // Raw decision; the routing core applies the confidence gate,
+    // calibration and context fallback in decideRoute.
+    return parseRouterDecision(result.text, candidates);
   } catch {
     return null;
   } finally {
@@ -1071,6 +1120,8 @@ export async function routeMainChatMessage(
     pinned?: PinnedRoute | null;
     /** Fork extension: past user reassignments, strongest routing signal. */
     corrections?: readonly RoutingCorrection[];
+    /** Fork extension (alpha.32): per-expert feedback stats for calibration. */
+    feedbackStats?: RoutingFeedbackStats;
   },
 ): Promise<RoutedTarget> {
   if (
@@ -1150,139 +1201,76 @@ export async function routeMainChatMessage(
     8,
     lastRouted ? [lastRouted.threadId] : [],
   );
-  let decision: MainChatRouteDecision | null = null;
-  // Fork extension: a past reassignment of a similar message outranks
-  // every automatic signal — the user already told us who owns this.
-  const corrected = input.corrections?.length
-    ? bestCorrectionAgent(input.corrections, input.message)
-    : null;
-  if (
-    corrected &&
-    corrected.agentId !== input.defaultExpert.agent_id &&
-    input.agents.some(agent => agent.agent_id === corrected.agentId) &&
-    !input.hasAttachments
-  ) {
-    decision = {
-      agentId: corrected.agentId,
-      threadId: null,
-      reason: '按你上次的改派',
-      confidence: Math.min(0.95, 0.7 + corrected.boost),
-      suggestedExpert: null,
-      source: 'heuristic',
-    };
-  } else if (input.hasAttachments) {
-    decision = heuristicRoute(
-      input.message,
-      candidates.filter(candidate => candidate.agentId === input.defaultExpert.agent_id),
-      input.defaultExpert.agent_id,
-    );
-  } else if (candidates.length > 1) {
-    // Strong local match skips the classification turn (latency + tokens).
-    decision = confidentHeuristicRoute(input.message, candidates, input.defaultExpert.agent_id);
-    if (!decision) {
-      // Semantic recall (iOS system embeddings) understands synonyms the
-      // keyword index misses. A strict-gated match skips classification;
-      // otherwise it only narrows the roster the classifier must read —
-      // shorter prompt, faster first token, fewer distractors.
-      const semantic = await semanticRecall(input.message, index).catch(() => null);
-      if (semantic) {
-        // Offer each expert's best semantic conversations as reuse
-        // candidates too: keyword filtering alone would hide a synonym
-        // continuation the embeddings just found.
-        for (const row of semantic) {
-          const candidate = candidates.find(item => item.agentId === row.agentId);
-          const expert = index.experts.find(item => item.agentId === row.agentId);
-          if (!candidate || !expert) continue;
-          for (const threadScore of row.threads.filter(thread => thread.score >= 0.6).slice(0, 2)) {
-            if (candidate.threads.some(thread => thread.threadId === threadScore.threadId)) {
-              continue;
-            }
-            const thread = expert.threads.find(item => item.threadId === threadScore.threadId);
-            if (thread) {
-              candidate.threads.push({
-                threadId: thread.threadId,
-                title: thread.title || thread.summary.slice(0, 40),
-                summary: thread.summary || undefined,
-                keywords: thread.keywords,
-                lastActiveAt: thread.lastActiveAt || undefined,
-                pinned: thread.pinned || undefined,
-              });
-            }
+  // Fork extension (alpha.32): the routing core decides; this layer
+  // only supplies network inputs (semantic recall, classifier turn)
+  // and presents the one-tap choice. Cascade: corrections > keyword
+  // cascade > semantic > classifier > heuristic, then context
+  // fallback, calibration and the choice prompt — all in decideRoute.
+  const decideInput = {
+    message: input.message,
+    candidates,
+    defaultAgentId: input.defaultExpert.agent_id,
+    contextSegments,
+    corrections: input.corrections,
+    feedbackStats: input.feedbackStats,
+    hasAttachments: input.hasAttachments,
+  };
+  let routed = decideRoute(decideInput);
+  if (routed.needsClassifier) {
+    // Semantic recall (iOS system embeddings) understands synonyms the
+    // keyword index misses; a strict-gated match skips classification,
+    // otherwise it only narrows the roster the classifier must read —
+    // bounded prompt, faster first token, fewer distractors.
+    const semantic = await semanticRecall(input.message, index).catch(() => null);
+    let semanticDecision: MainChatRouteDecision | null = null;
+    if (semantic) {
+      for (const row of semantic) {
+        const candidate = candidates.find(item => item.agentId === row.agentId);
+        const expert = index.experts.find(item => item.agentId === row.agentId);
+        if (!candidate || !expert) continue;
+        for (const threadScore of row.threads.filter(thread => thread.score >= 0.6).slice(0, 2)) {
+          if (candidate.threads.some(thread => thread.threadId === threadScore.threadId)) continue;
+          const thread = expert.threads.find(item => item.threadId === threadScore.threadId);
+          if (thread) {
+            candidate.threads.push({
+              threadId: thread.threadId,
+              title: thread.title || thread.summary.slice(0, 40),
+              summary: thread.summary || undefined,
+              keywords: thread.keywords,
+              lastActiveAt: thread.lastActiveAt || undefined,
+              pinned: thread.pinned || undefined,
+            });
           }
         }
-        decision = semanticRouteDecision(
-          semantic,
-          candidates,
-          input.defaultExpert.agent_id,
-          heuristicRoute(input.message, candidates, input.defaultExpert.agent_id),
-        );
       }
-      if (!decision) {
-        const narrowed = semantic
-          ? narrowRouterCandidates(candidates, semantic, input.defaultExpert.agent_id)
-          : candidates;
-        decision = await classifyWithDefaultExpert(
-          deps,
-          input.defaultExpert.agent_id,
-          input.message,
-          narrowed,
-          input.transcript,
-        );
-      }
+      semanticDecision = semanticRouteDecision(
+        semantic,
+        candidates,
+        input.defaultExpert.agent_id,
+        heuristicRoute(input.message, candidates, input.defaultExpert.agent_id),
+      );
+    }
+    if (semanticDecision) {
+      routed = decideRoute({ ...decideInput, semanticDecision });
+    } else {
+      const narrowed = semantic
+        ? narrowRouterCandidates(candidates, semantic, input.defaultExpert.agent_id)
+        : candidates;
+      const classifierDecision = await classifyWithDefaultExpert(
+        deps,
+        input.defaultExpert.agent_id,
+        input.message,
+        narrowed,
+        input.transcript,
+      );
+      routed = decideRoute({ ...decideInput, classifierDecision });
     }
   }
-  decision ??= heuristicRoute(input.message, candidates, input.defaultExpert.agent_id);
-  // Fork extension (alpha.31): context is an input to expert matching.
-  // If no expert clearly won and the message continues the previous
-  // exchange, the previous expert (same thread) is the fallback — not
-  // the default expert, who lacks the context. Attachments stay with
-  // the default expert (workspace paths), and a decision naming another
-  // expert is never overridden.
-  if (!input.hasAttachments) {
-    decision = applyContextFallback(
-      decision,
-      input.message,
-      contextSegments,
-      input.defaultExpert.agent_id,
-    );
-  }
-  // Fork extension (alpha.31): genuinely ambiguous assignment asks a
-  // one-tap quick choice instead of guessing. Rare by construction
-  // (shouldAskRouteChoice); timeout/ignore keeps the highest score.
-  // Never for pinned/corrected/context continuations or attachments.
-  if (
-    deps.askRouteChoice &&
-    !input.hasAttachments &&
-    !corrected &&
-    decision.source !== 'followup' &&
-    !decision.suggestedExpert
-  ) {
-    const choice = shouldAskRouteChoice({
-      ranked: ranked.map(row => ({
-        agentId: row.expert.agentId,
-        name: row.expert.name,
-        score: row.score,
-        matched: row.matched,
-      })),
-      defaultAgentId: input.defaultExpert.agent_id,
-      confidence: decision.confidence ?? null,
-      chosenAgentId: decision.agentId,
-    });
-    if (choice) {
-      const picked = await deps.askRouteChoice(choice).catch(() => null);
-      if (picked && picked !== decision.agentId) {
-        const pickedCandidate = candidates.find(row => row.agentId === picked);
-        decision = {
-          agentId: picked,
-          threadId: pickedCandidate
-            ? (pickSimilarThread(input.message, pickedCandidate.threads)?.threadId ?? null)
-            : null,
-          reason: null,
-          suggestedExpert: null,
-          confidence: decision.confidence ?? null,
-          source: 'pinned',
-        };
-      }
+  let decision = routed.decision as MainChatRouteDecision;
+  if (deps.askRouteChoice && routed.choice) {
+    const picked = await deps.askRouteChoice(routed.choice).catch(() => null);
+    if (picked) {
+      decision = applyRouteChoicePick(decision, picked, input.message, candidates);
     }
   }
   // Explainable label even when the classifier/heuristic gave no reason:

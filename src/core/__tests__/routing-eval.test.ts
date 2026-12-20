@@ -6,6 +6,7 @@
  * specialist, weak/ambiguous ones must stay on the default, and the
  * gate must fuse signals instead of vetoing to the default.
  */
+import { decideRoute } from '../routing/decide';
 import {
   applyRouterConfidenceGate,
   buildRouterPrompt,
@@ -272,5 +273,112 @@ describe('expert-first principle (Wilson 2026-12-20)', () => {
     const prompt = buildRouterPrompt('查提交记录', roster, [], 'main');
     expect(prompt).toContain('先匹配专家、再匹配会话');
     expect(prompt).toContain('跨专家复用会话禁止');
+  });
+});
+
+describe('alpha.32 cascade + capability + context (decideRoute)', () => {
+  const phoneExpert: RouteCandidateExpert = {
+    agentId: 'life',
+    name: '生活助理',
+    description: '日历日程、电话拨打、位置与提醒事项',
+    capabilities: ['打电话', '建日程', '查位置'],
+    topics: ['日程', '电话', '位置'],
+    threads: [],
+  };
+  const roster2 = [...roster, phoneExpert];
+
+  it('cascade skips the classifier on a clear specialist task', () => {
+    const result = decideRoute({
+      message: 'rclone 缓存又卡死了，挂载掉线，存储池也告警',
+      candidates: roster2,
+      defaultAgentId: 'main',
+      contextSegments: [],
+    });
+    expect(result.needsClassifier).toBe(false);
+    expect(result.decision?.agentId).toBe('nas');
+  });
+
+  it('ambiguous messages escalate to the classifier', () => {
+    const result = decideRoute({
+      message: '帮我看看这个',
+      candidates: roster2,
+      defaultAgentId: 'main',
+      contextSegments: [],
+    });
+    expect(result.needsClassifier).toBe(true);
+    expect(result.decision).toBeNull();
+  });
+
+  it('capability need routes to the expert that can act on the phone', () => {
+    const result = decideRoute({
+      message: '打电话给 10086 查话费，再建个日程明天提醒我',
+      candidates: roster2,
+      defaultAgentId: 'main',
+      contextSegments: [],
+      classifierDecision: null,
+    });
+    expect(result.decision?.agentId).toBe('life');
+  });
+
+  it('context follow-up returns to the related segment expert + thread', () => {
+    const result = decideRoute({
+      message: '那补仓线恢复了吗',
+      candidates: roster2,
+      defaultAgentId: 'main',
+      contextSegments: [
+        {
+          agentId: 'money',
+          agentName: '理财参谋',
+          threadId: 't-money',
+          threadTitle: '工银积存金补仓线',
+          userText: '黄金积存金补仓线到了吗',
+          assistantText: '还没到 720-730 区间',
+          at: Date.now(),
+        },
+      ],
+      classifierDecision: {
+        agentId: 'main',
+        threadId: null,
+        reason: null,
+        confidence: 0.55,
+        suggestedExpert: null,
+        source: 'default',
+      },
+    });
+    expect(result.decision?.agentId).toBe('money');
+    expect(result.decision?.threadId).toBe('t-money');
+  });
+
+  it('no-match suggestion passes through for the caller to ask', () => {
+    const result = decideRoute({
+      message: '帮我写一首七言律诗咏月',
+      candidates: roster2,
+      defaultAgentId: 'main',
+      contextSegments: [],
+      classifierDecision: {
+        agentId: 'main',
+        threadId: null,
+        reason: null,
+        confidence: 0.8,
+        suggestedExpert: { name: '诗词专家', description: '格律诗词创作', rolePrompt: '你是诗词专家' },
+        source: 'router',
+      },
+    });
+    expect(result.decision?.suggestedExpert?.name).toBe('诗词专家');
+  });
+
+  it('eval accuracy: cascade+heuristic layers keep specialist recall', () => {
+    let correct = 0;
+    for (const [message, expected] of specialistCases) {
+      const result = decideRoute({
+        message,
+        candidates: roster2,
+        defaultAgentId: 'main',
+        contextSegments: [],
+        classifierDecision: null,
+      });
+      if (result.decision?.agentId === expected) correct += 1;
+    }
+    expect(correct / specialistCases.length).toBeGreaterThanOrEqual(0.9);
   });
 });
