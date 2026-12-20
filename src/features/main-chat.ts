@@ -80,6 +80,7 @@ import {
   type ExpertProfile,
   type RoutingFeedbackStats,
 } from '@/core/routing';
+import { CLASSIFIER_EXPERT_NAME } from '@/core/routing/decide';
 import { readDataCache, writeDataCache } from '@/platform/data-cache';
 import {
   embedTexts,
@@ -1028,7 +1029,6 @@ function expertTurn(options: ExpertTurnOptions, send: boolean): Promise<ExpertTu
  * creating the expert itself. Creation failure falls back to the
  * default expert and never blocks a send. */
 export { CLASSIFIER_EXPERT_NAME } from '@/core/routing/decide';
-import { CLASSIFIER_EXPERT_NAME } from '@/core/routing/decide';
 const CLASSIFIER_EXPERT_KEY = 'routing-classifier-expert';
 const CLASSIFIER_MEMORY_KEY = 'routing-classifier-memory';
 

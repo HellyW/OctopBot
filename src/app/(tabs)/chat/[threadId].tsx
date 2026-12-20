@@ -157,6 +157,12 @@ import { draftKey } from '@/core/drafts';
 // Fork extension: main-chat self-healing + conservative subtask splitting.
 import { diagnoseMainChatHealth } from '@/core/main-chat-health';
 import { splitSubtasks } from '@/core/subtasks';
+// Fork extension (alpha.34): multi-expert collaboration plan.
+import {
+  buildStepForwardText,
+  planCollaboration,
+  summarizeStepResult,
+} from '@/core/collaboration';
 import {
   makeCorrection,
   mergeCorrections,
@@ -3194,8 +3200,7 @@ function ThreadScreenInner({
     }
     if (mainChat) {
       askPermissionInContext();
-      void routeAndSend(text, attachments, at, { ...opts, entryId });
-      return;
+      return routeAndSend(text, attachments, at, { ...opts, entryId });
     }
     // The user now has a reason to want notifications (an answer is coming)
     // — the one-shot permission ask belongs here, not at launch.
@@ -3247,10 +3252,42 @@ function ThreadScreenInner({
     // Fork extension: explicit multi-task messages split into parallel
     // subtasks (conservative splitter; uncertain shapes stay one message).
     if (mainChat && !correction && !attachments?.length && !chat.busy) {
+      const plan = planCollaboration(text);
+      if (plan?.mode === 'sequential') {
+        // Multi-expert collaboration: steps run in dependency order,
+        // each forward text carries prior results; a failed step does
+        // not sink the rest (its summary notes the failure). Stop
+        // cancels the in-flight step via the routed-cancel map.
+        setNotice(
+          `${strings.mainChat.collaborationPlan(plan.steps.length)}：${plan.steps
+            .map((step, i) => `${i + 1}. ${step.text.slice(0, 24)}`)
+            .join(' → ')}`,
+        );
+        void (async () => {
+          const results: { stepId: string; agentName?: string; summary: string }[] = [];
+          for (const step of plan.steps) {
+            const before = new Set(mainTranscriptRef.current.map(row => row.id));
+            await sendNow(buildStepForwardText(step, results), undefined, {});
+            const entry = [...mainTranscriptRef.current]
+              .reverse()
+              .find(row => !before.has(row.id));
+            results.push({
+              stepId: step.id,
+              agentName: entry?.agentName,
+              summary:
+                entry?.status === 'done'
+                  ? summarizeStepResult(entry.assistantText)
+                  : strings.mainChat.collaborationStepFailed,
+            });
+          }
+          setNotice(strings.mainChat.collaborationDone(plan.steps.length));
+        })();
+        return true;
+      }
       const subtasks = splitSubtasks(text);
       if (subtasks) {
         for (const subtask of subtasks) {
-          sendNow(subtask, undefined, { parallel: true });
+          void sendNow(subtask, undefined, { parallel: true });
         }
         return true;
       }
@@ -3340,7 +3377,7 @@ function ThreadScreenInner({
       askPermissionInContext();
       return true;
     }
-    sendNow(
+    void sendNow(
       text,
       attachments,
       correction && lastPinnedRef.current
@@ -3364,7 +3401,7 @@ function ThreadScreenInner({
     dispatchQueue({ type: 'sent', id: next.id });
     // Draining is the external-system sync: the queued turn leaves now.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    sendNow(next.text, next.attachments, {
+    void sendNow(next.text, next.attachments, {
       pinned: next.pinned ?? null,
       correction: next.correction === true,
       queueId: next.id,
@@ -3462,7 +3499,7 @@ function ThreadScreenInner({
     if (chatRef.current.busy) {
       dispatchQueue({ type: 'enqueue', text: userText, at: Date.now(), correction: true, pinned });
     } else {
-      sendNow(userText, undefined, { correction: true, pinned });
+      void sendNow(userText, undefined, { correction: true, pinned });
     }
     // sendNow is a stable-enough screen closure; deps omitted on purpose.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3698,7 +3735,7 @@ function ThreadScreenInner({
           entryId: failed.entryId,
         });
       } else {
-        sendNow(text, attachments, {
+        void sendNow(text, attachments, {
           pinned: failed.pinned,
           correction: failed.correction,
           skipUserBubble: true,
@@ -5320,7 +5357,11 @@ function ThreadScreenInner({
                   : undefined
               }
               steerLabel={
-                mainChat && chat.busy ? strings.mainChat.queuedPromote : strings.chat.steer
+                mainChat
+                  ? chat.busy
+                    ? strings.mainChat.queuedSteerInsert
+                    : strings.mainChat.queuedSendNow
+                  : strings.chat.steer
               }
               showSteer={mainChat || !chat.busy}
               editLabel={strings.chat.steerEdit}
@@ -5329,15 +5370,27 @@ function ThreadScreenInner({
                 const item = queue.items.find(q => q.id === id);
                 if (!item) return;
                 if (chat.busy) {
-                  // Main chat turns are serialized per expert, so there is
-                  // no live turn to steer into: promote to send next
-                  // instead of a button that does nothing.
-                  if (mainChat) dispatchQueue({ type: 'promote', id });
+                  if (mainChat) {
+                    // Insert into this turn (alpha.34): the server has
+                    // no mid-turn injection for routed main-chat turns,
+                    // so promote the draft, cancel the in-flight routed
+                    // turn, and let the queue drain it immediately into
+                    // the same expert conversation as a supplement.
+                    dispatchQueue({ type: 'promote', id });
+                    for (const cancel of routedCancelRef.current.values()) cancel();
+                    const routed = routedRef.current;
+                    if (routed) {
+                      void new ThreadsApi(httpClientRef.current)
+                        .cancel(routed.agentId, routed.threadId)
+                        .catch(() => undefined);
+                    }
+                    setNotice(strings.mainChat.queuedSteerInserted);
+                  }
                   return;
                 }
                 tombstoneQueueId(id);
                 dispatchQueue({ type: 'sent', id });
-                sendNow(item.text, item.attachments, {
+                void sendNow(item.text, item.attachments, {
                   pinned: item.pinned ?? null,
                   correction: item.correction === true,
                   queueId: item.id,
