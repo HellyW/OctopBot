@@ -188,7 +188,7 @@ export function MainChatTaskStatus({
       ]
         .filter(Boolean)
         .join(' · ')}
-      style={[styles.capsuleWrap, { maxWidth: Math.min(420, width * 0.92) }]}
+      style={[styles.capsuleWrap, { width: Math.min(380, width * 0.92) }]}
     >
       <GlassSurface
         glassStyle="regular"
@@ -241,17 +241,21 @@ const styles = StyleSheet.create({
   steps: {
     flexDirection: 'row',
     alignItems: 'flex-start',
+    alignSelf: 'stretch',
     gap: 8,
-    flexShrink: 1,
   },
+  // Equal columns: each stage gets the same width whatever its label or
+  // elapsed text, so the three heads and times sit on one grid.
   step: {
+    flex: 1,
     alignItems: 'center',
     gap: 1,
-    flexShrink: 1,
   },
   stepHead: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    height: 18,
     gap: 5,
   },
   stepMark: {
@@ -273,18 +277,23 @@ const styles = StyleSheet.create({
   },
   stepLabel: {
     ...typeScale.footnote,
+    includeFontPadding: false,
+    textAlign: 'center',
   },
   stepElapsed: {
     ...typeScale.caption2,
     fontVariant: ['tabular-nums'],
+    includeFontPadding: false,
     textAlign: 'center',
+    alignSelf: 'stretch',
+    height: typeScale.caption2.lineHeight,
   },
   connector: {
     width: 14,
     height: StyleSheet.hairlineWidth,
     // Centre on the step head row (18pt mark), not the whole column.
     marginTop: 9,
-    flexShrink: 1,
+    flexShrink: 0,
   },
   trailing: {
     ...typeScale.caption1,
