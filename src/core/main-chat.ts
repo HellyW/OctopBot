@@ -831,6 +831,11 @@ export interface MainChatEntry {
   routeFeedback?: 'right' | 'wrong' | null;
   /** Epoch ms the verdict was last set; merge keeps the fresher one. */
   routeFeedbackAt?: number;
+  /**
+   * Epoch ms the exchange settled (alpha.45 parallel tasks): answers
+   * return to the main chat in completion order, not send order.
+   */
+  completedAt?: number;
 }
 
 /** Bounded so the local record stays small; older exchanges drop off. */
@@ -935,6 +940,10 @@ export function parseMainChatTranscript(raw: unknown): MainChatEntry[] {
         typeof entry.routeFeedbackAt === 'number' && Number.isFinite(entry.routeFeedbackAt)
           ? entry.routeFeedbackAt
           : undefined,
+      completedAt:
+        typeof entry.completedAt === 'number' && Number.isFinite(entry.completedAt)
+          ? entry.completedAt
+          : undefined,
     });
   }
   return [...byId.values()].sort((a, b) => a.at - b.at).slice(-MAIN_CHAT_TRANSCRIPT_LIMIT);
@@ -992,7 +1001,13 @@ export function recentRouteContext(entries: MainChatEntry[], limit = 3, now?: nu
 // WeakMap keyed by the entry object is exact.
 const entryTurnsCache = new WeakMap<MainChatEntry, ChatTurn[]>();
 
-/** Transcript entries as main-chat turns: user, route chip, answer. */
+/**
+ * Transcript entries as main-chat turns: user, route chip, answer.
+ * Parallel tasks (alpha.45): user/route rows sit at send time, answers
+ * at completion time, so results return in the order experts finish —
+ * each answer carries its expert name for when it lands away from its
+ * route chip.
+ */
 export function mainChatEntriesToTurns(entries: MainChatEntry[]): ChatTurn[] {
   const turns: ChatTurn[] = [];
   for (const entry of entries) {
@@ -1007,7 +1022,11 @@ export function mainChatEntriesToTurns(entries: MainChatEntry[]): ChatTurn[] {
     entryTurnsCache.set(entry, own);
     turns.push(...own);
   }
-  return turns;
+  const at = (turn: ChatTurn) => ('at' in turn && typeof turn.at === 'number' ? turn.at : 0);
+  return turns
+    .map((turn, index) => ({ turn, index }))
+    .sort((a, b) => at(a.turn) - at(b.turn) || a.index - b.index)
+    .map(row => row.turn);
 }
 
 function buildEntryTurns(entry: MainChatEntry, push: (turn: ChatTurn) => void): void {
@@ -1049,6 +1068,7 @@ function buildEntryTurns(entry: MainChatEntry, push: (turn: ChatTurn) => void): 
       entryId: entry.id,
       text: entry.assistantText,
       retryText: entry.userText,
+      at: entry.completedAt ?? entry.at,
       ...(entry.attachments?.length ? { retryAttachments: entry.attachments } : {}),
     });
   } else if (entry.assistantText) {
@@ -1060,8 +1080,9 @@ function buildEntryTurns(entry: MainChatEntry, push: (turn: ChatTurn) => void): 
       kind: 'assistant',
       id: `${entry.id}-a`,
       entryId: entry.id,
+      agentName: entry.agentName || undefined,
       text: entry.assistantText,
-      at: entry.at,
+      at: entry.completedAt ?? entry.at,
     });
   }
 }

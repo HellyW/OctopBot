@@ -968,3 +968,42 @@ describe('tool call details', () => {
     expect(state.turns[2]).toMatchObject({ kind: 'error', text: 'boom' });
   });
 });
+
+describe('parallel routed tasks (alpha.45)', () => {
+  it('streams each task into its own labelled bubble without interleaving', () => {
+    let state = initialChatTurnState();
+    state = reduceChatTurn(state, { type: 'userSend', entryId: 'e1', text: '任务一', at: 1 });
+    state = reduceChatTurn(state, { type: 'userSend', entryId: 'e2', text: '任务二', at: 2 });
+    state = reduceChatTurn(state, {
+      type: 'routedToken', entryId: 'e2', agentName: '专家乙', delta: '乙先', at: 3,
+    });
+    state = reduceChatTurn(state, {
+      type: 'routedToken', entryId: 'e1', agentName: '专家甲', delta: '甲后', at: 4,
+    });
+    state = reduceChatTurn(state, {
+      type: 'routedToken', entryId: 'e2', agentName: '专家乙', delta: '完成', at: 5,
+    });
+    const answers = state.turns.filter(turn => turn.kind === 'assistant');
+    expect(answers).toHaveLength(2);
+    expect(answers[0]).toMatchObject({ entryId: 'e2', agentName: '专家乙', text: '乙先完成' });
+    expect(answers[1]).toMatchObject({ entryId: 'e1', agentName: '专家甲', text: '甲后' });
+    expect(state.busy).toBe(true);
+  });
+
+  it('one task settling or failing keeps the others busy', () => {
+    let state = initialChatTurnState();
+    state = reduceChatTurn(state, { type: 'userSend', entryId: 'e1', text: '一', at: 1 });
+    state = reduceChatTurn(state, {
+      type: 'routedSettled', entryId: 'e1', stillBusy: true,
+    });
+    expect(state.busy).toBe(true);
+    state = reduceChatTurn(state, {
+      type: 'sendFailed', entryId: 'e2', message: '失败', retryText: '二', stillBusy: true,
+    });
+    expect(state.busy).toBe(true);
+    state = reduceChatTurn(state, {
+      type: 'routedSettled', entryId: 'e2', stillBusy: false,
+    });
+    expect(state.busy).toBe(false);
+  });
+});

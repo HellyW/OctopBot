@@ -27,6 +27,15 @@ export interface SpaceRecord {
   issues?: SpaceIssueCode[];
   /** Conversation the space was delivered in, for jumping back to it. */
   threadId?: string;
+  /**
+   * Lifecycle: a space is registered the moment its creation task is
+   * dispatched ('creating'), becomes usable on delivery ('ready',
+   * the default for delivered records), or 'failed' when the task
+   * ended without a delivery — retryable from the space list.
+   */
+  status?: 'creating' | 'ready' | 'failed';
+  /** Original creation request, kept on placeholders for retry. */
+  requestText?: string;
 }
 
 export const SPACE_STATE_MAX_BYTES = 256 * 1024;
@@ -178,11 +187,61 @@ export const SPACE_ISSUE_GUIDANCE: Record<SpaceIssueCode, string> = {
   'no-viewport': '缺少 viewport：按移动端宽度布局。',
 };
 
-/** A delivered file is a space when it lives under spaces/ as .html. */
+/**
+ * A delivered file is a space when it lives under spaces/ as .html.
+ * Accepts every spelling delivery produces: workspace-relative
+ * (`spaces/x.html`), host-absolute (`/ws/spaces/x.html`), the chat-file
+ * key form (`path:spaces/x.html` — the alpha.43 discovery bug: the
+ * `path:` prefix broke the old regex, so no delivered space ever
+ * registered), and download/preview URLs carrying the path in a
+ * `path=`/`source=` query parameter (percent-encoded).
+ */
 export function spaceSlugFromPath(path: string): string | null {
-  const normalized = path.replace(/\\/g, '/').replace(/^\.?\//, '');
-  const match = /(?:^|\/)spaces\/([a-z0-9][a-z0-9-_]*)\.html?$/i.exec(normalized);
+  let value = path.trim();
+  const query = value.split('?')[1];
+  if (query) {
+    const params = new URLSearchParams(query);
+    value = params.get('path') ?? params.get('source') ?? value;
+  }
+  value = value.replace(/^(?:path|url):/i, '');
+  try {
+    value = decodeURIComponent(value);
+  } catch {
+    // A malformed escape still gets the plain-text match below.
+  }
+  const normalized = value.replace(/\\/g, '/').replace(/^\.?\//, '');
+  const match = /(?:^|\/)spaces\/(?:[^/]+\/)*([a-z0-9][a-z0-9-_]*)\.html?$/i.exec(normalized);
   return match ? match[1].toLowerCase() : null;
+}
+
+/** Slug from any of a delivered file's spellings (key, name, URL). */
+export function spaceSlugFromDeliveredFile(file: {
+  key: string;
+  name: string;
+  url?: string;
+}): string | null {
+  return (
+    spaceSlugFromPath(file.key) ??
+    (file.url ? spaceSlugFromPath(file.url) : null) ??
+    spaceSlugFromPath(file.name)
+  );
+}
+
+/** Slugify an HTML filename for spaces delivered outside spaces/. */
+export function slugifySpaceName(name: string): string | null {
+  const stem = name.replace(/\.html?$/i, '').toLowerCase();
+  const slug = stem.replace(/[^a-z0-9-_]+/g, '-').replace(/^-+|-+$/g, '');
+  return /^[a-z0-9][a-z0-9-_]*$/.test(slug) ? slug : null;
+}
+
+/**
+ * Content marker: the page was built as a space (state bridge or theme
+ * variables), wherever the expert happened to write it. Lets discovery
+ * register a space the expert delivered outside spaces/ instead of
+ * silently dropping it.
+ */
+export function isSpaceHtmlContent(html: string): boolean {
+  return html.includes('octopSpace') || html.includes('--octop-');
 }
 
 export function spaceId(agentId: string, slug: string): string {
@@ -221,13 +280,18 @@ export function parseSpaceRegistry(raw: unknown): SpaceRecord[] {
       typeof r.updatedAt === 'number'
     ) {
       const threadId = typeof r.threadId === 'string' ? r.threadId : undefined;
+      const status =
+        r.status === 'creating' || r.status === 'failed' || r.status === 'ready'
+          ? r.status
+          : undefined;
+      const requestText = typeof r.requestText === 'string' ? r.requestText : undefined;
       const issues = Array.isArray(r.issues)
         ? r.issues.filter(
             (code): code is SpaceIssueCode =>
               typeof code === 'string' && code in SPACE_ISSUE_GUIDANCE,
           )
         : undefined;
-      out.push({ ...(r as SpaceRecord), issues, threadId });
+      out.push({ ...(r as SpaceRecord), issues, threadId, status, requestText });
     }
   }
   return out.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -404,4 +468,28 @@ export function buildSpaceProtocol(): string {
     '【交付自检】交付前逐项核对：GUI 完整、控件可用、状态刷新不丢、深浅色、无外链、空/错误状态。',
     '交付后用标题告诉用户空间已做好，在抽屉「空间」打开。',
   ].join('\n');
+}
+
+const SPACE_CREATION_RE =
+  /(做|建|创建|生成|开发|写|搞|弄|create|build|make)[^。！？\n]{0,24}(空间|仪表盘|打卡|追踪器|计划表|记账|计算器|dashboard|tracker|space)/i;
+const SPACE_NOUN_RE = /(空间|仪表盘|dashboard)/i;
+const SPACE_QUESTION_RE = /(怎么样|如何|是什么|为什么|吗[？?]?\s*$|how|what|why)/i;
+
+/**
+ * Is this message asking an expert to create a space? Conservative:
+ * a creation verb near a space noun, or an explicit 空间/dashboard
+ * ask that is not a question about an existing one. Used to register
+ * the 'creating' placeholder at dispatch time.
+ */
+export function isSpaceCreationRequest(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (SPACE_CREATION_RE.test(trimmed)) return true;
+  return SPACE_NOUN_RE.test(trimmed) && !SPACE_QUESTION_RE.test(trimmed) && trimmed.length <= 80;
+}
+
+/** Placeholder title from the request: first line, bounded. */
+export function spacePlaceholderTitle(text: string): string {
+  const first = text.trim().split(/\n/)[0]?.trim() ?? '';
+  return first.length > 24 ? `${first.slice(0, 24)}…` : first || '空间';
 }

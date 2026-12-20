@@ -1024,3 +1024,24 @@ describe('strict routing (宁可兜底不要错分)', () => {
     }
   });
 });
+
+describe('parallel completion order (alpha.45)', () => {
+  it('answers return in completion order, labelled with their expert', () => {
+    const first = {
+      ...entry('a'), at: 100, assistantText: '甲的答案', agentName: '专家甲', completedAt: 400,
+    };
+    const second = {
+      ...entry('b'), at: 200, assistantText: '乙的答案', agentName: '专家乙', completedAt: 300,
+    };
+    const turns = mainChatEntriesToTurns([first, second]);
+    const answers = turns.filter(turn => turn.kind === 'assistant');
+    expect(answers.map(turn => (turn.kind === 'assistant' ? turn.text : ''))).toEqual([
+      '乙的答案',
+      '甲的答案',
+    ]);
+    expect(answers[0]).toMatchObject({ agentName: '专家乙' });
+    // User rows keep send order.
+    const users = turns.filter(turn => turn.kind === 'user');
+    expect(users.map(turn => (turn.kind === 'user' ? turn.entryId : ''))).toEqual(['a', 'b']);
+  });
+});

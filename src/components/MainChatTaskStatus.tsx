@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanimated';
 
 import { useI18n } from '@/i18n/I18nProvider';
 import { GlassSurface } from '@/platform/glass';
 import { Check, CirclePause } from '@/platform/icons';
 import { continuousCorners, layout, typeScale, useTokens } from '@/theme';
+import type { ParallelTaskView } from '@/core/main-chat-parallel';
 import {
   advancePhaseTimer,
   createTaskPhaseTimer,
@@ -29,6 +30,9 @@ export function MainChatTaskStatus({
   queued,
   held,
   parallel = 0,
+  tasks = [],
+  onCancelTask,
+  onSupplementTask,
   notice,
   onVisibilityChange,
 }: {
@@ -37,8 +41,12 @@ export function MainChatTaskStatus({
   waiting: boolean;
   queued: number;
   held: boolean;
-  /** In-flight subtasks of a parallel group (alpha.33 summary). */
+  /** In-flight parallel tasks (alpha.45). */
   parallel?: number;
+  /** Per-task rows: expert, phase, cancel / insert-supplement. */
+  tasks?: ParallelTaskView[];
+  onCancelTask?: (entryId: string) => void;
+  onSupplementTask?: (entryId: string) => void;
   /**
    * Transient notice / connection issue. While the capsule owns the
    * header status slot it rides the capsule's trailing line instead of
@@ -199,6 +207,48 @@ export function MainChatTaskStatus({
             {trailing}
           </Text>
         ) : null}
+        {tasks.length > 1
+          ? tasks.slice(0, 4).map(task => (
+              <View key={task.entryId} style={styles.taskRow}>
+                <Text
+                  style={[styles.taskText, { color: t.textSecondary }]}
+                  numberOfLines={1}
+                >
+                  {`${task.agentName || strings.mainChat.taskRoutingShort} · ${
+                    task.status === 'routing'
+                      ? strings.mainChat.taskRoutingShort
+                      : task.status === 'waiting'
+                        ? strings.mainChat.taskWaitingThread
+                        : strings.mainChat.taskRunningShort
+                  } · ${task.userText}`}
+                </Text>
+                {onSupplementTask && task.agentName ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={strings.mainChat.taskSupplement}
+                    hitSlop={8}
+                    onPress={() => onSupplementTask(task.entryId)}
+                  >
+                    <Text style={[styles.taskAction, { color: t.accent }]}>
+                      {strings.mainChat.taskSupplement}
+                    </Text>
+                  </Pressable>
+                ) : null}
+                {onCancelTask ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={strings.mainChat.taskCancel}
+                    hitSlop={8}
+                    onPress={() => onCancelTask(task.entryId)}
+                  >
+                    <Text style={[styles.taskAction, { color: t.danger }]}>
+                      {strings.mainChat.taskCancel}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ))
+          : null}
       </GlassSurface>
     </Animated.View>
   );
@@ -215,7 +265,7 @@ const styles = StyleSheet.create({
   capsule: {
     borderWidth: StyleSheet.hairlineWidth,
     // Full pill: one line only now (alpha.37 minimal capsule).
-    borderRadius: 999,
+    borderRadius: 20,
     ...continuousCorners,
     paddingHorizontal: 14,
     paddingVertical: 6,
@@ -263,6 +313,20 @@ const styles = StyleSheet.create({
     width: 10,
     height: StyleSheet.hairlineWidth,
     flexShrink: 0,
+  },
+  taskRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    maxWidth: '100%',
+  },
+  taskText: {
+    ...typeScale.caption1,
+    flexShrink: 1,
+  },
+  taskAction: {
+    ...typeScale.caption1,
+    fontWeight: '600',
   },
   trailing: {
     ...typeScale.caption1,

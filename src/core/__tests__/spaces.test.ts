@@ -5,7 +5,12 @@ import {
   buildSpaceRepairPrompt,
   parseSpaceBridgeMessage,
   parseSpaceRegistry,
+  isSpaceCreationRequest,
+  isSpaceHtmlContent,
+  slugifySpaceName,
   spaceHasErrors,
+  spacePlaceholderTitle,
+  spaceSlugFromDeliveredFile,
   spaceSlugFromPath,
   titleFromHtml,
   upsertSpace,
@@ -28,7 +33,26 @@ describe('spaces core', () => {
     expect(spaceSlugFromPath('spaces/tracker.html')).toBe('tracker');
     expect(spaceSlugFromPath('/ws/spaces/My-Plan.htm')).toBe('my-plan');
     expect(spaceSlugFromPath('report.html')).toBeNull();
-    expect(spaceSlugFromPath('spaces/nested/x.html')).toBeNull();
+    expect(spaceSlugFromPath('spaces/nested/x.html')).toBe('x');
+    // Delivery spellings that broke alpha.43 discovery:
+    expect(spaceSlugFromPath('path:spaces/tracker.html')).toBe('tracker');
+    expect(
+      spaceSlugFromPath('/api/agents/main/workspace/download?path=spaces%2Ftracker.html'),
+    ).toBe('tracker');
+    expect(spaceSlugFromDeliveredFile({ key: 'path:spaces/habit.html', name: 'habit.html' })).toBe(
+      'habit',
+    );
+    expect(slugifySpaceName('Habit Tracker.html')).toBe('habit-tracker');
+    expect(isSpaceHtmlContent('<script>octopSpace.getState()</script>')).toBe(true);
+    expect(isSpaceHtmlContent('<p>report</p>')).toBe(false);
+  });
+
+  it('detects space creation requests for the creating placeholder', () => {
+    expect(isSpaceCreationRequest('做个习惯打卡空间')).toBe(true);
+    expect(isSpaceCreationRequest('帮我创建一个记账仪表盘')).toBe(true);
+    expect(isSpaceCreationRequest('打卡空间怎么样了')).toBe(false);
+    expect(isSpaceCreationRequest('黄金多少钱一克')).toBe(false);
+    expect(spacePlaceholderTitle('做个习惯打卡空间\n要能看连续天数')).toBe('做个习惯打卡空间');
   });
 
   it('upserts by id, newest first, keeping other spaces', () => {

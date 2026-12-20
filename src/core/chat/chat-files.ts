@@ -480,6 +480,7 @@ export function cacheKeyFor(
 
 /** Top folders an expert writes deliverables into, relative to the workspace. */
 const MENTIONED_DIRS = [
+  'spaces',
   'outbound',
   'inbound',
   'output',

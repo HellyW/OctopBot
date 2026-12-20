@@ -20,9 +20,7 @@ import { cacheScope } from '@/core/data-cache';
 import {
   buildSpaceHtml,
   buildSpaceRepairPrompt,
-  spaceId,
   spaceIssueSeverity,
-  spaceSlugFromPath,
   validateSpaceHtml,
   type SpaceIssue,
   type SpaceRecord,
@@ -36,16 +34,15 @@ import { formatDeviceToolCall } from '@/core/device-tool-summary';
 import { currentDeviceConsent } from '@/features/calendar-sync-context';
 import { buildDeviceTools } from '@/platform/device-tools';
 import { useDeviceToolsStore } from '@/store/device-tools-store';
-import type { ResourceItem } from '@/core/resources';
-import { fileSourceFor } from '@/components/ChatFiles';
-import { readDataCache } from '@/platform/data-cache';
-import { readCachedFileText } from '@/platform/file-opener';
+import { useAppShell } from '@/features/app-shell';
+import { putChatHandoff } from '@/features/chat-handoff';
 import { useAuth } from '@/features/auth';
 import {
+  discoverDeliveredSpaces,
   loadSpaceHtml,
+  markSpaceCreating,
   loadSpaceRegistry,
   loadSpaceState,
-  registerSpace,
   removeSpace,
   saveSpaceState,
 } from '@/features/spaces-store';
@@ -67,7 +64,8 @@ export function SpacesScreen() {
   const router = useRouter();
   const tabBarFootprint = useTabBarFootprint();
   const gutters = useReadableGutters();
-  const { baseUrl, token, user } = useAuth();
+  const { baseUrl, token, httpClient, user } = useAuth();
+  const { drawerGroups } = useAppShell();
   const scope = useMemo(() => cacheScope(baseUrl, user?.id ?? null), [baseUrl, user?.id]);
   const [spaces, setSpaces] = useState<SpaceRecord[]>([]);
   const [open, setOpen] = useState<{
@@ -110,56 +108,30 @@ export function SpacesScreen() {
 
   const discover = useCallback(async () => {
     if (!scope) return;
-    {
-      const initial = await loadSpaceRegistry(scope);
-      setSpaces(initial);
-      // Discover spaces experts delivered as files (spaces/<slug>.html)
-      // from the resource-library cache and register them into the
-      // dedicated space store; re-registering keeps local state.
-      const resources = await readDataCache<ResourceItem[]>(scope, 'resources');
-      let changed = false;
-      const updatedNow: string[] = [];
-      for (const item of resources ?? []) {
-        const slug = spaceSlugFromPath(item.file.key) ?? spaceSlugFromPath(item.file.name);
-        if (!slug) continue;
-        try {
-          const html = await readCachedFileText(
-            fileSourceFor(item.file, {
-              baseUrl: baseUrl ?? '',
-              headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-              scope,
-            }),
-          );
-          const existingHtml = await loadSpaceHtml(
-            scope,
-            spaceId(item.agentId, slug),
-          );
-          if (existingHtml === html) continue;
-          const record = await registerSpace(scope, {
-            slug,
-            agentId: item.agentId,
-            agentName: item.agentName,
-            sourcePath: `spaces/${slug}.html`,
-            html,
-            threadId: item.threadId,
-          });
-          if (record) {
-            changed = true;
-            if (existingHtml) updatedNow.push(record.id);
-          }
-        } catch {
-          // One unreadable delivery must not blank the space list.
-        }
-      }
-      if (changed) {
-        const next = await loadSpaceRegistry(scope);
-        if (updatedNow.length > 0) {
-          setUpdatedIds(prev => new Set([...prev, ...updatedNow]));
-        }
-        setSpaces(next);
-      }
+    setSpaces(await loadSpaceRegistry(scope));
+    // Delivery-is-registration: scan experts' conversation history
+    // directly (plus the resource cache) so a delivered space shows up
+    // without the user opening the resource library first.
+    const agents =
+      drawerGroups.length > 0
+        ? drawerGroups.map(group => ({
+            agentId: group.agentId,
+            agentName: group.name,
+            threads: group.items.map(t => ({ threadId: t.threadId, title: t.title })),
+          }))
+        : [{ agentId: 'main', agentName: strings.chat.agentName, threads: [] }];
+    const { registry, updatedIds: updatedNow } = await discoverDeliveredSpaces({
+      scope,
+      baseUrl: baseUrl ?? '',
+      token,
+      httpClient,
+      agents,
+    });
+    if (updatedNow.length > 0) {
+      setUpdatedIds(prev => new Set([...prev, ...updatedNow]));
     }
-  }, [scope, baseUrl, token]);
+    setSpaces(registry);
+  }, [scope, baseUrl, token, httpClient, drawerGroups, strings]);
 
   // Rediscover on focus: an expert may have updated a space in chat
   // while this screen was away — that closes the update loop.
@@ -306,6 +278,28 @@ export function SpacesScreen() {
     [scope, strings],
   );
 
+  const retryCreate = useCallback(
+    async (record: SpaceRecord) => {
+      if (!scope || !record.threadId) return;
+      await markSpaceCreating(scope, record.id);
+      setSpaces(await loadSpaceRegistry(scope));
+      // Re-dispatch in the owning expert conversation; delivery will
+      // replace this placeholder with the usable space.
+      router.push({
+        pathname: '/chat/[threadId]',
+        params: {
+          threadId: record.threadId,
+          agent: record.agentId,
+          title: record.agentName,
+          ...(record.requestText
+            ? { handoff: putChatHandoff(record.requestText, [], 'send') }
+            : {}),
+        },
+      });
+    },
+    [scope, router],
+  );
+
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: tokens.bg }]} edges={TOP_EDGES}>
       <ScreenHeader
@@ -354,17 +348,34 @@ export function SpacesScreen() {
             <PressableScale
               style={styles.rowMain}
               accessibilityLabel={strings.spaces.openSpace}
-              onPress={() => void openSpace(item)}
+              onPress={() =>
+                item.status === 'failed'
+                  ? void retryCreate(item)
+                  : item.status === 'creating'
+                    ? undefined
+                    : void openSpace(item)
+              }
               onLongPress={() => setMenuFor(item)}
               testID={`space-${item.slug}`}
             >
-              <LayoutGrid size={22} color={tokens.accent} />
+              {item.status === 'creating' ? (
+                <ActivityIndicator color={tokens.accent} />
+              ) : (
+                <LayoutGrid
+                  size={22}
+                  color={item.status === 'failed' ? tokens.danger : tokens.accent}
+                />
+              )}
               <View style={styles.rowText}>
                 <Text style={[styles.rowTitle, { color: tokens.textPrimary }]} numberOfLines={1}>
                   {item.title}
                 </Text>
                 <Text style={[styles.rowSub, { color: tokens.textSecondary }]} numberOfLines={1}>
-                  {strings.spaces.updatedBy(item.agentName)}
+                  {item.status === 'creating'
+                    ? `${strings.spaces.creating} · ${strings.spaces.creatingBy(item.agentName)}`
+                    : item.status === 'failed'
+                      ? `${strings.spaces.createFailed} · ${strings.spaces.retry}`
+                      : strings.spaces.updatedBy(item.agentName)}
                   {(item.issues ?? []).some(
                     code => spaceIssueSeverity(code) === 'error',
                   )

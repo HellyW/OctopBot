@@ -1,0 +1,142 @@
+/**
+ * Main-chat parallel dispatch (alpha.45).
+ *
+ * The main chat is not a single-line queue: every message routes on its
+ * own (context logic in routing/) and runs in the background on its
+ * expert conversation. Tasks on different conversations run in
+ * parallel; tasks landing on the SAME conversation serialize on that
+ * conversation's turn lock (the server runs one turn per thread), in
+ * dispatch order. Results return to the main chat as they finish.
+ */
+
+import type { MainChatEntry } from './main-chat';
+
+/** Lock key for one expert conversation. */
+export function threadTurnKey(agentId: string, threadId: string): string {
+  return `${agentId}:${threadId}`;
+}
+
+interface Waiter {
+  id: string;
+  resolve: (acquired: boolean) => void;
+}
+
+/**
+ * Per-conversation turn locks. `acquire` resolves true when the caller
+ * owns the conversation's next turn; `cancelWait` (per-task cancel of a
+ * task still waiting for its conversation) resolves it false so the
+ * task settles as cancelled without ever sending. Different keys never
+ * block each other — that is the parallel dispatch.
+ */
+export class ThreadTurnLocks {
+  private holders = new Map<string, string>();
+  private waiters = new Map<string, Waiter[]>();
+
+  acquire(key: string, taskId: string): Promise<boolean> {
+    if (!this.holders.has(key)) {
+      this.holders.set(key, taskId);
+      return Promise.resolve(true);
+    }
+    if (this.holders.get(key) === taskId) return Promise.resolve(true);
+    return new Promise(resolve => {
+      const queue = this.waiters.get(key) ?? [];
+      queue.push({ id: taskId, resolve });
+      this.waiters.set(key, queue);
+    });
+  }
+
+  /** True when any task owns the conversation turn. */
+  isHeld(key: string): boolean {
+    return this.holders.has(key);
+  }
+
+  /** True when this task currently owns the conversation turn. */
+  holds(key: string, taskId: string): boolean {
+    return this.holders.get(key) === taskId;
+  }
+
+  /** Number of tasks waiting behind the holder of one conversation. */
+  waitingCount(key: string): number {
+    return this.waiters.get(key)?.length ?? 0;
+  }
+
+  /** Release the turn; the oldest waiter on this conversation takes it. */
+  release(key: string, taskId: string): void {
+    if (this.holders.get(key) !== taskId) return;
+    const queue = this.waiters.get(key) ?? [];
+    const next = queue.shift();
+    if (next) {
+      this.holders.set(key, next.id);
+      next.resolve(true);
+    } else {
+      this.holders.delete(key);
+    }
+    if (queue.length === 0) this.waiters.delete(key);
+    else this.waiters.set(key, queue);
+  }
+
+  /** Cancel one waiting task; resolves its acquire with false. */
+  cancelWait(taskId: string): boolean {
+    for (const [key, queue] of this.waiters) {
+      const index = queue.findIndex(waiter => waiter.id === taskId);
+      if (index >= 0) {
+        const [waiter] = queue.splice(index, 1);
+        if (queue.length === 0) this.waiters.delete(key);
+        waiter.resolve(false);
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
+export interface ParallelTaskView {
+  entryId: string;
+  agentName: string;
+  threadTitle: string;
+  status: 'routing' | 'waiting' | 'running';
+  userText: string;
+}
+
+export interface ParallelTaskSummary {
+  total: number;
+  routing: number;
+  waiting: number;
+  running: number;
+  tasks: ParallelTaskView[];
+}
+
+/** In-flight main-chat tasks for the capsule / task list, oldest first. */
+export function parallelTaskSummary(
+  entries: readonly MainChatEntry[],
+): ParallelTaskSummary {
+  const tasks: ParallelTaskView[] = [];
+  let routing = 0;
+  let waiting = 0;
+  let running = 0;
+  for (const entry of entries) {
+    if (entry.status !== 'routing' && entry.status !== 'waiting' && entry.status !== 'running') {
+      continue;
+    }
+    if (entry.status === 'routing') routing += 1;
+    else if (entry.status === 'waiting') waiting += 1;
+    else running += 1;
+    tasks.push({
+      entryId: entry.id,
+      agentName: entry.agentName,
+      threadTitle: entry.threadTitle,
+      status: entry.status,
+      userText: entry.userText,
+    });
+  }
+  return { total: tasks.length, routing, waiting, running, tasks };
+}
+
+/**
+ * Main-chat sends dispatch immediately — a running task never parks a
+ * new message in the serial queue. The queue remains for ordinary
+ * threads (one conversation, one turn) and for restored drafts.
+ */
+export function mainChatDispatchesImmediately(mainChat: boolean): boolean {
+  return mainChat;
+}

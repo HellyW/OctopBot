@@ -149,8 +149,19 @@ import {
   type DeviceCall,
   type DeviceOutcome,
 } from '@/core/device-protocol';
-import { buildSpaceContextForExpert, buildSpaceProtocol } from '@/core/spaces';
-import { loadSpaceRegistry, loadSpaceState } from '@/features/spaces-store';
+import {
+  buildSpaceContextForExpert,
+  buildSpaceProtocol,
+  isSpaceCreationRequest,
+  spacePlaceholderTitle,
+  spaceSlugFromPath,
+} from '@/core/spaces';
+import {
+  loadSpaceRegistry,
+  loadSpaceState,
+  markSpaceFailed,
+  registerCreatingSpace,
+} from '@/features/spaces-store';
 import { consentedDeviceTools, dispatchDeviceTool } from '@/core/device-tools';
 import { formatDeviceToolCall } from '@/core/device-tool-summary';
 import { currentDeviceConsent } from '@/features/calendar-sync-context';
@@ -160,6 +171,14 @@ import { recordDeviceCall } from '@/store/device-call-log-store';
 import { draftKey } from '@/core/drafts';
 // Fork extension: main-chat self-healing + conservative subtask splitting.
 import { diagnoseMainChatHealth } from '@/core/main-chat-health';
+import {
+  ThreadTurnLocks,
+  mainChatDispatchesImmediately,
+  parallelTaskSummary,
+  threadTurnKey,
+  type ParallelTaskView,
+} from '@/core/main-chat-parallel';
+import { useNotificationsStore } from '@/store/notifications-store';
 import { splitSubtasks } from '@/core/subtasks';
 // Fork extension (alpha.34): multi-expert collaboration plan.
 import { buildStepForwardText, planCollaboration, summarizeStepResult } from '@/core/collaboration';
@@ -754,17 +773,25 @@ function ThreadScreenInner({
   // Corrections arriving during classification fold into `corrections`
   // and are forwarded with the original, before any expert acts on it.
   type ActiveRoute = {
-    phase: 'routing' | 'running';
+    phase: 'routing' | 'waiting' | 'running';
     cancelled: boolean;
     corrections: string[];
     pinned: PinnedRoute | null;
     entryId?: string;
   };
   const activeRouteRef = useRef<ActiveRoute | null>(null);
-  // Fork extension: parallel subtask groups track every in-flight route,
-  // not just the latest; the singleton above stays for correction folding.
+  // Fork extension (alpha.45): every in-flight main-chat task tracks
+  // itself; the singleton above stays for correction folding. Tasks on
+  // different expert conversations run in parallel in the background;
+  // the per-conversation lock serializes only same-thread turns.
   const activeRoutesRef = useRef(new Map<string, ActiveRoute>());
+  const threadTurnLocksRef = useRef(new ThreadTurnLocks());
   const [parallelRouteCount, setParallelRouteCount] = useState(0);
+  const [parallelTasks, setParallelTasks] = useState<ParallelTaskView[]>([]);
+  const syncParallelTasks = () => {
+    setParallelRouteCount(activeRoutesRef.current.size);
+    setParallelTasks(parallelTaskSummary(mainTranscriptRef.current).tasks);
+  };
   // Fork extension (alpha.36): the task capsule owns the header status
   // slot while it shows (work + finish linger); the idle chip row hides.
   const [taskCapsuleVisible, setTaskCapsuleVisible] = useState(false);
@@ -783,7 +810,6 @@ function ThreadScreenInner({
   const mainExecutorRef = useRef<AvatarExpert | null>(seedSnapshot?.executor ?? null);
   const watcherEntryRef = useRef<string | null>(null);
   const reconcileInFlightRef = useRef<string | null>(null);
-  const partialPersistAtRef = useRef(0);
   // Where the most recent main-chat message went, so a correction can be
   // pinned to that exact expert conversation without re-classifying.
   const lastPinnedRef = useRef<PinnedRoute | null>(seedSnapshot?.lastPinned ?? null);
@@ -2378,7 +2404,6 @@ function ThreadScreenInner({
    * reply here, and record the exchange locally — the main thread's server
    * history never sees routed turns.
    */
-  const routeChainRef = useRef<Promise<void>>(Promise.resolve());
   const routeAndSend = (
     text: string,
     attachments?: TurnAttachment[],
@@ -2419,18 +2444,12 @@ function ThreadScreenInner({
       });
       persistMainStateRef.current();
     }
-    // Serialize: a retry/handoff path must never run two routed turns at
-    // once (they would overwrite each other's cancel/HITL refs). Queued
-    // follow-ups therefore execute strictly in send order.
-    // Fork extension: a subtask group runs its members in parallel; the
-    // chain still waits for the whole group before the next message.
-    const run = opts?.parallel
-      ? routeAndSendInner(text, attachments, sentAt, { ...opts, entryId })
-      : routeChainRef.current.then(() =>
-          routeAndSendInner(text, attachments, sentAt, { ...opts, entryId }),
-        );
-    routeChainRef.current = Promise.allSettled([routeChainRef.current, run]).then(() => undefined);
-    return run;
+    // Alpha.45: dispatch immediately. The task routes and runs in the
+    // background on its expert conversation; a new message routes with
+    // full context to a new expert, a new conversation, or the same
+    // conversation (whose turn lock serializes only that thread).
+    syncParallelTasks();
+    return routeAndSendInner(text, attachments, sentAt, { ...opts, entryId });
   };
   const routeAndSendInner = async (
     text: string,
@@ -2445,7 +2464,7 @@ function ThreadScreenInner({
   ): Promise<void> => {
     const entryId = opts?.entryId ?? `mc-${at}-${Math.random().toString(36).slice(2, 8)}`;
     const active = {
-      phase: 'routing' as 'routing' | 'running',
+      phase: 'routing' as 'routing' | 'waiting' | 'running',
       cancelled: false,
       corrections: [] as string[],
       pinned: opts?.pinned ?? null,
@@ -2453,9 +2472,11 @@ function ThreadScreenInner({
     };
     activeRouteRef.current = active;
     activeRoutesRef.current.set(entryId, active);
-    setParallelRouteCount(activeRoutesRef.current.size);
+    syncParallelTasks();
     if (!baseUrl || !user) {
-      activeRouteRef.current = null;
+      activeRoutesRef.current.delete(entryId);
+      syncParallelTasks();
+      activeRouteRef.current = [...activeRoutesRef.current.values()].at(-1) ?? null;
       lastFailedRouteRef.current = {
         text,
         pinned: opts?.pinned ?? null,
@@ -2474,6 +2495,7 @@ function ThreadScreenInner({
     }
     setMainRouting(true);
     const scope = cacheScope(baseUrl, user.id);
+    let heldLockKey: string | null = null;
     try {
       // Snapshot load and roster read are independent: run them together
       // instead of serializing two waits ahead of routing.
@@ -2807,10 +2829,47 @@ function ThreadScreenInner({
         routeReason: routedTarget.reason,
         at,
       });
-      setMainRouting(false);
+      setMainRouting(
+        [...activeRoutesRef.current.values()].some(route => route.phase === 'routing'),
+      );
+      syncParallelTasks();
+      // Same-conversation serialization only: another task on this
+      // expert thread holds its turn, so this task waits (visible as
+      // waiting, cancellable per task) while other conversations run.
+      const lockKey = threadTurnKey(routedTarget.expert.agent_id, routedTarget.threadId);
+      const lockContended = threadTurnLocksRef.current.isHeld(lockKey);
+      if (lockContended) {
+        active.phase = 'waiting';
+        const waitingEntry = mainTranscriptRef.current.find(row => row.id === entryId);
+        if (waitingEntry) updateMainEntry({ ...waitingEntry, status: 'waiting' });
+        syncParallelTasks();
+      }
+      const acquired = await threadTurnLocksRef.current.acquire(lockKey, entryId);
+      if (!acquired || active.cancelled) {
+        if (acquired) threadTurnLocksRef.current.release(lockKey, entryId);
+        const waitingEntry = mainTranscriptRef.current.find(row => row.id === entryId);
+        if (waitingEntry) {
+          updateMainEntry({
+            ...waitingEntry,
+            status: 'failed',
+            assistantText: stringsRef.current.chat.stopTimedOut,
+            completedAt: Date.now(),
+          });
+        }
+        syncParallelTasks();
+        return;
+      }
+      heldLockKey = lockKey;
+      active.phase = 'running';
+      const runningEntry = mainTranscriptRef.current.find(row => row.id === entryId);
+      if (runningEntry && runningEntry.status !== 'running') {
+        updateMainEntry({ ...runningEntry, status: 'running' });
+      }
+      syncParallelTasks();
       const mainThreadId = threadRef.current ?? existingThreadId ?? undefined;
       let sawError = false;
       let partialText = '';
+      let lastPartialPersistAt = 0;
       // Fork extension: client-side device protocol. The server ignores
       // device_tools.register (no upstream presence yet), so relevant
       // main-chat turns carry a tool manifest, high-frequency reads run
@@ -2879,6 +2938,24 @@ function ThreadScreenInner({
           // Space context is enrichment; never block sending on it.
         }
       }
+      // Space creation registers at dispatch: the space list shows
+      // 创建中 while the expert works, delivery flips it to usable,
+      // and a task ending without a delivery marks it failed/retryable.
+      let creatingSpaceId: string | null = null;
+      if (mainScope && isSpaceCreationRequest(mergedText)) {
+        try {
+          const placeholder = await registerCreatingSpace(mainScope, {
+            agentId: routedTarget.expert.agent_id,
+            agentName: routedTarget.expert.name,
+            threadId: routedTarget.threadId,
+            title: spacePlaceholderTitle(mergedText),
+            requestText: mergedText,
+          });
+          creatingSpaceId = placeholder.id;
+        } catch {
+          // Placeholder is visibility, never block the task on it.
+        }
+      }
       if (deviceToolList.length > 0) {
         const fast = fastPathCall(mergedText, deviceToolList);
         if (fast && !active.cancelled) {
@@ -2892,12 +2969,24 @@ function ThreadScreenInner({
         // block, so machinery JSON never flashes in the transcript.
         let roundReply = '';
         let heldFrames: ServerFrame[] | null = deviceToolList.length > 0 ? [] : null;
+        const emitRoutedToken = (delta: string) => {
+          if (!delta) return;
+          dispatch({
+            type: 'routedToken',
+            entryId,
+            agentName: routedTarget.expert.name,
+            delta,
+            at: Date.now(),
+          });
+        };
         const flushHeld = () => {
           const frames = heldFrames;
           heldFrames = null;
-          frames?.forEach(frame =>
-            handleFrame(mainThreadId ? { ...frame, thread_id: mainThreadId } : frame),
-          );
+          frames?.forEach(frame => {
+            if (frame.type === 'token' && typeof frame.content === 'string') {
+              emitRoutedToken(frame.content);
+            }
+          });
         };
         const roundResult = await runExpertTurn({
           awaitTurnEnd: true,
@@ -2922,8 +3011,8 @@ function ThreadScreenInner({
               roundReply += frame.content;
               partialText += frame.content;
               const nowMs = Date.now();
-              if (nowMs - partialPersistAtRef.current > 2000) {
-                partialPersistAtRef.current = nowMs;
+              if (nowMs - lastPartialPersistAt > 2000) {
+                lastPartialPersistAt = nowMs;
                 const running = mainTranscriptRef.current.find(row => row.id === entryId);
                 if (
                   running?.status === 'running' &&
@@ -2940,6 +3029,10 @@ function ThreadScreenInner({
                 }
                 flushHeld();
               }
+              // This task's delta lands in its own bubble, labelled with
+              // its expert — parallel streams never interleave.
+              emitRoutedToken(frame.content);
+              return;
             }
             if (
               heldFrames &&
@@ -2951,7 +3044,21 @@ function ThreadScreenInner({
                 flushHeld();
               }
             }
-            handleFrame(mainThreadId ? { ...frame, thread_id: mainThreadId } : frame);
+            if (frame.type === 'hitl_required') {
+              // Approval surfaces in the main chat for this task; away
+              // from the page it also raises the unread signal.
+              handleFrame(mainThreadId ? { ...frame, thread_id: mainThreadId } : frame);
+              if (!focusedRef.current) {
+                useNotificationsStore.getState().setLiveUnread(true);
+              }
+              return;
+            }
+            // Reasoning/tool/terminal frames feed the shared trace only
+            // when this is the sole task; in parallel they would mix
+            // tasks, and each entry's bubble/status already tells truth.
+            if (activeRoutesRef.current.size <= 1) {
+              handleFrame(mainThreadId ? { ...frame, thread_id: mainThreadId } : frame);
+            }
           },
         });
         return roundResult;
@@ -2995,10 +3102,20 @@ function ThreadScreenInner({
             type: 'historyLoaded',
             threadId: existingThreadId ?? threadRef.current ?? 'main-chat-local',
             turns: mainChatEntriesToTurns(mainTranscriptRef.current),
-            hitl: null,
-            turnActive: false,
+            hitl: chatRef.current.hitl,
+            turnActive: activeRoutesRef.current.size > 1,
           });
         });
+      }
+      if (creatingSpaceId && mainScope && !result.hitlPaused) {
+        const delivered =
+          !result.failed &&
+          !result.cancelled &&
+          (spaceSlugFromPath(finalAssistantText) !== null ||
+            /spaces\/[^\s'")]+\.html?/i.test(finalAssistantText));
+        if (!delivered) {
+          void markSpaceFailed(mainScope, creatingSpaceId).catch(() => undefined);
+        }
       }
       routedCancelRef.current.delete(entryId);
       // The exchange is settled: release the queue even if `turn.ended`
@@ -3020,6 +3137,7 @@ function ThreadScreenInner({
         reused: routedTarget.reused,
         assistantText: finalAssistantText,
         status: result.hitlPaused ? 'waiting' : result.failed && !result.text ? 'failed' : 'done',
+        completedAt: result.hitlPaused ? undefined : Date.now(),
         suggestedExpert: routedTarget.suggestedExpert,
         routeReason: routedTarget.reason,
         // Keep attachments on the settled entry: without them the bubble
@@ -3038,8 +3156,21 @@ function ThreadScreenInner({
       if (!result.hitlPaused && !result.cancelled) {
         flashMainAvatar(result.failed && !result.text ? 'error' : 'done');
       }
-      if (!result.hitlPaused) {
+      if (!result.hitlPaused && routedRef.current?.entryId === entryId) {
         routedRef.current = null;
+      }
+      if (!result.hitlPaused && !focusedRef.current) {
+        // Background task returned while the user is elsewhere: the
+        // answer is already in its main-chat bubble; raise unread.
+        useNotificationsStore.getState().setLiveUnread(true);
+        if (finalAssistantText.trim()) {
+          notifyReply(
+            routedTarget.expert.agent_id,
+            routedTarget.threadId,
+            finalAssistantText,
+            routedTarget.expert.name,
+          );
+        }
       }
       if (!result.hitlPaused) {
         // The reply is delivered into the main chat, so its unread
@@ -3049,7 +3180,7 @@ function ThreadScreenInner({
         ackRoutedReplyRead(routedTarget.expert.agent_id, routedTarget.threadId);
       }
       persistMainStateRef.current();
-      if (result.cancelled) {
+      if (result.cancelled && activeRoutesRef.current.size <= 1) {
         dispatch({
           type: 'stopTimedOut',
           message: stringsRef.current.chat.stopTimedOut,
@@ -3059,7 +3190,7 @@ function ThreadScreenInner({
         // Hold the queue: draining the next drafts into the same failure
         // would fail them one by one. Retry / a new send / reconnect
         // lifts the hold.
-        dispatchQueue({ type: 'deliveryFailed' });
+        if (activeRoutesRef.current.size <= 1) dispatchQueue({ type: 'deliveryFailed' });
         // Retry returns to this same expert conversation, never re-routes
         // to a different one.
         lastFailedRouteRef.current = { text, pinned, correction: isCorrection, entryId };
@@ -3069,6 +3200,7 @@ function ThreadScreenInner({
           message: stringsRef.current.mainChat.routeFailed,
           retryText: text,
           retryAttachments: attachments,
+          stillBusy: activeRoutesRef.current.size > 1,
         });
       }
     } catch {
@@ -3078,6 +3210,7 @@ function ThreadScreenInner({
           ...waiting,
           status: 'failed',
           assistantText: waiting.assistantText || stringsRef.current.mainChat.routeFailed,
+          completedAt: Date.now(),
         });
       }
       lastFailedRouteRef.current = {
@@ -3087,17 +3220,25 @@ function ThreadScreenInner({
         entryId,
       };
       dispatchQueue({ type: 'turnSettled' });
-      dispatchQueue({ type: 'deliveryFailed' });
+      if (activeRoutesRef.current.size <= 1) dispatchQueue({ type: 'deliveryFailed' });
+      if (!focusedRef.current) useNotificationsStore.getState().setLiveUnread(true);
       dispatch({
         type: 'sendFailed',
         entryId,
         message: stringsRef.current.mainChat.routeFailed,
         retryText: text,
         retryAttachments: attachments,
+        stillBusy: activeRoutesRef.current.size > 1,
       });
     } finally {
+      if (heldLockKey) threadTurnLocksRef.current.release(heldLockKey, entryId);
       activeRoutesRef.current.delete(entryId);
-      setParallelRouteCount(activeRoutesRef.current.size);
+      syncParallelTasks();
+      dispatch({
+        type: 'routedSettled',
+        entryId,
+        stillBusy: activeRoutesRef.current.size > 0,
+      });
       if (activeRouteRef.current === active) {
         activeRouteRef.current = [...activeRoutesRef.current.values()].at(-1) ?? null;
       }
@@ -3268,7 +3409,7 @@ function ThreadScreenInner({
     }
     // Fork extension: explicit multi-task messages split into parallel
     // subtasks (conservative splitter; uncertain shapes stay one message).
-    if (mainChat && !correction && !attachments?.length && !chat.busy) {
+    if (mainChat && !correction && !attachments?.length) {
       const plan = planCollaboration(text);
       if (plan?.mode === 'sequential') {
         // Multi-expert collaboration: steps run in dependency order,
@@ -3311,7 +3452,10 @@ function ThreadScreenInner({
     // thread) and drain in order once idle — never lost, never sent
     // twice (removed from the queue before it goes out). Main-chat turns
     // run on their own sockets, so the main link alone never queues.
-    if (shouldQueue(queue, chat.busy) || (!mainChat && connection === 'closed')) {
+    if (
+      (!mainChatDispatchesImmediately(mainChat) && shouldQueue(queue, chat.busy)) ||
+      (!mainChat && connection === 'closed')
+    ) {
       if (queueIsFull(queue)) {
         // Never silently drop: say the queue is full and keep the draft
         // (and its attachment chips) in the composer.
@@ -3408,14 +3552,32 @@ function ThreadScreenInner({
     return true;
   };
 
-  // Drain the offline queue one at a time when idle and connected.
+  // Drain the offline queue: ordinary threads one at a time when idle;
+  // main chat dispatches every restored draft in parallel (alpha.45),
+  // each routing on its own context.
   useEffect(() => {
+    if (mainChat) {
+      if (queue.held || queue.items.length === 0) return;
+      for (const item of queue.items) {
+        tombstoneQueueId(item.id);
+        dispatchQueue({ type: 'sent', id: item.id });
+        // Draining is the external-system sync: the queued turn leaves now.
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        void sendNow(item.text, item.attachments, {
+          pinned: item.pinned ?? null,
+          correction: item.correction === true,
+          queueId: item.id,
+          at: item.at,
+          entryId: item.entryId,
+          skipUserBubble: item.entryId !== undefined,
+        });
+      }
+      return;
+    }
     const next = nextQueuedMessage(queue, chat.busy, { ignoreLink: mainChat });
     if (!next) return;
     tombstoneQueueId(next.id);
     dispatchQueue({ type: 'sent', id: next.id });
-    // Draining is the external-system sync: the queued turn leaves now.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     void sendNow(next.text, next.attachments, {
       pinned: next.pinned ?? null,
       correction: next.correction === true,
@@ -3656,6 +3818,35 @@ function ThreadScreenInner({
     });
     if (verdict === 'wrong') openRouteAdjust(entry.id);
   };
+  // Per-task cancel (alpha.45): only this background task stops —
+  // routing, waiting for its conversation, or running on its expert.
+  const cancelTask = (entryId: string) => {
+    const route = activeRoutesRef.current.get(entryId);
+    if (route) route.cancelled = true;
+    threadTurnLocksRef.current.cancelWait(entryId);
+    routedCancelRef.current.get(entryId)?.();
+    const entry = mainTranscriptRef.current.find(row => row.id === entryId);
+    if (entry?.agentId && entry.threadId) {
+      void new ThreadsApi(httpClientRef.current)
+        .cancel(entry.agentId, entry.threadId)
+        .catch(() => undefined);
+    }
+  };
+  // Insert a supplement into one task: pin the next correction to that
+  // task's expert conversation; it runs right after the current turn
+  // on that thread (thread lock), other tasks unaffected.
+  const supplementTask = (entryId: string) => {
+    const entry = mainTranscriptRef.current.find(row => row.id === entryId);
+    if (!entry?.agentId || !entry.threadId) return;
+    lastPinnedRef.current = {
+      agentId: entry.agentId,
+      agentName: entry.agentName,
+      threadId: entry.threadId,
+      threadTitle: entry.threadTitle,
+    };
+    composerRef.current?.fill('补充：');
+    composerInputRef.current?.focus();
+  };
   const stop = () => {
     if (chatRef.current.stopRequested) {
       return;
@@ -3730,7 +3921,7 @@ function ThreadScreenInner({
     if (failed && failed.text === text) {
       // Back to the same expert conversation, without duplicating the
       // user bubble that is already on screen.
-      if (shouldQueue(queue, chat.busy) && !queueIsFull(queue)) {
+      if (!mainChat && shouldQueue(queue, chat.busy) && !queueIsFull(queue)) {
         dispatchQueue({
           type: 'enqueue',
           text,
@@ -4508,11 +4699,19 @@ function ThreadScreenInner({
   // re-rendering (and re-parsing markdown for) every visible answer on
   // each streamed flush.
   const routeByIndex = useMemo(() => {
+    // Parallel tasks finish out of send order: an answer belongs to the
+    // route chip of ITS entry, not whichever chip precedes it.
+    const byEntry = new Map<string, Extract<ChatTurn, { kind: 'route' }>>();
+    for (const turn of chat.turns) {
+      if (turn.kind === 'route' && turn.entryId) byEntry.set(turn.entryId, turn);
+    }
     const rows: (Extract<ChatTurn, { kind: 'route' }> | undefined)[] = [];
     let current: Extract<ChatTurn, { kind: 'route' }> | undefined;
     for (const turn of chat.turns) {
       if (turn.kind === 'route') current = turn;
-      rows.push(current);
+      const own =
+        'entryId' in turn && turn.entryId ? byEntry.get(turn.entryId) : undefined;
+      rows.push(own ?? current);
     }
     return rows;
   }, [chat.turns]);
@@ -5087,6 +5286,9 @@ function ThreadScreenInner({
                   queued={queue.items.length}
                   held={queue.held}
                   parallel={parallelRouteCount}
+                  tasks={parallelTasks}
+                  onCancelTask={cancelTask}
+                  onSupplementTask={supplementTask}
                   notice={notice ?? headerSubtitle ?? null}
                   onVisibilityChange={setTaskCapsuleVisible}
                 />

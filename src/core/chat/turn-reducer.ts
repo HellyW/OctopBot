@@ -83,6 +83,8 @@ export type ChatTurn =
       kind: 'assistant';
       id: string;
       entryId?: string;
+      /** Main chat: expert that produced this answer (parallel tasks). */
+      agentName?: string;
       text: string;
       process?: TurnProcess;
       /** Files the assistant sent with this answer, drawn under the text. */
@@ -123,6 +125,7 @@ export type ChatTurn =
       text: string;
       retryText?: string;
       retryAttachments?: TurnAttachment[];
+      at?: number;
     }
   | {
       kind: 'hitl';
@@ -235,6 +238,22 @@ export type ChatTurnAction =
       retryText: string;
       message: string;
       retryAttachments?: TurnAttachment[];
+      /** Other parallel main-chat tasks still run: keep busy/streaming. */
+      stillBusy?: boolean;
+    }
+  | {
+      /** Streamed delta of one routed main-chat task, into its own bubble. */
+      type: 'routedToken';
+      entryId: string;
+      agentName: string;
+      delta: string;
+      at?: number;
+    }
+  | {
+      /** One routed task settled; busy clears only when none remain. */
+      type: 'routedSettled';
+      entryId: string;
+      stillBusy: boolean;
     }
   | { type: 'clearRetry'; retryText: string }
   | {
@@ -976,20 +995,22 @@ export function reduceChatTurn(state: ChatTurnState, action: ChatTurnAction): Ch
         ],
         streaming: true,
         busy: true,
-        hitl: null,
+        // Parallel main-chat tasks: a new send must not erase another
+        // task's open approval card.
+        hitl: action.entryId ? state.hitl : null,
         optimisticUserId: null,
         hitlErrorId: null,
         // Each send starts a fresh trace and process count; prior turns keep theirs.
-        process: emptyProcessCounts(),
-        trace: [],
-        citations: [],
+        process: state.busy && action.entryId ? state.process : emptyProcessCounts(),
+        trace: state.busy && action.entryId ? state.trace : [],
+        citations: state.busy && action.entryId ? state.citations : [],
         stopRequested: false,
       };
     }
 
     case 'sendFailed': {
       const { id, idSeq } = nextId(state, 'e');
-      return clearBusy({
+      const withError: ChatTurnState = {
         ...state,
         idSeq,
         turns: [
@@ -1003,7 +1024,52 @@ export function reduceChatTurn(state: ChatTurnState, action: ChatTurnAction): Ch
             retryAttachments: action.retryAttachments,
           },
         ],
-      });
+      };
+      // One parallel task failing must not mark the others idle.
+      return action.stillBusy
+        ? { ...withError, busy: true, streaming: true, stopRequested: false }
+        : clearBusy(withError);
+    }
+
+    case 'routedToken': {
+      if (!action.delta) return state;
+      const index = state.turns.findIndex(
+        turn => turn.kind === 'assistant' && turn.entryId === action.entryId,
+      );
+      if (index >= 0) {
+        const turns = state.turns.slice();
+        const existing = turns[index];
+        if (existing.kind === 'assistant') {
+          turns[index] = { ...existing, text: existing.text + action.delta };
+        }
+        return { ...state, turns, busy: true, streaming: true };
+      }
+      // First delta opens this task's bubble at the current end of the
+      // transcript: answers surface in the order experts produce them,
+      // each labelled with its expert.
+      return {
+        ...state,
+        busy: true,
+        streaming: true,
+        turns: [
+          ...state.turns,
+          {
+            kind: 'assistant',
+            id: `${action.entryId}-a`,
+            entryId: action.entryId,
+            agentName: action.agentName,
+            text: action.delta,
+            at: action.at,
+          },
+        ],
+      };
+    }
+
+    case 'routedSettled': {
+      if (action.stillBusy) {
+        return { ...state, busy: true, streaming: true };
+      }
+      return clearBusy(state);
     }
 
     case 'clearRetry':
