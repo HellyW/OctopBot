@@ -1225,3 +1225,90 @@ describe('default avoidance (alpha.42, 非必要不使用默认专家)', () => {
     expect(prompt).toContain('绝不落默认');
   });
 });
+
+describe('alpha.48 shadow + load awareness + explanation', () => {
+  const nasTwin: RouteCandidateExpert = {
+    agentId: 'nas2',
+    name: '服务器助手',
+    description: '家庭服务器维护：存储、容器、挂载与备份',
+    capabilities: ['Docker 容器巡检', '存储池与硬盘健康', 'OpenList 挂载维护'],
+    topics: ['存储池', '硬盘', '挂载', '容器'],
+    threads: [],
+  };
+  const roster48 = [...roster, nasTwin];
+
+  it('busy topic winner yields to idle same-remit expert', () => {
+    const result = decideRoute({
+      message: 'rclone 缓存又卡死了，挂载掉线，存储池也告警',
+      candidates: roster48,
+      defaultAgentId: 'main',
+      contextSegments: [],
+      busyAgentIds: ['nas'],
+      classifierDecision: {
+        agentId: 'nas',
+        threadId: null,
+        reason: '挂载与存储池归 NAS 管家',
+        confidence: 0.9,
+        suggestedExpert: null,
+        source: 'router',
+      },
+    });
+    expect(result.decision?.agentId).toBe('nas2');
+    expect(result.explanation.join('\n')).toContain('正忙');
+  });
+
+  it('busy context pin never moves (continuation stays)', () => {
+    const result = decideRoute({
+      message: '把文件发我',
+      candidates: roster48,
+      defaultAgentId: 'main',
+      contextSegments: [
+        {
+          agentId: 'nas',
+          agentName: 'NAS 管家',
+          threadId: 't-nas-1',
+          threadTitle: 'openlist-mount 挂载掉线',
+          userText: '生成一份挂载巡检报告文件',
+          assistantText: '报告已生成',
+          at: Date.now(),
+        },
+      ],
+      busyAgentIds: ['nas'],
+    });
+    expect(result.decision?.agentId).toBe('nas');
+    expect(result.decision?.threadId).toBe('t-nas-1');
+  });
+
+  it('shadow records runner-up and margin; explanation cites evidence', () => {
+    const result = decideRoute({
+      message: 'rclone 缓存又卡死了，挂载掉线，存储池也告警',
+      candidates: roster48,
+      defaultAgentId: 'main',
+      contextSegments: [],
+      classifierDecision: {
+        agentId: 'nas',
+        threadId: null,
+        reason: '挂载与存储池归 NAS 管家',
+        confidence: 0.9,
+        suggestedExpert: null,
+        source: 'router',
+      },
+    });
+    expect(result.shadow?.winnerAgentId).toBe(result.decision?.agentId);
+    expect(result.shadow?.runnerUpAgentId).toBeTruthy();
+    expect(result.shadow?.runnerUpAgentId).not.toBe(result.decision?.agentId);
+    expect(result.explanation.join('\n')).toContain('第二名');
+    expect(result.explanation.join('\n')).toContain('话题证据');
+  });
+
+  it('no idle comparable expert: busy winner keeps the task', () => {
+    const result = decideRoute({
+      message: '黄金积存金现在能补仓吗，基金调仓也看看',
+      candidates: roster48,
+      defaultAgentId: 'main',
+      contextSegments: [],
+      busyAgentIds: ['money'],
+    });
+    expect(result.decision?.agentId).toBe('money');
+  });
+});

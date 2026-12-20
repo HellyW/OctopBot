@@ -76,3 +76,15 @@ export {
   type RoutingLessonKind,
 } from '../routing-lessons';
 export type { RouteChoice } from '../routing-feedback';
+export {
+  emptyShadowState,
+  parseShadowState,
+  recordShadowDecision,
+  recordShadowOutcome,
+  serializeShadowState,
+  ROUTING_SHADOW_KEY,
+  type CascadeThresholds,
+  type ShadowRecord,
+  type ShadowState,
+} from '../routing-shadow';
+export { deriveRemitDescription } from '../routing-strategy';

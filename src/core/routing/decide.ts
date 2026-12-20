@@ -84,10 +84,13 @@ import {
 import { bestCorrectionAgent, type RoutingCorrection } from '../routing-corrections';
 import { decisiveLesson, relevantLessons, type RoutingLesson } from '../routing-lessons';
 import { shouldAskRouteChoice, type RouteChoice } from '../routing-feedback';
+import type { CascadeThresholds, ShadowRecord } from '../routing-shadow';
 import {
   calibrateConfidence,
   capabilityBonus,
   cascadeRouteDecision,
+  expertCapabilities,
+  neededCapabilities,
   performanceWeights,
   type ExpertKeywordIndex,
   type RoutingFeedbackStats,
@@ -121,6 +124,15 @@ export interface DecideRouteInput {
   now?: number;
   /** Dedicated classifier expert id — never a routing candidate. */
   classifierAgentId?: string | null;
+  /**
+   * Experts with a task currently running (alpha.48 load awareness).
+   * A busy winner yields to an idle same-capability expert only for
+   * topic assignments — context pins, corrections, lessons, named
+   * experts and attachments never move.
+   */
+  busyAgentIds?: readonly string[];
+  /** Shadow-tuned cascade bars (alpha.48), clamped in the cascade. */
+  cascadeThresholds?: CascadeThresholds | null;
 }
 
 export interface DecideRouteResult {
@@ -133,6 +145,10 @@ export interface DecideRouteResult {
   choice: RouteChoice | null;
   /** True when a past user correction decided the route. */
   corrected: boolean;
+  /** Runner-up + margin for shadow evaluation (alpha.48). */
+  shadow: ShadowRecord | null;
+  /** Human-readable evidence lines: why this expert (alpha.48). */
+  explanation: string[];
 }
 
 /** Ranked local scores with capability + measured-performance lean. */
@@ -426,6 +442,7 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
       // Measured performance (alpha.41): repeatedly corrected experts
       // are demoted inside the cascade, proven ones lean in.
       performanceWeights: performanceWeights(input.feedbackStats),
+      thresholds: input.cascadeThresholds ?? null,
     });
     decision ??= input.semanticDecision ?? null;
     if (!decision) {
@@ -436,6 +453,8 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
           calibratedConfidence: null,
           choice: null,
           corrected: false,
+          shadow: null,
+          explanation: [],
         };
       }
       decision = input.classifierDecision
@@ -461,13 +480,104 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
   // Default avoidance (alpha.42): audit the finished decision — a
   // default landing with any context/topic/lesson/capability signal
   // reroutes to that signal's expert. Necessary defaults stand.
-  decision = avoidUnnecessaryDefault(decision, input, roster, corrected);
+  let finalDecision: MainChatRouteDecision = avoidUnnecessaryDefault(
+    decision,
+    input,
+    roster,
+    corrected,
+  );
+
+  // Load awareness (alpha.48): a busy topic winner yields to an idle
+  // expert of comparable remit/capability instead of queueing behind
+  // its running task. Context pins (followup), user verdicts
+  // (corrected), named experts, attachments and new-expert
+  // suggestions never move — continuity beats speed there.
+  const ranked = rankedForChoice(input, roster);
+  let loadNote: string | null = null;
+  const busy = new Set(input.busyAgentIds ?? []);
+  if (
+    busy.has(finalDecision.agentId) &&
+    !corrected &&
+    !input.hasAttachments &&
+    !finalDecision.suggestedExpert &&
+    finalDecision.source !== 'followup' &&
+    finalDecision.source !== 'pinned' &&
+    finalDecision.agentId !== defaultAgentId
+  ) {
+    const winnerRow = ranked.find(row => row.agentId === finalDecision.agentId);
+    const winnerExpert = roster.find(row => row.agentId === finalDecision.agentId);
+    const needed = neededCapabilities(message);
+    const winnerCaps = new Set(winnerExpert ? expertCapabilities(winnerExpert) : []);
+    const alternative = ranked.find(row => {
+      if (row.agentId === finalDecision.agentId || row.agentId === defaultAgentId) return false;
+      if (busy.has(row.agentId)) return false;
+      // Comparable remit: within 0.15 of the winner's local score and
+      // above the specialist-vs-default signal floor.
+      if (!winnerRow || row.score < winnerRow.score - 0.15 || row.score < 0.42) return false;
+      // Same capability when the message needs one: the substitute
+      // must claim every needed tag the busy winner claimed.
+      const expert = roster.find(item => item.agentId === row.agentId);
+      if (!expert) return false;
+      const caps = new Set(expertCapabilities(expert));
+      return needed.every(tag => !winnerCaps.has(tag) || caps.has(tag));
+    });
+    if (alternative) {
+      const expert = roster.find(row => row.agentId === alternative.agentId);
+      loadNote = `${winnerExpert?.name ?? '原专家'}正忙，改由空闲的${alternative.name}处理`;
+      finalDecision = {
+        agentId: alternative.agentId,
+        threadId: expert ? (pickSimilarThread(message, expert.threads)?.threadId ?? null) : null,
+        reason: loadNote,
+        confidence: finalDecision.confidence ?? null,
+        suggestedExpert: null,
+        source: 'heuristic',
+      };
+    }
+  }
+
+  // Shadow record (alpha.48): runner-up + margin from the local
+  // ranking, whatever layer decided — verdicts tune the bars later.
+  const winnerScore = ranked.find(row => row.agentId === finalDecision.agentId)?.score ?? 0;
+  const runnerUp = ranked.find(row => row.agentId !== finalDecision.agentId) ?? null;
+  const shadow: ShadowRecord = {
+    winnerAgentId: finalDecision.agentId,
+    runnerUpAgentId: runnerUp?.agentId ?? null,
+    runnerUpName: runnerUp?.name ?? null,
+    winnerScore,
+    runnerUpScore: runnerUp?.score ?? 0,
+    margin: winnerScore - (runnerUp?.score ?? 0),
+  };
+
+  // Explanation evidence (alpha.48): lesson / context / topic words /
+  // runner-up gap / load note — shown on long-press of the route chip.
+  const explanation: string[] = [];
+  if (finalDecision.reason) explanation.push(finalDecision.reason);
+  if (input.lessons?.length) {
+    const hit = relevantLessons(message, input.lessons, 4, input.now).find(
+      row => row.toAgentId === finalDecision.agentId,
+    );
+    if (hit) explanation.push(`分类教训：${hit.reason || `同类消息应交给${hit.toAgentName}`}`);
+  }
+  const contextHit = input.contextSegments.find(row => row.agentId === finalDecision.agentId);
+  if (contextHit) {
+    explanation.push(
+      `上下文：延续「${contextHit.threadTitle || contextHit.userText.slice(0, 30)}」的对话`,
+    );
+  }
+  const matched = ranked.find(row => row.agentId === finalDecision.agentId)?.matched ?? [];
+  if (matched.length) explanation.push(`话题证据：${matched.slice(0, 5).join('、')}`);
+  if (runnerUp) {
+    explanation.push(
+      `第二名 ${runnerUp.name}，本地分差 ${shadow.margin >= 0 ? '+' : ''}${shadow.margin.toFixed(2)}`,
+    );
+  }
+  if (loadNote && !explanation.includes(loadNote)) explanation.push(loadNote);
 
   const calibratedConfidence = calibrateConfidence(
-    decision.confidence ?? null,
-    input.feedbackStats?.[decision.agentId] ?? null,
+    finalDecision.confidence ?? null,
+    input.feedbackStats?.[finalDecision.agentId] ?? null,
   );
-  decision = { ...decision, confidence: calibratedConfidence };
+  finalDecision = { ...finalDecision, confidence: calibratedConfidence };
 
   // Genuinely ambiguous assignment asks once instead of guessing.
   // Never for corrected/context continuations, attachments, or a
@@ -476,17 +586,25 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
   const choice =
     !input.hasAttachments &&
     !corrected &&
-    decision.source !== 'followup' &&
-    !decision.suggestedExpert
+    finalDecision.source !== 'followup' &&
+    !finalDecision.suggestedExpert
       ? shouldAskRouteChoice({
           ranked: rankedForChoice(input, roster),
           defaultAgentId,
           confidence: calibratedConfidence,
-          chosenAgentId: decision.agentId,
+          chosenAgentId: finalDecision.agentId,
         })
       : null;
 
-  return { decision, needsClassifier: false, calibratedConfidence, choice, corrected };
+  return {
+    decision: finalDecision,
+    needsClassifier: false,
+    calibratedConfidence,
+    choice,
+    corrected,
+    shadow,
+    explanation,
+  };
 }
 
 /** Applies a one-tap choice pick inside the chosen expert (rule 2). */

@@ -42,6 +42,7 @@ import {
   type MainChatRouteDecision,
   type RouteCandidateExpert,
 } from './main-chat';
+import { clampThresholds, type CascadeThresholds } from './routing-shadow';
 
 // ---------------------------------------------------------------------------
 // 4. Capability awareness (defined first: the cascade consumes the bonus)
@@ -131,7 +132,8 @@ const EXPERT_PATTERNS: Record<CapabilityTag, RegExp> = {
   web: /联网|上网|新闻|资讯|搜索|\bweb\b|\binternet\b|\bsearch\b/i,
   code: /代码|编程|程序员|\bbug\b|\bcode\b|\bcoding\b|\bdeveloper\b/i,
   files: /文件|文档|\bfiles?\b|\bdocuments?\b/i,
-  spaces: /空间|仪表盘|打卡|追踪器|前端|界面|\bspaces?\b|\bdashboard\b|\btracker\b|\bhtml\b|\bui\b/i,
+  spaces:
+    /空间|仪表盘|打卡|追踪器|前端|界面|\bspaces?\b|\bdashboard\b|\btracker\b|\bhtml\b|\bui\b/i,
 };
 
 /** Capabilities a message plainly needs, in {@link CAPABILITY_TAGS} order. */
@@ -299,6 +301,12 @@ export interface CascadeRouteOptions {
    * demoted inside cascade scoring, proven ones lean in.
    */
   performanceWeights?: Readonly<Record<string, number>>;
+  /**
+   * Shadow-tuned cascade bars (alpha.48): runner-up margins + user
+   * verdicts nudge the obvious-hit bars within hard bounds; clamped
+   * here so no stored state can widen/narrow them past safety.
+   */
+  thresholds?: CascadeThresholds | null;
 }
 
 /**
@@ -501,12 +509,13 @@ export function cascadeRouteDecision(
     return name.length >= 2 && squashedMessage.includes(name);
   };
 
+  const bars = clampThresholds(options?.thresholds ?? undefined);
   const passes = (best: HeuristicExpertScore | undefined, runnerScore: number): boolean => {
     if (!best || best.expert.agentId === defaultAgentId) return false;
     const margin = best.score - runnerScore;
     const obvious =
-      best.score >= CASCADE_MIN_SCORE &&
-      margin >= CASCADE_MIN_MARGIN &&
+      best.score >= bars.minScore &&
+      margin >= bars.minMargin &&
       best.matched.length >= CASCADE_MIN_MATCHED;
     const namedHit =
       isNamed(best.expert) &&
@@ -1207,6 +1216,15 @@ export interface ExpertProfile {
   };
   /** Measured assignment track record (alpha.41). */
   performance: ExpertPerformance;
+  /**
+   * One-line remit description (alpha.48 cold start): generated when
+   * the expert is new — classifier pre-reads its config, deterministic
+   * config digest as fallback — so a fresh expert is routable before
+   * it has any conversation history. Empty until generated.
+   */
+  remitDescription: string;
+  /** How the remit line was produced; classifier lines win. */
+  remitSource: 'classifier' | 'config' | null;
 }
 
 /** Keywords from configured texts: short phrases whole, prose tokenised. */
@@ -1273,6 +1291,8 @@ export function buildExpertProfile(input: {
   previous?: ExpertProfile | null;
   /** Measured feedback tallies for this expert (alpha.41). */
   feedback?: ExpertFeedbackStats | null;
+  /** Classifier-generated remit line for a cold-start expert. */
+  remitDescription?: string | null;
 }): ExpertProfile {
   const previous =
     input.previous && input.previous.agentId === input.agentId ? input.previous : null;
@@ -1319,7 +1339,39 @@ export function buildExpertProfile(input: {
     performance: input.feedback
       ? expertPerformance(input.feedback)
       : (previous?.performance ?? expertPerformance(null)),
+    // Cold start (alpha.48): a classifier remit line replaces the
+    // config digest; an existing line survives rebuilds; a brand-new
+    // expert with only config evidence gets the deterministic digest
+    // immediately so it routes before any classifier turn lands.
+    remitDescription:
+      input.remitDescription?.trim().slice(0, 160) ||
+      previous?.remitDescription ||
+      deriveRemitDescription(input.name, input.configTexts, keywords),
+    remitSource: input.remitDescription?.trim()
+      ? 'classifier'
+      : (previous?.remitSource ??
+        (deriveRemitDescription(input.name, input.configTexts, keywords) ? 'config' : null)),
   };
+}
+
+/**
+ * Deterministic cold-start remit line from configured texts: the
+ * first substantive config sentence, else the top learned keywords.
+ * The classifier-generated line (feature layer) supersedes this.
+ */
+export function deriveRemitDescription(
+  name: string,
+  configTexts: readonly string[],
+  keywords: readonly string[] = [],
+): string {
+  for (const text of configTexts) {
+    const cleaned = text.replace(/\s+/g, ' ').trim();
+    if (cleaned.length >= 6 && cleaned !== name.trim()) {
+      return cleaned.slice(0, 160);
+    }
+  }
+  const words = keywords.filter(word => word !== name.trim().toLowerCase()).slice(0, 6);
+  return words.length ? `${name}：${words.join('、')}`.slice(0, 160) : '';
 }
 
 function sanitizeStringList(value: unknown, limit: number): string[] {
@@ -1381,6 +1433,14 @@ function sanitizeProfile(agentId: string, raw: unknown): ExpertProfile | null {
     ),
     sources,
     performance: sanitizePerformance(record.performance),
+    remitDescription:
+      typeof record.remitDescription === 'string'
+        ? record.remitDescription.trim().slice(0, 160)
+        : '',
+    remitSource:
+      record.remitSource === 'classifier' || record.remitSource === 'config'
+        ? record.remitSource
+        : null,
   };
 }
 

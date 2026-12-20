@@ -836,6 +836,11 @@ export interface MainChatEntry {
    * return to the main chat in completion order, not send order.
    */
   completedAt?: number;
+  /** Assignment evidence lines for long-press explanation (alpha.48). */
+  routeExplanation?: string[];
+  /** Local score margin over the runner-up, for shadow tuning. */
+  routeShadowMargin?: number | null;
+  routeRunnerUpName?: string | null;
 }
 
 /** Bounded so the local record stays small; older exchanges drop off. */
@@ -943,6 +948,20 @@ export function parseMainChatTranscript(raw: unknown): MainChatEntry[] {
       completedAt:
         typeof entry.completedAt === 'number' && Number.isFinite(entry.completedAt)
           ? entry.completedAt
+          : undefined,
+      routeExplanation: Array.isArray(entry.routeExplanation)
+        ? entry.routeExplanation
+            .filter((line): line is string => typeof line === 'string' && line.trim().length > 0)
+            .slice(0, 8)
+            .map(line => line.trim().slice(0, 200))
+        : undefined,
+      routeShadowMargin:
+        typeof entry.routeShadowMargin === 'number' && Number.isFinite(entry.routeShadowMargin)
+          ? entry.routeShadowMargin
+          : undefined,
+      routeRunnerUpName:
+        typeof entry.routeRunnerUpName === 'string' && entry.routeRunnerUpName.trim()
+          ? entry.routeRunnerUpName.trim().slice(0, 60)
           : undefined,
     });
   }
@@ -1550,6 +1569,11 @@ function mergeEntryPair(a: MainChatEntry, b: MainChatEntry): MainChatEntry {
     iconUrl: winner.iconUrl ?? loser.iconUrl ?? null,
     color: winner.color ?? loser.color ?? null,
     routeReason: winner.routeReason ?? loser.routeReason ?? null,
+    routeExplanation: winner.routeExplanation?.length
+      ? winner.routeExplanation
+      : loser.routeExplanation,
+    routeShadowMargin: winner.routeShadowMargin ?? loser.routeShadowMargin ?? null,
+    routeRunnerUpName: winner.routeRunnerUpName ?? loser.routeRunnerUpName ?? null,
     suggestedExpert: winner.suggestedExpert ?? loser.suggestedExpert ?? null,
     correction: winner.correction === true || loser.correction === true,
     // Fork extension (alpha.39): the fresher verdict wins, whichever

@@ -74,7 +74,11 @@ import {
   mergeLearnedTopics,
   parseExpertProfiles,
   parseFeedbackStats,
+  parseShadowState,
+  recordShadowDecision,
   serializeExpertProfiles,
+  serializeShadowState,
+  ROUTING_SHADOW_KEY,
   type ExpertProfile,
   type RoutingFeedbackStats,
 } from '@/core/routing';
@@ -537,7 +541,12 @@ async function refreshRoutingIndex(
       feedback: feedbackStats[expert.agentId] ?? null,
     });
     profiles[expert.agentId] = profile;
-    expert.topics = mergeLearnedTopics(deriveExpertTopics(expert.threads), profile.keywords);
+    // Cold-start remit (alpha.48) joins routing topics so a new
+    // expert matches its domain before any conversation exists.
+    expert.topics = mergeLearnedTopics(deriveExpertTopics(expert.threads), [
+      ...(profile.remitDescription ? [profile.remitDescription] : []),
+      ...profile.keywords,
+    ]);
   }
   if (scope) {
     void writeDataCache(scope, EXPERT_PROFILES_KEY, serializeExpertProfiles(profiles));
@@ -1415,6 +1424,99 @@ export async function learnFromRouteFeedback(
   }
 }
 
+const coldStartRemitAttempts = new Set<string>();
+
+/**
+ * Cold-start guidance (alpha.48): a brand-new expert (no conversations
+ * yet, remit only from the deterministic config digest) gets the
+ * classifier expert to pre-read its config and write a one-line remit
+ * description into its learned profile, in the background. One attempt
+ * per expert per session; failure keeps the config digest. Never
+ * blocks a send.
+ */
+export function warmColdStartRemits(
+  deps: {
+    http: HttpClient;
+    baseUrl: string;
+    scope?: string | null;
+    token: () => string | null;
+  },
+  agents: AgentSummary[],
+  index: RoutingIndex,
+  defaultAgentId: string,
+): void {
+  const scope = deps.scope ?? null;
+  if (!scope) return;
+  const fresh = index.experts.filter(
+    expert =>
+      expert.threadCount === 0 &&
+      !isClassifierExpertName(expert.name) &&
+      !coldStartRemitAttempts.has(`${scope}:${expert.agentId}`),
+  );
+  if (!fresh.length) return;
+  void (async () => {
+    const profiles = parseExpertProfiles(
+      await readDataCache<unknown>(scope, EXPERT_PROFILES_KEY).catch(() => null),
+    );
+    const targets = fresh.filter(expert => profiles[expert.agentId]?.remitSource !== 'classifier');
+    if (!targets.length) return;
+    const classifierId =
+      (await ensureClassifierExpert(deps.http, scope, agents).catch(() => null)) ?? defaultAgentId;
+    const threads = new ThreadsApi(deps.http);
+    let changed = false;
+    for (const expert of targets.slice(0, 4)) {
+      coldStartRemitAttempts.add(`${scope}:${expert.agentId}`);
+      const agent = agents.find(row => row.agent_id === expert.agentId);
+      let threadId: string | null = null;
+      try {
+        const created = await threads.create(classifierId);
+        threadId = created.thread_id;
+        void threads
+          .update(classifierId, threadId, { title: MAIN_CHAT_ROUTER_THREAD_TITLE })
+          .catch(() => undefined);
+        const result = await runExpertTurn({
+          baseUrl: deps.baseUrl,
+          token: deps.token,
+          agentId: classifierId,
+          threadId,
+          text: [
+            '为新专家生成一行管辖描述，供主聊分配消息时判断它负责什么。只输出这一行（40字内，含领域关键词），无解释。',
+            `专家名：${expert.name}`,
+            `描述：${agent?.description ?? expert.description ?? ''}`,
+            `能力信号：${expert.capabilities.join('；').slice(0, 600)}`,
+            `已有画像词：${(profiles[expert.agentId]?.keywords ?? []).join('、')}`,
+          ].join('\n'),
+          turnFields: { conversation_mode: 'ask' },
+          timeoutMs: 12_000,
+        });
+        const remit = result.text.replace(/\s+/g, ' ').trim().slice(0, 160);
+        if (result.failed || remit.length < 4) continue;
+        const previous = profiles[expert.agentId];
+        profiles[expert.agentId] = buildExpertProfile({
+          agentId: expert.agentId,
+          configTexts: [agent?.description ?? '', ...expert.capabilities],
+          threads: expert.threads,
+          name: expert.name,
+          now: Date.now(),
+          previous: previous ?? null,
+          remitDescription: remit,
+        });
+        changed = true;
+      } catch {
+        // Config digest stands; next session may retry.
+      } finally {
+        if (threadId) void threads.removeQuietly(classifierId, threadId);
+      }
+    }
+    if (changed) {
+      await writeDataCache(scope, EXPERT_PROFILES_KEY, serializeExpertProfiles(profiles)).catch(
+        () => undefined,
+      );
+      invalidateRoutingIndex(scope);
+    }
+  })().catch(() => undefined);
+}
+
 const routerSweeps = new Set<string>();
 
 /** Deletes leftover router threads (killed app, failed delete) off-path. */
@@ -1448,6 +1550,11 @@ export interface RoutedTarget {
   reason: string | null;
   suggestedExpert: import('@/core/main-chat').SuggestedExpert | null;
   confidence?: number | null;
+  /** Assignment evidence lines (alpha.48 long-press explanation). */
+  explanation?: string[];
+  /** Runner-up margin for shadow tuning (alpha.48). */
+  shadowMargin?: number | null;
+  runnerUpName?: string | null;
 }
 
 /**
@@ -1488,6 +1595,8 @@ export async function routeMainChatMessage(
     corrections?: readonly RoutingCorrection[];
     /** Fork extension (alpha.32): per-expert feedback stats for calibration. */
     feedbackStats?: RoutingFeedbackStats;
+    /** Experts with a running task (alpha.48 load awareness). */
+    busyAgentIds?: readonly string[];
   },
 ): Promise<RoutedTarget> {
   if (
@@ -1593,6 +1702,15 @@ export async function routeMainChatMessage(
   const lessons = deps.scope
     ? parseLessons(await readDataCache<unknown>(deps.scope, ROUTING_LESSONS_KEY).catch(() => null))
     : [];
+  // Shadow evaluation (alpha.48): tuned cascade bars in, runner-up
+  // record out. Cold-start experts get classifier remit guidance in
+  // the background while this message routes on current evidence.
+  const shadowState = deps.scope
+    ? parseShadowState(
+        await readDataCache<unknown>(deps.scope, ROUTING_SHADOW_KEY).catch(() => null),
+      )
+    : null;
+  warmColdStartRemits(deps, input.agents, index, input.defaultExpert.agent_id);
   const decideInput = {
     message: input.message,
     candidates,
@@ -1604,6 +1722,8 @@ export async function routeMainChatMessage(
     now: Date.now(),
     hasAttachments: input.hasAttachments,
     classifierAgentId: (await readClassifierExpertRecord(deps.scope ?? null))?.agentId ?? null,
+    busyAgentIds: input.busyAgentIds,
+    cascadeThresholds: shadowState?.thresholds ?? null,
   };
   let routed = decideRoute(decideInput);
   if (routed.needsClassifier) {
@@ -1734,6 +1854,18 @@ export async function routeMainChatMessage(
         ? `${explained}（置信度 ${Math.round(decision.confidence * 100)}%）`
         : explained,
   };
+  if (deps.scope && shadowState && routed.shadow) {
+    void writeDataCache(
+      deps.scope,
+      ROUTING_SHADOW_KEY,
+      serializeShadowState(recordShadowDecision(shadowState, routed.shadow, Date.now())),
+    ).catch(() => undefined);
+  }
+  const routeMeta = {
+    explanation: routed.explanation,
+    shadowMargin: routed.shadow?.margin ?? null,
+    runnerUpName: routed.shadow?.runnerUpName ?? null,
+  };
 
   const expert = decision.suggestedExpert
     ? input.defaultExpert
@@ -1751,6 +1883,7 @@ export async function routeMainChatMessage(
       reason: decision.reason,
       suggestedExpert: decision.suggestedExpert ?? null,
       confidence: decision.confidence ?? null,
+      ...routeMeta,
     };
   }
   try {
@@ -1763,6 +1896,7 @@ export async function routeMainChatMessage(
       reason: decision.reason,
       suggestedExpert: decision.suggestedExpert ?? null,
       confidence: decision.confidence ?? null,
+      ...routeMeta,
     };
   } catch (error) {
     // Chosen expert deleted/disabled mid-route: fall back to the default
@@ -1777,6 +1911,7 @@ export async function routeMainChatMessage(
       reason: decision.reason,
       suggestedExpert: decision.suggestedExpert ?? null,
       confidence: decision.confidence ?? null,
+      ...routeMeta,
     };
   }
 }

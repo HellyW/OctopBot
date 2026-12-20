@@ -200,6 +200,12 @@ import {
 // expert instead of the default when no new expert is created.
 import { mostSimilarContext, recentRouteContexts } from '@/core/routing-context';
 import {
+  parseShadowState,
+  recordShadowOutcome,
+  serializeShadowState,
+  ROUTING_SHADOW_KEY,
+} from '@/core/routing-shadow';
+import {
   parseDeclinedSuggestions,
   recordDecline,
   serializeDeclinedSuggestions,
@@ -2625,6 +2631,10 @@ function ThreadScreenInner({
           feedbackStats: scope
             ? parseFeedbackStats(await readDataCache<unknown>(scope, 'routing-feedback-stats'))
             : {},
+          // Load awareness (alpha.48): experts already running a task.
+          busyAgentIds: mainTranscriptRef.current
+            .filter(row => row.id !== entryId && row.status === 'running' && row.agentId)
+            .map(row => row.agentId),
         },
       );
       // Fork extension: proactive assignment (Wilson rule 3). No
@@ -2811,6 +2821,9 @@ function ThreadScreenInner({
         status: 'running',
         suggestedExpert: routedTarget.suggestedExpert,
         routeReason: routedTarget.reason,
+        routeExplanation: routedTarget.explanation,
+        routeShadowMargin: routedTarget.shadowMargin ?? null,
+        routeRunnerUpName: routedTarget.runnerUpName ?? null,
         attachments,
       });
       dispatch({
@@ -2919,9 +2932,7 @@ function ThreadScreenInner({
       if (mainScope) {
         try {
           const registry = await loadSpaceRegistry(mainScope);
-          const owned = registry.filter(
-            record => record.agentId === routedTarget.expert.agent_id,
-          );
+          const owned = registry.filter(record => record.agentId === routedTarget.expert.agent_id);
           if (owned.length > 0) {
             const states = new Map<string, unknown>();
             for (const record of owned.slice(0, 5)) {
@@ -3670,6 +3681,39 @@ function ThreadScreenInner({
       );
     })();
   };
+  // Fork extension (alpha.48): shadow evaluation — verdicts fold the
+  // recorded runner-up margin into bounded cascade-bar tuning.
+  const recordShadowVerdict = (entry: MainChatEntry, verdict: 'right' | 'wrong' | 'reassign') => {
+    if (!user || entry.routeShadowMargin == null) return;
+    const scope = cacheScope(baseUrl, user.id);
+    if (!scope) return;
+    const margin = entry.routeShadowMargin;
+    void (async () => {
+      const existing = parseShadowState(
+        await readDataCache<unknown>(scope, ROUTING_SHADOW_KEY).catch(() => null),
+      );
+      void writeDataCache(
+        scope,
+        ROUTING_SHADOW_KEY,
+        serializeShadowState(recordShadowOutcome(existing, { margin, verdict, at: Date.now() })),
+      );
+    })();
+  };
+  // Long-press the route chip: why this expert (lesson/context/topic
+  // evidence + runner-up gap). Tap still opens the adjust panel.
+  const showRouteExplanation = (entryId: string | undefined) => {
+    if (!entryId) return;
+    const entry = mainTranscriptRef.current.find(row => row.id === entryId);
+    if (!entry) return;
+    const lines = entry.routeExplanation?.length
+      ? entry.routeExplanation
+      : [entry.routeReason ?? stringsRef.current.mainChat.routeExplanationEmpty];
+    Alert.alert(
+      stringsRef.current.mainChat.routeExplanationTitle(entry.agentName),
+      lines.join('\n'),
+      [{ text: stringsRef.current.common.ok }],
+    );
+  };
   // Fork extension (alpha.40): every verdict / manual switch becomes
   // a classifier lesson (persisted immediately, classifier re-classifies
   // and enriches in the background). Fire-and-forget.
@@ -3721,7 +3765,6 @@ function ThreadScreenInner({
     if (!entry || !entry.agentId) return;
     setRouteAdjustEntry(entry);
   };
-  const reassignEntry = openRouteAdjust;
   const handleRouteAdjustPick = (
     entry: MainChatEntry,
     agent: { agent_id: string; name: string },
@@ -3745,6 +3788,7 @@ function ThreadScreenInner({
       verdictLabel: '用户手动切换专家/会话',
     });
     if (agent.agent_id !== entry.agentId) {
+      recordShadowVerdict(entry, 'reassign');
       recordRouteFeedbackEvent({
         kind: 'reassign',
         agentId: entry.agentId,
@@ -3816,6 +3860,7 @@ function ThreadScreenInner({
       agentName: entry.agentName,
       at,
     });
+    recordShadowVerdict(entry, verdict);
     if (verdict === 'wrong') openRouteAdjust(entry.id);
   };
   // Per-task cancel (alpha.45): only this background task stops —
@@ -4709,8 +4754,7 @@ function ThreadScreenInner({
     let current: Extract<ChatTurn, { kind: 'route' }> | undefined;
     for (const turn of chat.turns) {
       if (turn.kind === 'route') current = turn;
-      const own =
-        'entryId' in turn && turn.entryId ? byEntry.get(turn.entryId) : undefined;
+      const own = 'entryId' in turn && turn.entryId ? byEntry.get(turn.entryId) : undefined;
       rows.push(own ?? current);
     }
     return rows;
@@ -4753,7 +4797,7 @@ function ThreadScreenInner({
               }，${strings.mainChat.openThread}`}
               testID={`main-chat-route-${item.agentId}`}
               style={styles.routeRow}
-              onLongPress={() => reassignEntry(item.entryId)}
+              onLongPress={() => showRouteExplanation(item.entryId)}
               accessibilityHint={strings.mainChat.adjustHint}
               onPress={() => {
                 haptics.selection();
