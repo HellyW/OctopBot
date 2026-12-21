@@ -83,16 +83,19 @@ export function sessionConfig(input: {
   voice: string;
   tools?: Record<string, unknown>[] | null;
   vadThreshold?: number;
+  /** Saver mode: text-only replies (billed as text), read aloud on device. */
+  textOnly?: boolean;
 }): Record<string, unknown> {
   const config: Record<string, unknown> = {
-    modalities: ['text', 'audio'],
+    modalities: input.textOnly ? ['text'] : ['text', 'audio'],
     voice: input.voice,
     instructions: input.instructions,
     turn_detection: {
       type: 'smart_turn_v2',
       threshold: input.vadThreshold ?? DEFAULT_VAD_THRESHOLD,
     },
-    max_history_turns: 20,
+    // History is re-read (and re-billed) every turn; saver keeps less of it.
+    max_history_turns: input.textOnly ? 8 : 20,
     enable_search: true,
   };
   if (input.tools && input.tools.length > 0) {

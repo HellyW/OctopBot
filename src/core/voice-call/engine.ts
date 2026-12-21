@@ -161,6 +161,8 @@ export interface CallEngineOptions {
   recent: readonly CallLine[];
   /** Semantic turn-detection threshold for `smart_turn_v2`. */
   vadThreshold?: number;
+  /** Saver mode: the model replies in text; the device reads it aloud. */
+  textOnly?: boolean;
   connect: ConnectSocket;
   /** Hands work to the expert as a chat turn; null keeps the call talk-only. */
   startTask?: StartTask | null;
@@ -324,6 +326,7 @@ export class CallEngine {
                 voice,
                 tools: canTask ? taskToolSpecs() : null,
                 vadThreshold: this.options.vadThreshold,
+                textOnly: this.options.textOnly,
               }),
             }),
           );
@@ -602,6 +605,24 @@ export class CallEngine {
         if (line.audio && !this.dropped.has(id)) {
           this.emit({ type: 'transcript', speaker: 'bot', id, text: line.text, final: false });
         }
+        break;
+      }
+      case 'response.text.delta': {
+        // Saver mode: text is the answer; the device speaks it (feature layer).
+        const id = str(event.response_id);
+        const line = this.line(id, 'assistant');
+        line.text += str(event.delta);
+        line.audio = true;
+        this.setState('bot_speaking');
+        if (!this.dropped.has(id)) {
+          this.emit({ type: 'transcript', speaker: 'bot', id, text: line.text, final: false });
+        }
+        break;
+      }
+      case 'response.text.done': {
+        const line = this.line(str(event.response_id), 'assistant');
+        line.text = str(event.text) || line.text;
+        line.audio = true;
         break;
       }
       case 'response.audio_transcript.done': {

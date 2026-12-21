@@ -41,6 +41,8 @@ import { announce } from '@/platform/announce';
 import { haptics } from '@/platform/haptics';
 import { connectRealtimeSocket } from '@/platform/realtime-socket';
 import { callAudio, startCallAudio } from '@/platform/voice-call-audio';
+import { localSpeech } from '@/platform/local-speech';
+import { SentenceStream } from '@/core/speech/sentence-stream';
 
 /** Route param: the conversation opens straight into a call (from the chat home). */
 export const CALL_ON_OPEN_PARAM = 'call';
@@ -189,6 +191,9 @@ export function useVoiceCall({
 
   const engineRef = useRef<CallEngine | null>(null);
   const micGate = useRef(new MicGate(sensitivityProfile(settings.prefs.sensitivity).gate));
+  /** Saver mode: sentences of the current answer already handed to the system voice. */
+  const sentenceStream = useRef(new SentenceStream());
+  const saverRef = useRef(settings.prefs.costMode === 'saver');
   const releaseAudio = useRef<(() => void) | null>(null);
   const stateRef = useRef<CallState>('listening');
   const phaseRef = useRef<CallPhase>('connecting');
@@ -346,12 +351,29 @@ export function useVoiceCall({
           return;
         case 'interrupted':
           callAudio.flush();
+          localSpeech.stop();
+          sentenceStream.current.reset();
           setBotLevel(0);
           return;
         case 'audio':
           callAudio.play(event.pcm);
           return;
         case 'transcript':
+          if (saverRef.current && event.speaker === 'bot') {
+            const language = locale === 'zh' ? 'zh-CN' : 'en-US';
+            const chunks = event.final
+              ? [
+                  ...sentenceStream.current.push(event.text),
+                  ...sentenceStream.current.flush(event.text),
+                ]
+              : sentenceStream.current.push(event.text);
+            for (const chunk of chunks) {
+              localSpeech.speak(chunk, language);
+            }
+            if (event.final) {
+              sentenceStream.current.reset();
+            }
+          }
           setCaptions(previous =>
             upsertCaption(previous, {
               id: event.id,
@@ -391,6 +413,7 @@ export function useVoiceCall({
           setEnding({ reason: event.reason, seconds: event.seconds, error: event.error });
           setMicLevel(0);
           setBotLevel(0);
+          localSpeech.stop();
           setUpstreamReconnecting(false);
           stopAudio();
           // The cue plays after the call's audio session is gone (the system plays it).
@@ -400,7 +423,7 @@ export function useVoiceCall({
         }
       }
     },
-    [cue, stopAudio],
+    [cue, stopAudio, locale],
   );
 
   // Dial on mount; hang up on unmount.
@@ -445,6 +468,7 @@ export function useVoiceCall({
         persona,
         recent: threadLines(threadRef.current.view.turns),
         vadThreshold: sensitivityProfile(current.prefs.sensitivity).vadThreshold,
+        textOnly: current.prefs.costMode === 'saver',
         connect: connectRealtimeSocket,
         startTask,
         onEvent: onEngineEvent,
@@ -491,6 +515,8 @@ export function useVoiceCall({
     haptics.impact('light');
     engineRef.current?.interrupt();
     callAudio.flush();
+    localSpeech.stop();
+    sentenceStream.current.reset();
     setBotLevel(0);
     setInterrupted(true);
     if (interruptTimer.current) {

@@ -157,6 +157,9 @@ describe('realtime', () => {
       max_history_turns: 20,
       enable_search: true,
     });
+    const saver = sessionConfig({ instructions: 'x', voice: 'v', textOnly: true });
+    expect(saver.modalities).toEqual(['text']);
+    expect(saver.max_history_turns).toBe(8);
     expect(sessionConfig({ instructions: 'x', voice: 'v', vadThreshold: 0.8 })).toEqual({
       modalities: ['text', 'audio'],
       voice: 'v',

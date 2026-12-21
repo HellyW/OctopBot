@@ -1,6 +1,6 @@
 {
   "name": "octopbot",
-  "version": "1.0.0-alpha.59",
+  "version": "1.0.0-alpha.60",
   "packageManager": "pnpm@10.34.9",
   "main": "expo-router/entry",
   "dependencies": {
@@ -75,6 +75,7 @@
     "expo-secure-store": "57.0.4",
     "expo-sensors": "~57.0.3",
     "expo-share-intent": "^8.0.1",
+    "expo-speech": "~57.0.3",
     "expo-speech-recognition": "^57.1.1",
     "expo-splash-screen": "57.0.12",
     "expo-status-bar": "57.0.1",

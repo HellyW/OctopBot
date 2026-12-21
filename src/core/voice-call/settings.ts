@@ -35,7 +35,15 @@ export interface CallPrefs {
   headphoneTipShown: boolean;
   /** Microphone pickup sensitivity (uplink gate + turn-detection threshold). */
   sensitivity: CallSensitivity;
+  /**
+   * `quality`: the realtime model speaks (audio output, the expensive part).
+   * `saver`: the model replies in text only and this device reads it aloud
+   * with the system voice — same understanding, no audio-output billing.
+   */
+  costMode: CallCostMode;
 }
+
+export type CallCostMode = 'quality' | 'saver';
 
 export const DEFAULT_CALL_PREFS: CallPrefs = {
   voice: DEFAULT_VOICE,
@@ -45,6 +53,7 @@ export const DEFAULT_CALL_PREFS: CallPrefs = {
   captionsExpanded: false,
   headphoneTipShown: false,
   sensitivity: DEFAULT_CALL_SENSITIVITY,
+  costMode: 'quality',
 };
 
 function record(raw: string | null | undefined): Record<string, unknown> | null {
@@ -94,6 +103,7 @@ export function parseCallPrefs(raw: string | null | undefined): CallPrefs {
     captionsExpanded: flag(stored.captionsExpanded, DEFAULT_CALL_PREFS.captionsExpanded),
     headphoneTipShown: flag(stored.headphoneTipShown, DEFAULT_CALL_PREFS.headphoneTipShown),
     sensitivity: sensitivityValue(stored.sensitivity),
+    costMode: stored.costMode === 'saver' ? 'saver' : 'quality',
   };
 }
 

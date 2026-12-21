@@ -1011,6 +1011,11 @@ const zh = {
     sensitivityHigh: '高',
     sensitivityFooter:
       '往左拖，旁边的人声和扬声器里放出来的声音更不容易被当成你在说话。下次通话生效。',
+    costMode: '通话费用',
+    costModeQuality: '质量优先',
+    costModeSaver: '省钱模式',
+    costModeFooter:
+      '质量优先：千问直接出声，音色最好，音频输出是通话费用的大头。省钱模式：千问只回文字、手机系统语音朗读，理解和派活不变，费用约为质量优先的三分之一，音色是系统音色。下次通话生效。',
     greeting: '接通后专家先打招呼',
     greetingFooter: '电话接通后专家先开口。',
     outputDefault: '默认声音输出',
@@ -2566,6 +2571,11 @@ const en: Dict = {
     sensitivityHigh: 'High',
     sensitivityFooter:
       'Drag left so nearby voices, and the call playing from the speaker, are less likely to be heard as you. Applies to the next call.',
+    costMode: 'Call cost',
+    costModeQuality: 'Best quality',
+    costModeSaver: 'Saver',
+    costModeFooter:
+      'Best quality: Qwen speaks directly; audio output is most of the bill. Saver: Qwen replies in text and this phone reads it aloud with the system voice — same understanding and task hand-off, about a third of the cost. Applies to the next call.',
     greeting: 'Expert greets you first',
     greetingFooter: 'The expert says hello as soon as the call connects.',
     outputDefault: 'Default output',

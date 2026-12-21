@@ -186,7 +186,7 @@ export function VoiceCallSettingsScreen() {
         >
           <SettingsSection
             title={strings.call.generalSection}
-            footer={strings.call.sensitivityFooter}
+            footer={`${strings.call.sensitivityFooter}\n${strings.call.costModeFooter}`}
           >
             <PressableHighlight
               accessibilityRole="button"
@@ -233,6 +233,24 @@ export function VoiceCallSettingsScreen() {
                 />
               </View>
             </View>
+            <MenuPickerRow
+              title={strings.call.costMode}
+              value={prefs.costMode}
+              options={[
+                { id: 'quality', label: strings.call.costModeQuality, symbol: 'waveform' },
+                { id: 'saver', label: strings.call.costModeSaver, symbol: 'banknote' },
+              ]}
+              onChange={next => {
+                const costMode = next === 'saver' ? 'saver' : 'quality';
+                if (costMode !== prefs.costMode) {
+                  haptics.selection();
+                  settings.update({ costMode });
+                }
+              }}
+              cancelLabel={strings.common.cancel}
+              dismissLabel={strings.common.close}
+              testID="call-settings-cost-mode"
+            />
             <MenuPickerRow
               title={strings.call.outputDefault}
               value={prefs.speaker ? 'speaker' : 'earpiece'}
