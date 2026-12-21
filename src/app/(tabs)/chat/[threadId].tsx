@@ -77,6 +77,7 @@ import { TypingDots } from '@/components/TypingDots';
 import { QueuedDrafts } from '@/components/QueuedDrafts';
 import { ThreadSearchBar } from '@/components/ThreadSearchBar';
 import { matchSnippet, searchTurns, stepMatch } from '@/core/chat/thread-search';
+import { decideContentScroll, SCROLL_SETTLE_QUIET_MS } from '@/core/chat-scroll-position';
 import { AssistantFiles, type FileAccess, type ViewerImage } from '@/components/ChatFiles';
 import { chatFilesFromMentionedPaths, mergeChatFiles, type ChatFile } from '@/core/chat/chat-files';
 import {
@@ -626,7 +627,41 @@ function ThreadScreenInner({
       .set(queueStorageKey, serializeMessageQueue(queue.items))
       .catch(() => undefined);
   }, [queueStorageKey, queueRestoredKey, queue.items]);
-  const instantScrollRef = useRef(false);
+  // Opening / returning must land on the newest message with no visible
+  // top-to-bottom scroll (alpha.58): the list starts hidden and
+  // "settling" — every content growth (history replay, cache merge,
+  // markdown/image measurement) anchors to the bottom instantly until
+  // the height goes quiet, then streamed growth follows animated.
+  const instantScrollRef = useRef(true);
+  const nearBottomRef = useRef(true);
+  const scrollSettlingRef = useRef(true);
+  const scrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [listRevealed, setListRevealed] = useState(false);
+  const listRevealedRef = useRef(false);
+  const revealList = useCallback(() => {
+    if (!listRevealedRef.current) {
+      listRevealedRef.current = true;
+      requestAnimationFrame(() => setListRevealed(true));
+    }
+  }, []);
+  const endScrollSettling = useCallback(() => {
+    scrollSettlingRef.current = false;
+    if (scrollSettleTimerRef.current !== null) {
+      clearTimeout(scrollSettleTimerRef.current);
+      scrollSettleTimerRef.current = null;
+    }
+  }, []);
+  const armScrollSettling = useCallback(() => {
+    scrollSettlingRef.current = true;
+    instantScrollRef.current = true;
+    if (scrollSettleTimerRef.current !== null) {
+      clearTimeout(scrollSettleTimerRef.current);
+    }
+    scrollSettleTimerRef.current = setTimeout(() => {
+      scrollSettleTimerRef.current = null;
+      scrollSettlingRef.current = false;
+    }, SCROLL_SETTLE_QUIET_MS);
+  }, []);
   // Screen-reader announcements only speak for the thread on screen.
   // Tracked by focus effects: reading `navigation.isFocused()` during render
   // can return a stale value (and React Navigation warns about it).
@@ -634,10 +669,16 @@ function ThreadScreenInner({
   useFocusEffect(
     useCallback(() => {
       focusedRef.current = true;
+      // Returning to the main chat: if pinned to the bottom, absorb the
+      // refresh merge instantly instead of animated-scrolling to it; if
+      // scrolled up reading, keep that position untouched.
+      if (listRevealedRef.current && nearBottomRef.current) {
+        armScrollSettling();
+      }
       return () => {
         focusedRef.current = false;
       };
-    }, []),
+    }, [armScrollSettling]),
   );
   // Reply haptics: a tick as output starts, success at the end, a cue when
   // the reply stops to ask. Only for the reader looking at this thread — not
@@ -948,7 +989,6 @@ function ThreadScreenInner({
   const ensureThreadRef = useRef<(() => Promise<string | null>) | null>(null);
   const reloadHistoryRef = useRef<(() => Promise<void>) | null>(null);
   const lastStatusRef = useRef<ChatConnectionStatus>('idle');
-  const nearBottomRef = useRef(true);
   const contentHeightRef = useRef(0);
   const scrollOffsetRef = useRef(0);
   const viewportHeightRef = useRef(0);
@@ -2100,9 +2140,9 @@ function ThreadScreenInner({
         cachedHistoryRowsRef.current = null;
         writeHistoryCache(threadId, page);
         setHistoryStatus('idle');
-        // The cached transcript already landed at the bottom; new rows
-        // arriving with the refresh scroll in instead of jumping.
-        instantScrollRef.current = !cacheShown;
+        // Landing / refresh merge anchors instantly — never an animated
+        // scroll through the transcript on open or return.
+        instantScrollRef.current = true;
         // Attach once the socket is open: the snapshot covers the stream
         // up to the fetch, and frames from here on append. The history
         // above already rendered, so a slow connect no longer blanks it.
@@ -2775,25 +2815,25 @@ function ThreadScreenInner({
         const accepted = marketHandled
           ? null
           : await new Promise<boolean>(resolve => {
-          Alert.alert(
-            stringsRef.current.mainChat.newExpertTitle(suggestion.name),
-            stringsRef.current.mainChat.newExpertBody(
-              suggestion.description ? `${suggestion.description}。` : '',
-            ),
-            [
-              {
-                text: stringsRef.current.mainChat.newExpertDecline,
-                style: 'cancel',
-                onPress: () => resolve(false),
-              },
-              {
-                text: stringsRef.current.mainChat.newExpertCreate,
-                onPress: () => resolve(true),
-              },
-            ],
-              { cancelable: false },
-            );
-          });
+              Alert.alert(
+                stringsRef.current.mainChat.newExpertTitle(suggestion.name),
+                stringsRef.current.mainChat.newExpertBody(
+                  suggestion.description ? `${suggestion.description}。` : '',
+                ),
+                [
+                  {
+                    text: stringsRef.current.mainChat.newExpertDecline,
+                    style: 'cancel',
+                    onPress: () => resolve(false),
+                  },
+                  {
+                    text: stringsRef.current.mainChat.newExpertCreate,
+                    onPress: () => resolve(true),
+                  },
+                ],
+                { cancelable: false },
+              );
+            });
         if (accepted && !active.cancelled) {
           try {
             const api = new AgentsApi(httpClientRef.current);
@@ -3444,6 +3484,7 @@ function ThreadScreenInner({
       parallel?: boolean;
     },
   ) => {
+    endScrollSettling();
     instantScrollRef.current = false;
     nearBottomRef.current = true;
     setAtBottom(true);
@@ -4340,9 +4381,10 @@ function ThreadScreenInner({
   };
 
   const onScrollBeginDrag = () => {
-    // Reaching the top only pages history once the user scrolls: the list
-    // starts at the top for a frame before it lands on the newest message.
+    // Reaching the top only pages history once the user scrolls.
     userDraggedRef.current = true;
+    endScrollSettling();
+    revealList();
     if (scrollEndTimerRef.current !== null) {
       clearTimeout(scrollEndTimerRef.current);
       scrollEndTimerRef.current = null;
@@ -4734,6 +4776,7 @@ function ThreadScreenInner({
 
   const jumpToLatest = () => {
     haptics.impact('light');
+    endScrollSettling();
     scrollToBottom(true);
   };
 
@@ -5163,7 +5206,8 @@ function ThreadScreenInner({
       if (turn.kind === 'route' && turn.entryId) entryAgent.set(turn.entryId, turn.agentId);
     }
     return chat.turns.filter(
-      turn => 'entryId' in turn && turn.entryId && entryAgent.get(turn.entryId) === mainExpertFilter,
+      turn =>
+        'entryId' in turn && turn.entryId && entryAgent.get(turn.entryId) === mainExpertFilter,
     );
   }, [mainChat, mainExpertFilter, chat.turns]);
 
@@ -5475,7 +5519,10 @@ function ThreadScreenInner({
           ) : null}
           {mainChat && mainHistoryExperts.length > 1 ? (
             <View style={styles.historyFilterRow} testID="main-chat-history-filter">
-              {[{ agentId: null as string | null, agentName: strings.mainChat.historyFilterAll }, ...mainHistoryExperts].map(row => {
+              {[
+                { agentId: null as string | null, agentName: strings.mainChat.historyFilterAll },
+                ...mainHistoryExperts,
+              ].map(row => {
                 const selected = mainExpertFilter === row.agentId;
                 return (
                   <Pressable
@@ -5484,10 +5531,27 @@ function ThreadScreenInner({
                     accessibilityState={{ selected }}
                     accessibilityLabel={row.agentName}
                     hitSlop={6}
-                    onPress={() => { haptics.selection(); setMainExpertFilter(row.agentId); }}
-                    style={[styles.historyFilterChip, { backgroundColor: selected ? tokens.accentSoft : tokens.surface, borderColor: tokens.borderSubtle }]}
+                    onPress={() => {
+                      haptics.selection();
+                      setMainExpertFilter(row.agentId);
+                    }}
+                    style={[
+                      styles.historyFilterChip,
+                      {
+                        backgroundColor: selected ? tokens.accentSoft : tokens.surface,
+                        borderColor: tokens.borderSubtle,
+                      },
+                    ]}
                   >
-                    <Text style={[styles.historyFilterText, { color: selected ? tokens.accent : tokens.textSecondary }]} numberOfLines={1}>{row.agentName}</Text>
+                    <Text
+                      style={[
+                        styles.historyFilterText,
+                        { color: selected ? tokens.accent : tokens.textSecondary },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {row.agentName}
+                    </Text>
                   </Pressable>
                 );
               })}
@@ -5572,14 +5636,28 @@ function ThreadScreenInner({
               onContentSizeChange={(_width, height) => {
                 contentHeightRef.current = height;
                 if (holdProcessScrollRef.current) {
+                  revealList();
                   return;
                 }
-                if (nearBottomRef.current) {
-                  scrollToBottom(!instantScrollRef.current, height);
+                const action = decideContentScroll({
+                  settling: scrollSettlingRef.current,
+                  instant: instantScrollRef.current,
+                  nearBottom: nearBottomRef.current,
+                });
+                if (action === 'instant-bottom') {
+                  scrollToBottom(false, height);
+                  // Height may keep growing in steps (replay, merge,
+                  // measurement): stay settling until it goes quiet so
+                  // no step ever animates through the transcript.
+                  armScrollSettling();
                   instantScrollRef.current = false;
+                } else if (action === 'animated-bottom') {
+                  scrollToBottom(true, height);
                 }
+                revealList();
               }}
-              style={styles.scroll}
+              pointerEvents={listRevealed ? 'auto' : 'none'}
+              style={[styles.scroll, { opacity: listRevealed ? 1 : 0 }]}
               contentContainerStyle={[
                 styles.content,
                 gutters,
