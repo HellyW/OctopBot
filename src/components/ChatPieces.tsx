@@ -8,6 +8,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { ArrowRight, ChevronRight, FileText, Globe, Terminal } from '@/platform/icons';
 
+import { BrowserPreviewCard } from '@/components/BrowserPreviewCard';
 import { PressableHighlight } from '@/components/PressableHighlight';
 import { PressableScale } from '@/components/PressableScale';
 import { ToolCallSheet, toolStatusLine } from '@/components/ToolCallSheet';
@@ -337,22 +338,13 @@ export function ProcessCard({
       </PressableHighlight>
 
       {onViewBrowser && trace.some(step => step.kind === 'tool' && isBrowserToolName(step.tool)) ? (
-        <PressableHighlight
-          accessibilityRole="button"
-          accessibilityLabel={strings.chat.viewBrowser}
-          testID="process-view-browser"
-          highlightInset="flush"
-          highlightRadius={radius.field}
-          highlightColor={t.overlaySubtle}
-          style={styles.processCard}
-          onPress={() => {
-            haptics.selection();
-            onViewBrowser();
-          }}
-        >
-          <Globe size={16} color={t.controlTint} />
-          <Text style={[styles.processText, { color: t.accent }]}>{strings.chat.viewBrowser}</Text>
-        </PressableHighlight>
+        <BrowserPreviewCard
+          live={trace.some(
+            step =>
+              step.kind === 'tool' && isBrowserToolName(step.tool) && step.status === 'running',
+          )}
+          onOpen={onViewBrowser}
+        />
       ) : null}
 
       {mounted ? (
