@@ -65,6 +65,15 @@ describe('buildRouterPrompt', () => {
     expect(prompt).toContain('最近的主聊上下文');
     expect(prompt).toContain('{"topic"');
   });
+
+  it('includes the bounded unfinished-task note only when provided (alpha.66)', () => {
+    const note = '未完成任务（用户可能在补充/修正/取消其中之一）：\n- 「查周四的票」→ 出行专家（执行中，刚刚发送）';
+    const withNote = buildRouterPrompt('不要查了', experts, [], 'main', note);
+    expect(withNote).toContain('未完成任务');
+    expect(withNote).toContain('查周四的票');
+    const without = buildRouterPrompt('不要查了', experts, [], 'main');
+    expect(without).not.toContain('未完成任务');
+  });
 });
 
 describe('parseRouterDecision', () => {

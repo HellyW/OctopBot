@@ -142,6 +142,7 @@ export function buildRouterPrompt(
   experts: RouteCandidateExpert[],
   recentContext: string[],
   defaultAgentId?: string,
+  unfinishedNote?: string,
 ): string {
   const clean = (value: string, max: number) =>
     value
@@ -221,6 +222,12 @@ export function buildRouterPrompt(
     '',
     `专家名单（JSON）：\n${JSON.stringify(roster)}`,
     context,
+    // Alpha.66: unfinished tasks (bounded by the caller) so a
+    // supplement/cancel/amend aimed at a running task routes back
+    // to its expert instead of classifying as a fresh topic.
+    unfinishedNote
+      ? `\n${unfinishedNote.replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, ' ').slice(0, 900)}\n`
+      : '',
     // JSON-encoding the message keeps embedded quotes/newlines/fake JSON from
     // breaking out of its field; capped so a huge paste cannot bloat the
     // classification turn (routing only needs the gist).

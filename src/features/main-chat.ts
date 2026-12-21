@@ -38,6 +38,7 @@ import {
   type MainChatRouteDecision,
   type RouteCandidateExpert,
 } from '@/core/main-chat';
+import { formatUnfinishedTasks } from '@/core/main-chat-task-control';
 import {
   ROUTING_INDEX_MAX_EXPERTS,
   ROUTING_INDEX_MAX_THREADS_PER_EXPERT,
@@ -1346,6 +1347,35 @@ async function classifyWithDefaultExpert(
           candidates,
           recentRouteContext(transcript, 10, Date.now()),
           defaultAgentId,
+          // Alpha.66: unfinished tasks help the classifier send a
+          // supplement/cancel/amend back to the owning expert. The
+          // current message's own waiting entry is excluded; the
+          // note is hard-bounded inside formatUnfinishedTasks.
+          formatUnfinishedTasks(
+            transcript
+              .filter(
+                entry =>
+                  entry.status === 'running' ||
+                  entry.status === 'waiting' ||
+                  entry.status === 'routing',
+              )
+              .filter(
+                (entry, index, rows) =>
+                  !(index === rows.length - 1 && entry.userText === message),
+              )
+              .map(entry => ({
+                text: entry.userText,
+                agentName: entry.agentName,
+                phase:
+                  entry.status === 'running'
+                    ? ('running' as const)
+                    : entry.status === 'routing'
+                      ? ('routing' as const)
+                      : ('waiting' as const),
+                sentAt: entry.at,
+              })),
+            Date.now(),
+          ),
         ),
       turnFields: { conversation_mode: 'ask' },
       timeoutMs: ROUTER_TIMEOUT_MS,

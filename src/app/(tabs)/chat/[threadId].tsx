@@ -185,6 +185,12 @@ import {
   SendOrderGate,
   type BurstFold,
 } from '@/core/main-chat-continuity';
+import {
+  parseTaskControl,
+  resolveTaskControl,
+  taskSummary,
+  type ControllableTask,
+} from '@/core/main-chat-task-control';
 import { useNotificationsStore } from '@/store/notifications-store';
 import { splitSubtasks } from '@/core/subtasks';
 // Fork extension (alpha.34): multi-expert collaboration plan.
@@ -3564,6 +3570,105 @@ function ThreadScreenInner({
 
   const send = (text: string, attachments?: TurnAttachment[]): boolean => {
     const correction = mainChat && isCorrectionMessage(text);
+    // Alpha.66 task control: cancel / amend / adjust an in-flight
+    // task by saying so. Business cancels ("取消订单") parse to null
+    // and dispatch to an expert as work; with nothing in flight the
+    // message also falls through to normal routing.
+    const control =
+      mainChat && !attachments?.length && activeRoutesRef.current.size > 0
+        ? parseTaskControl(text)
+        : null;
+    if (control) {
+      const tasks: ControllableTask[] = [...activeRoutesRef.current.entries()].map(
+        ([entryId, route]) => {
+          const entry = mainTranscriptRef.current.find(row => row.id === entryId);
+          return {
+            entryId,
+            text: entry?.userText ?? '',
+            agentName: entry?.agentName ?? route.pinned?.agentName ?? '',
+            phase: route.phase,
+            sentAt: route.sentAt ?? entry?.at ?? 0,
+          };
+        },
+      );
+      const { targets } = resolveTaskControl(control, tasks);
+      if (targets.length === 0) {
+        setNotice(strings.mainChat.taskControlNotFound);
+        return true;
+      }
+      const cancelRoute = (entryId: string) => {
+        const route = activeRoutesRef.current.get(entryId);
+        if (route) route.cancelled = true;
+        threadTurnLocksRef.current.cancelWait(entryId);
+        routedCancelRef.current.get(entryId)?.();
+        const entry = mainTranscriptRef.current.find(row => row.id === entryId);
+        if (entry?.agentId && entry.threadId) {
+          void new ThreadsApi(httpClientRef.current)
+            .cancel(entry.agentId, entry.threadId)
+            .catch(() => undefined);
+        }
+      };
+      const target = targets[0];
+      const summary = taskSummary(target.text);
+      const targetRoute = activeRoutesRef.current.get(target.entryId);
+      const targetEntry = mainTranscriptRef.current.find(row => row.id === target.entryId);
+      const pinned: PinnedRoute | null =
+        targetRoute?.pinned ??
+        (targetEntry?.agentId && targetEntry.threadId
+          ? {
+              agentId: targetEntry.agentId,
+              agentName: targetEntry.agentName,
+              threadId: targetEntry.threadId,
+              threadTitle: targetEntry.threadTitle,
+            }
+          : null);
+      lastMainSendAtRef.current = Date.now();
+      if (control.kind === 'cancel') {
+        dispatch({ type: 'userSend', entryId: target.entryId, text, at: stampSend() });
+        for (const row of targets) cancelRoute(row.entryId);
+        setNotice(
+          control.all && targets.length > 1
+            ? strings.mainChat.taskControlCancelledAll(targets.length)
+            : strings.mainChat.taskControlCancelled(summary),
+        );
+        return true;
+      }
+      if (target.phase === 'routing' && targetRoute) {
+        // Not forwarded yet: fold the change into the pending
+        // instruction, exactly like a burst correction.
+        targetRoute.corrections.push({ text, kind: 'correction' });
+        if (targetEntry) {
+          updateMainEntry({
+            ...targetEntry,
+            userText: `${targetEntry.userText}\n${text}`,
+            correction: true,
+          });
+        }
+        dispatch({ type: 'userSend', entryId: target.entryId, text, at: stampSend() });
+        setNotice(
+          control.kind === 'amend'
+            ? strings.mainChat.taskControlAmended(summary)
+            : strings.mainChat.taskControlAdjusted(summary),
+        );
+        return true;
+      }
+      if (control.kind === 'amend') {
+        // Original was wrong: stop it and redispatch original +
+        // amendment as one instruction to the same conversation.
+        cancelRoute(target.entryId);
+        void sendNow(mergeBurstText(target.text, [{ text, kind: 'correction' }]), undefined, {
+          correction: true,
+          pinned,
+        });
+        setNotice(strings.mainChat.taskControlAmended(summary));
+        return true;
+      }
+      // Adjust: pin as a supplement on the target conversation; the
+      // running turn finishes and the adjustment lands next.
+      void sendNow(text, undefined, { correction: true, pinned });
+      setNotice(strings.mainChat.taskControlAdjusted(summary));
+      return true;
+    }
     // Alpha.64 continuity: burst messages fold into the previous task
     // while it is still classifying (correction / supplement / short
     // fragment seconds later), and pin to its conversation once the
