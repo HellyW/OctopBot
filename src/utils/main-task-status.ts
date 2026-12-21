@@ -36,16 +36,17 @@ export function mainTaskStatus(input: {
   held: boolean;
 }): MainTaskStatus {
   const { routing, busy, waiting, queued, held } = input;
-  // Single-loading state machine, strict precedence: routing and busy
-  // can overlap for a beat while the routed turn starts, and showing
-  // two spinners (assign + execute) read as two unrelated loadings.
-  // Exactly one stage is current: assign → execute (or waiting) → done.
-  const phase: MainTaskPhase = routing
-    ? 'assign'
-    : waiting
-      ? 'waiting'
-      : busy
-        ? 'execute'
+  // Aggregate precedence is by furthest stage reached, never by the
+  // newest task: with parallel dispatch one task can still be routing
+  // while another already executes, and routing-first precedence made
+  // the capsule jump execute → assign → execute. Waiting (needs the
+  // user) outranks execute; execute outranks assign.
+  const phase: MainTaskPhase = waiting
+    ? 'waiting'
+    : busy
+      ? 'execute'
+      : routing
+        ? 'assign'
         : held
           ? 'held'
           : queued > 0
@@ -65,6 +66,98 @@ export function mainTaskStatus(input: {
     queued,
     held,
   };
+}
+
+
+/** Status steps for an already-decided (stabilized) phase. */
+export function mainTaskStatusForPhase(
+  phase: MainTaskPhase,
+  queued: number,
+  held: boolean,
+): MainTaskStatus {
+  return {
+    visible: phase !== null,
+    phase,
+    assign:
+      phase === 'assign'
+        ? 'active'
+        : phase === 'execute' || phase === 'waiting'
+          ? 'done'
+          : 'pending',
+    execute: phase === 'waiting' ? 'waiting' : phase === 'execute' ? 'active' : 'pending',
+    finish: 'pending',
+    queued,
+    held,
+  };
+}
+
+/**
+ * How long a backward / terminal observation must persist before the
+ * capsule believes it. Reconcile and history reloads briefly drop the
+ * busy flag (turnActive false, then true again when the watcher
+ * re-attaches); without this hold that read as 回复完成 flashing
+ * mid-task, then 专家执行 again.
+ */
+export const TASK_PHASE_DEBOUNCE_MS = 1200;
+
+export interface StableTaskPhaseState {
+  phase: MainTaskPhase;
+  candidate: MainTaskPhase;
+  candidateSince: number | null;
+}
+
+export function createStableTaskPhase(): StableTaskPhaseState {
+  return { phase: null, candidate: null, candidateSince: null };
+}
+
+/** Stage rank: assign < execute/waiting; terminal/idle ranks lowest. */
+function phaseRank(phase: MainTaskPhase): number {
+  if (phase === 'assign') return 1;
+  if (phase === 'execute' || phase === 'waiting') return 2;
+  return 0;
+}
+
+/**
+ * Monotonic phase stabilizer (alpha.57). Forward moves (idle → assign
+ * → execute, execute → waiting for the user) apply at once. Backward
+ * or terminal moves (execute → assign from a parallel task still
+ * routing, execute → idle from a reconcile busy-drop, waiting →
+ * execute flicker) must persist for TASK_PHASE_DEBOUNCE_MS before
+ * they apply; if the current phase reappears first, the candidate is
+ * dropped and nothing ever flashed. A genuinely finished task still
+ * settles: idle persists, the hold expires, finish lingers as before.
+ */
+export function advanceStableTaskPhase(
+  state: StableTaskPhaseState,
+  observed: MainTaskPhase,
+  now: number,
+): StableTaskPhaseState {
+  if (observed === state.phase) {
+    return state.candidateSince === null
+      ? state
+      : { phase: state.phase, candidate: null, candidateSince: null };
+  }
+  const forward =
+    phaseRank(observed) > phaseRank(state.phase) ||
+    (state.phase === 'execute' && observed === 'waiting') ||
+    (phaseRank(state.phase) === 0 && observed !== null);
+  if (forward) {
+    return { phase: observed, candidate: null, candidateSince: null };
+  }
+  if (state.candidate === observed && state.candidateSince !== null) {
+    if (now - state.candidateSince >= TASK_PHASE_DEBOUNCE_MS) {
+      return { phase: observed, candidate: null, candidateSince: null };
+    }
+    return state;
+  }
+  return { phase: state.phase, candidate: observed, candidateSince: now };
+}
+
+/** When the pending candidate may apply, or null if none is pending. */
+export function stableTaskPhaseDeadline(state: StableTaskPhaseState): number | null {
+  return state.candidateSince === null
+    ? null
+    : state.candidateSince + TASK_PHASE_DEBOUNCE_MS;
 }
 
 /** Elapsed label for a duration: 12s, 1:05, 12:30. */
@@ -121,8 +214,8 @@ export function createTaskPhaseTimer(): TaskPhaseTimerState {
  * Transitions:
  * - idle/finished → assign or execute: a new task starts, old stamps go.
  * - assign → execute/waiting: assign freezes, execute starts.
- * - execute → assign: the next queued task started routing (the finish
- *   beat was never observed); reset as a new task.
+ * - execute → assign: ignored (monotonic); a parallel task routing
+ *   behind a running one must not restart the capsule.
  * - assign/execute → null or queued: the reply landed; the running
  *   phase freezes and `finishedAt` starts the linger window. Queued
  *   counts as finished because the current task ending is exactly what
@@ -137,7 +230,10 @@ export function advancePhaseTimer(
   now: number,
 ): TaskPhaseTimerState {
   if (phase === 'assign') {
-    if (state.phase === 'assign') {
+    // Monotonic: a parallel task still routing never pulls a running
+    // execute back to assign (alpha.57); assign only starts a task
+    // from idle/finished.
+    if (state.phase !== null) {
       return state;
     }
     return { ...createTaskPhaseTimer(), phase: 'assign', assignStartedAt: now };

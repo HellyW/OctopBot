@@ -828,6 +828,24 @@ function ThreadScreenInner({
   const [mainRouting, setMainRouting] = useState(
     (seedSnapshot?.entries ?? []).some(entry => entry.status === 'waiting' && !entry.threadId),
   );
+  // Tasks past classification (assigned, waiting on their thread lock,
+  // or running). The capsule's execute stage keys off this, NOT
+  // chat.busy: userSend sets busy before classification even starts,
+  // and an expert terminal frame clears it before the task settles
+  // (device rounds, awaitTurnEnd) — both made the capsule jump
+  // assign → execute → 回复完成 → execute (alpha.57). The classifier
+  // turn itself never dispatches frames here (no onFrame), so it must
+  // not drive the capsule either.
+  const [mainExecuting, setMainExecuting] = useState(
+    (seedSnapshot?.entries ?? []).some(
+      entry => entry.status === 'running' || (entry.status === 'waiting' && !!entry.threadId),
+    ),
+  );
+  const syncMainPhaseFlags = () => {
+    const routes = [...activeRoutesRef.current.values()];
+    setMainRouting(routes.some(route => route.phase === 'routing'));
+    setMainExecuting(routes.some(route => route.phase !== 'routing'));
+  };
   // Transient avatar performance after a routed turn settles (done hop /
   // error shake), cleared back to idle shortly after.
   const [mainAvatarFlash, setMainAvatarFlash] = useState<'done' | 'error' | null>(null);
@@ -1527,7 +1545,14 @@ function ThreadScreenInner({
       mainExecutorRef.current = executor;
       setMainExecutor(executor);
     }
-    setMainRouting(last?.status === 'waiting' && !last.threadId);
+    setMainRouting(
+      mainTranscriptRef.current.some(entry => entry.status === 'waiting' && !entry.threadId),
+    );
+    setMainExecuting(
+      mainTranscriptRef.current.some(
+        entry => entry.status === 'running' || (entry.status === 'waiting' && !!entry.threadId),
+      ),
+    );
     mainStateReadyRef.current = true;
     // Render from cache even before a main thread exists on the server:
     // the snapshot is the transcript, the thread id is only identity.
@@ -1615,7 +1640,11 @@ function ThreadScreenInner({
               hitlTitle: stringsRef.current.chat.hitlTitle,
               hitlQuestionTitle: stringsRef.current.chat.hitlQuestionTitle,
             }),
-            turnActive: false,
+            // Other parallel tasks may still run; clearing busy here
+            // flickered the capsule to finished mid-task (alpha.57).
+            turnActive: activeMainChatEntries(mainTranscriptRef.current).some(
+              row => row.id !== entry.id && row.status === 'running',
+            ),
           });
         }
         return;
@@ -2498,7 +2527,7 @@ function ThreadScreenInner({
       dispatchQueue({ type: 'deliveryFailed' });
       return;
     }
-    setMainRouting(true);
+    syncMainPhaseFlags();
     const scope = cacheScope(baseUrl, user.id);
     let heldLockKey: string | null = null;
     try {
@@ -2906,9 +2935,7 @@ function ThreadScreenInner({
         routeReason: routedTarget.reason,
         at,
       });
-      setMainRouting(
-        [...activeRoutesRef.current.values()].some(route => route.phase === 'routing'),
-      );
+      syncMainPhaseFlags();
       // Same-conversation serialization only: another task on this
       // expert thread holds its turn, so this task waits (visible as
       // waiting, cancellable per task) while other conversations run.
@@ -2916,6 +2943,7 @@ function ThreadScreenInner({
       const lockContended = threadTurnLocksRef.current.isHeld(lockKey);
       if (lockContended) {
         active.phase = 'waiting';
+        syncMainPhaseFlags();
         const waitingEntry = mainTranscriptRef.current.find(row => row.id === entryId);
         if (waitingEntry) updateMainEntry({ ...waitingEntry, status: 'waiting' });
       }
@@ -2935,6 +2963,7 @@ function ThreadScreenInner({
       }
       heldLockKey = lockKey;
       active.phase = 'running';
+      syncMainPhaseFlags();
       const runningEntry = mainTranscriptRef.current.find(row => row.id === entryId);
       if (runningEntry && runningEntry.status !== 'running') {
         updateMainEntry({ ...runningEntry, status: 'running' });
@@ -3312,7 +3341,7 @@ function ThreadScreenInner({
       if (activeRouteRef.current === active) {
         activeRouteRef.current = [...activeRoutesRef.current.values()].at(-1) ?? null;
       }
-      if (activeRoutesRef.current.size === 0) setMainRouting(false);
+      syncMainPhaseFlags();
     }
   };
   useEffect(() => {
@@ -5356,7 +5385,7 @@ function ThreadScreenInner({
                   capsule={
                     <MainChatTaskStatus
                       routing={mainRouting}
-                      busy={chat.busy}
+                      busy={mainExecuting || (chat.busy && !mainRouting)}
                       waiting={chat.hitl !== null}
                       queued={queue.items.length}
                       held={queue.held}
@@ -5364,12 +5393,12 @@ function ThreadScreenInner({
                     />
                   }
                   state={
-                    mainRouting
-                      ? 'routing'
-                      : chat.hitl
-                        ? 'waiting'
-                        : chat.busy
-                          ? 'executing'
+                    chat.hitl
+                      ? 'waiting'
+                      : mainExecuting || (chat.busy && !mainRouting)
+                        ? 'executing'
+                        : mainRouting
+                          ? 'routing'
                           : (mainAvatarFlash ?? 'idle')
                   }
                   choice={chatPreferences.mainChatAvatar}

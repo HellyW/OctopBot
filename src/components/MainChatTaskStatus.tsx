@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanimated';
 
@@ -8,8 +8,12 @@ import { Check, CirclePause } from '@/platform/icons';
 import { continuousCorners, layout, typeScale, useTokens } from '@/theme';
 import {
   advancePhaseTimer,
+  advanceStableTaskPhase,
+  createStableTaskPhase,
   createTaskPhaseTimer,
   mainTaskStatus,
+  mainTaskStatusForPhase,
+  stableTaskPhaseDeadline,
   TASK_FINISH_LINGER_MS,
   taskPhaseTimerView,
   type MainTaskStepState,
@@ -46,7 +50,35 @@ export function MainChatTaskStatus({
   const { t: strings } = useI18n();
   const reduceMotion = useReducedMotion();
   const { width } = useWindowDimensions();
-  const status = mainTaskStatus({ routing, busy, waiting, queued, held });
+  const observed = mainTaskStatus({ routing, busy, waiting, queued, held }).phase;
+  // Monotonic stabilization (alpha.57): raw signals flicker under
+  // parallel dispatch and reconcile (busy drops for a beat, a second
+  // task routes behind a running one). Forward phases apply at once;
+  // backward/terminal ones must persist past the debounce, so the
+  // capsule never flashes 回复完成 or jumps back to 分配专家 mid-task.
+  const [stable, setStable] = useState(createStableTaskPhase);
+  const observedRef = useRef(observed);
+  useEffect(() => {
+    observedRef.current = observed;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- phase stabilizer feed
+    setStable(prev => advanceStableTaskPhase(prev, observed, Date.now()));
+  }, [observed]);
+  const deadline = stableTaskPhaseDeadline(stable);
+  useEffect(() => {
+    if (deadline === null) {
+      return;
+    }
+    const timeout = setTimeout(
+      () => {
+        setStable(prev => advanceStableTaskPhase(prev, observedRef.current, Date.now()));
+      },
+      Math.max(0, deadline - Date.now()),
+    );
+    return () => {
+      clearTimeout(timeout);
+    };
+  }, [deadline]);
+  const status = mainTaskStatusForPhase(stable.phase, queued, held);
   const phase = status.phase;
   // Starts empty; the phase effect below stamps the first observation
   // (including a task already running on mount) on mount.

@@ -1,7 +1,10 @@
 import {
   advancePhaseTimer,
+  advanceStableTaskPhase,
+  createStableTaskPhase,
   createTaskPhaseTimer,
   mainTaskStatus,
+  TASK_PHASE_DEBOUNCE_MS,
   TASK_FINISH_LINGER_MS,
   taskDurationLabel,
   taskElapsedLabel,
@@ -66,6 +69,8 @@ describe('mainTaskStatus', () => {
   });
 
   it('shows exactly one loading when routing and busy overlap', () => {
+    // Furthest stage wins: a parallel task routing behind a running
+    // one must not pull the capsule back to assign (alpha.57).
     const status = mainTaskStatus({
       routing: true,
       busy: true,
@@ -73,7 +78,8 @@ describe('mainTaskStatus', () => {
       queued: 0,
       held: false,
     });
-    expect(status.phase).toBe('assign');
+    expect(status.phase).toBe('execute');
+    expect(status.assign).toBe('done');
     expect([status.assign, status.execute, status.finish].filter(x => x === 'active')).toHaveLength(
       1,
     );
@@ -228,16 +234,12 @@ describe('task phase timer', () => {
     });
   });
 
-  it('resets when the next task starts routing before a finish was observed', () => {
+  it('never pulls a running execute back to assign (parallel routing)', () => {
     let timer = advancePhaseTimer(createTaskPhaseTimer(), 'assign', 0);
     timer = advancePhaseTimer(timer, 'execute', 3_000);
-    timer = advancePhaseTimer(timer, 'assign', 40_000);
-    expect(timer).toMatchObject({
-      phase: 'assign',
-      assignStartedAt: 40_000,
-      executeStartedAt: null,
-      finishedAt: null,
-    });
+    const after = advancePhaseTimer(timer, 'assign', 40_000);
+    expect(after).toBe(timer);
+    expect(after).toMatchObject({ phase: 'execute', executeStartedAt: 3_000, finishedAt: null });
   });
 
   it('leaves unobserved phases as placeholders instead of fake zeros', () => {
@@ -265,5 +267,63 @@ describe('task phase timer', () => {
     timer = advancePhaseTimer(timer, 'held', 20_000);
     expect(timer).toEqual(createTaskPhaseTimer());
     expect(taskPhaseTimerView(timer, 20_000).shouldShow).toBe(false);
+  });
+});
+
+describe('stable task phase (alpha.57)', () => {
+  const feed = (
+    state: ReturnType<typeof createStableTaskPhase>,
+    phase: Parameters<typeof advanceStableTaskPhase>[1],
+    now: number,
+  ) => advanceStableTaskPhase(state, phase, now);
+
+  it('applies forward moves at once: idle → assign → execute → waiting', () => {
+    let state = createStableTaskPhase();
+    state = feed(state, 'assign', 0);
+    expect(state.phase).toBe('assign');
+    state = feed(state, 'execute', 100);
+    expect(state.phase).toBe('execute');
+    state = feed(state, 'waiting', 200);
+    expect(state.phase).toBe('waiting');
+  });
+
+  it('ignores a parallel task routing behind a running one', () => {
+    let state = feed(createStableTaskPhase(), 'execute', 0);
+    state = feed(state, 'assign', 1_000);
+    expect(state.phase).toBe('execute');
+    // Routing task joins execution before the hold expires: no jump.
+    state = feed(state, 'execute', 1_500);
+    expect(state.phase).toBe('execute');
+    expect(state.candidateSince).toBeNull();
+  });
+
+  it('does not flash finished when busy drops briefly in reconcile', () => {
+    let state = feed(createStableTaskPhase(), 'execute', 0);
+    state = feed(state, null, 5_000);
+    expect(state.phase).toBe('execute');
+    state = feed(state, 'execute', 5_400);
+    expect(state.phase).toBe('execute');
+    expect(state.candidateSince).toBeNull();
+  });
+
+  it('settles to finished only after idle persists past the debounce', () => {
+    let state = feed(createStableTaskPhase(), 'execute', 0);
+    state = feed(state, null, 10_000);
+    state = feed(state, null, 10_000 + TASK_PHASE_DEBOUNCE_MS - 1);
+    expect(state.phase).toBe('execute');
+    state = feed(state, null, 10_000 + TASK_PHASE_DEBOUNCE_MS);
+    expect(state.phase).toBeNull();
+    // Next task starts fresh, forward at once.
+    state = feed(state, 'assign', 20_000);
+    expect(state.phase).toBe('assign');
+  });
+
+  it('debounces waiting → execute flicker but not execute → waiting', () => {
+    let state = feed(createStableTaskPhase(), 'waiting', 0);
+    state = feed(state, 'execute', 1_000);
+    expect(state.phase).toBe('waiting');
+    state = feed(state, 'waiting', 1_300);
+    expect(state.phase).toBe('waiting');
+    expect(state.candidateSince).toBeNull();
   });
 });
