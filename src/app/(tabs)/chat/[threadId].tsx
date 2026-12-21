@@ -1000,8 +1000,6 @@ function ThreadScreenInner({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchCurrent, setSearchCurrent] = useState(-1);
-  // Main-chat history expert filter (alpha.49); null = all experts.
-  const [mainExpertFilter, setMainExpertFilter] = useState<string | null>(null);
   // A short confirmation shown as the header subtitle ("Link copied").
   const [notice, setNotice] = useState<string | null>(null);
   const ensureThreadRef = useRef<(() => Promise<string | null>) | null>(null);
@@ -5373,26 +5371,7 @@ function ThreadScreenInner({
 
   // Captions live inside the row above their message, so keys and the
   // virtualized layout stay one row per turn.
-  // Experts present in main-chat history, for the filter chips.
-  const mainHistoryExperts = useMemo(() => {
-    if (!mainChat) return [];
-    const seen = new Map<string, string>();
-    for (const turn of chat.turns) {
-      if (turn.kind === 'route' && turn.agentId) seen.set(turn.agentId, turn.agentName);
-    }
-    return [...seen.entries()].map(([agentId, agentName]) => ({ agentId, agentName }));
-  }, [mainChat, chat.turns]);
-  const visibleTurns = useMemo(() => {
-    if (!mainChat || !mainExpertFilter) return chat.turns;
-    const entryAgent = new Map<string, string>();
-    for (const turn of chat.turns) {
-      if (turn.kind === 'route' && turn.entryId) entryAgent.set(turn.entryId, turn.agentId);
-    }
-    return chat.turns.filter(
-      turn =>
-        'entryId' in turn && turn.entryId && entryAgent.get(turn.entryId) === mainExpertFilter,
-    );
-  }, [mainChat, mainExpertFilter, chat.turns]);
+  const visibleTurns = chat.turns;
 
   const separators = useMemo(
     () => timeSeparators(visibleTurns.map(turnTime), now, strings.time),
@@ -5699,46 +5678,6 @@ function ThreadScreenInner({
                 setSearchCurrent(-1);
               }}
             />
-          ) : null}
-          {mainChat && mainHistoryExperts.length > 1 ? (
-            <View style={styles.historyFilterRow} testID="main-chat-history-filter">
-              {[
-                { agentId: null as string | null, agentName: strings.mainChat.historyFilterAll },
-                ...mainHistoryExperts,
-              ].map(row => {
-                const selected = mainExpertFilter === row.agentId;
-                return (
-                  <Pressable
-                    key={row.agentId ?? 'all'}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected }}
-                    accessibilityLabel={row.agentName}
-                    hitSlop={6}
-                    onPress={() => {
-                      haptics.selection();
-                      setMainExpertFilter(row.agentId);
-                    }}
-                    style={[
-                      styles.historyFilterChip,
-                      {
-                        backgroundColor: selected ? tokens.accentSoft : tokens.surface,
-                        borderColor: tokens.borderSubtle,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.historyFilterText,
-                        { color: selected ? tokens.accent : tokens.textSecondary },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {row.agentName}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
           ) : null}
           <View style={styles.listWrap}>
             <FlatList
@@ -6974,25 +6913,6 @@ const styles = StyleSheet.create({
   },
   listWrap: {
     flex: 1,
-  },
-  historyFilterRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    paddingHorizontal: layout.screenMargin,
-    paddingVertical: 6,
-  },
-  historyFilterChip: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 14,
-    ...continuousCorners,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    maxWidth: 160,
-  },
-  historyFilterText: {
-    ...typeScale.footnote,
-    fontWeight: '600',
   },
   searchHighlight: {
     borderRadius: 12,
