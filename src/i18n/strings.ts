@@ -166,6 +166,7 @@ const zh = {
     newExpertDecline: '不用，交给上文专家',
     newExpertDeclinedReason: '未新建专家，交给上文最相关的专家',
     newExpertCreatedReason: (name: string) => `新建专家「${name}」处理`,
+    newExpertMarketReason: (name: string) => `从专家市场复用「${name}」处理`,
   },
   chat: {
     agentName: '通用助手',
@@ -1657,6 +1658,7 @@ const en: Dict = {
     newExpertDecline: 'No, use previous expert',
     newExpertDeclinedReason: 'No new expert — most relevant previous expert',
     newExpertCreatedReason: (name: string) => `Handled by new expert “${name}”`,
+    newExpertMarketReason: (name: string) => `Handled by market expert “${name}”`,
   },
   chat: {
     agentName: 'General assistant',

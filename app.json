@@ -2,7 +2,7 @@
   "expo": {
     "name": "OctopBot",
     "slug": "OctopBot",
-    "version": "1.0.0-alpha.54",
+    "version": "1.0.0-alpha.55",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "octopbot",

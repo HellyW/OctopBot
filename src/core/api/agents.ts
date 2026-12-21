@@ -69,6 +69,34 @@ export class AgentsApi {
     return this.http.post('/api/agents', body, { timeoutMs: 60_000 });
   }
 
+  /** Expert market (octop.cloud / SkillHub) search; raw payload, parsed by expert-market. */
+  hubExperts(query: string): Promise<unknown> {
+    return this.http.get(`/api/experts/hub?q=${encodeURIComponent(query)}`);
+  }
+
+  /** Bundled expert library; raw payload, parsed by expert-market. */
+  bundledExperts(): Promise<unknown> {
+    return this.http.get('/api/experts');
+  }
+
+  /** Installs a market expert by slug and returns its agent row. */
+  installHubExpert(slug: string, name: string): Promise<AgentSummary> {
+    return this.http.post(
+      `/api/experts/hub/${encodeURIComponent(slug)}/install`,
+      { name },
+      { timeoutMs: 60_000 },
+    );
+  }
+
+  /** Creates an agent from a bundled library expert. */
+  createFromExpert(expertId: string, name: string): Promise<AgentSummary> {
+    return this.http.post(
+      `/api/agents/from-expert/${encodeURIComponent(expertId)}`,
+      { name },
+      { timeoutMs: 60_000 },
+    );
+  }
+
   /** DELETE without throwing — cleanup paths tolerate missing agents. */
   async deleteAgentQuietly(agentId: string): Promise<void> {
     try {

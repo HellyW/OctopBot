@@ -244,6 +244,12 @@ import { useAppShell } from '@/features/app-shell';
 import { fetchAgents, invalidateAgentsCache, useAuth } from '@/features/auth';
 import { AgentsApi } from '@/core/api/agents';
 import { buildExpertCreateBody } from '@/core/expert-create';
+import {
+  appendMarketInstallRecord,
+  findExpertMarketMatch,
+  parseExpertMarketItems,
+  parseMarketInstallRecords,
+} from '@/core/expert-market';
 import { useChatPreferences } from '@/features/chat-preferences-context';
 import { useAgentRuntime } from '@/features/useAgentRuntime';
 import { HitlCallSummary, HitlPolicyNotice, HitlSessionChoices } from '@/features/chat-hitl';
@@ -2678,7 +2684,68 @@ function ThreadScreenInner({
         })
       ) {
         const suggestion = target.suggestedExpert;
-        const accepted = await new Promise<boolean>(resolve => {
+        // alpha.55: expert-market reuse first — a strong remit match
+        // from the hub/library is installed and assigned directly,
+        // without asking. No match (or market unavailable) falls
+        // through to the original suggest-and-ask flow below.
+        let marketHandled = false;
+        try {
+          const api = new AgentsApi(httpClientRef.current);
+          const [hubRaw, bundledRaw] = await Promise.all([
+            api.hubExperts(suggestion.name).catch(() => null),
+            api.bundledExperts().catch(() => null),
+          ]);
+          const match = findExpertMarketMatch(suggestion, [
+            ...parseExpertMarketItems(hubRaw, 'hub'),
+            ...parseExpertMarketItems(bundledRaw, 'bundled'),
+          ]);
+          if (match && !active.cancelled) {
+            const created =
+              match.item.source === 'hub'
+                ? await api.installHubExpert(match.item.installId, match.item.name)
+                : await api.createFromExpert(match.item.installId, match.item.name);
+            await api.start(created.agent_id).catch(() => undefined);
+            invalidateAgentsCache();
+            if (user) {
+              void fetchAgents(httpClientRef.current, user)
+                .then(agents =>
+                  refreshExpertProfiles(httpClientRef.current, scope, agents, threadRef.current),
+                )
+                .catch(() => undefined);
+            }
+            const thread = await new ThreadsApi(httpClientRef.current).create(created.agent_id);
+            routedTarget = {
+              expert: created,
+              threadId: thread.thread_id,
+              threadTitle: '',
+              reused: false,
+              reason: stringsRef.current.mainChat.newExpertMarketReason(match.item.name),
+              suggestedExpert: null,
+              confidence: target.confidence ?? null,
+            };
+            setCreatedSuggestions(prev => new Set(prev).add(suggestion.name));
+            const records = parseMarketInstallRecords(
+              await readDataCache<unknown>(scope, 'expert-market-installs'),
+            );
+            void writeDataCache(
+              scope,
+              'expert-market-installs',
+              appendMarketInstallRecord(records, {
+                installId: match.item.installId,
+                name: match.item.name,
+                source: match.item.source,
+                suggestedName: suggestion.name,
+                at: Date.now(),
+              }),
+            );
+            marketHandled = true;
+          }
+        } catch {
+          marketHandled = false;
+        }
+        const accepted = marketHandled
+          ? null
+          : await new Promise<boolean>(resolve => {
           Alert.alert(
             stringsRef.current.mainChat.newExpertTitle(suggestion.name),
             stringsRef.current.mainChat.newExpertBody(
@@ -2695,9 +2762,9 @@ function ThreadScreenInner({
                 onPress: () => resolve(true),
               },
             ],
-            { cancelable: false },
-          );
-        });
+              { cancelable: false },
+            );
+          });
         if (accepted && !active.cancelled) {
           try {
             const api = new AgentsApi(httpClientRef.current);
@@ -2727,7 +2794,7 @@ function ThreadScreenInner({
           } catch {
             routedTarget = contextFallbackTarget(stringsRef.current.mainChat.expertCreateFailed);
           }
-        } else if (!accepted) {
+        } else if (accepted === false) {
           const declined = parseDeclinedSuggestions(
             await readDataCache<unknown>(scope, 'declined-expert-suggestions'),
           );

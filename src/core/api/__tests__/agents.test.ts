@@ -62,3 +62,24 @@ describe('AgentsApi.create', () => {
     );
   });
 });
+
+describe('AgentsApi expert market', () => {
+  it('searches hub, lists bundled, installs and creates from expert', async () => {
+    const get = jest.fn().mockResolvedValue({ items: [] });
+    const post = jest.fn().mockResolvedValue({ agent_id: 'a1' });
+    const api = new AgentsApi({ get, post } as unknown as HttpClient);
+    await api.hubExperts('税务 专家');
+    await api.bundledExperts();
+    await api.installHubExpert('tax pro', '税务顾问');
+    await api.createFromExpert('poet', '诗词专家');
+    expect(get.mock.calls.map(c => c[0])).toEqual([
+      '/api/experts/hub?q=%E7%A8%8E%E5%8A%A1%20%E4%B8%93%E5%AE%B6',
+      '/api/experts',
+    ]);
+    expect(post.mock.calls.map(c => c[0])).toEqual([
+      '/api/experts/hub/tax%20pro/install',
+      '/api/agents/from-expert/poet',
+    ]);
+    expect(post.mock.calls[0][1]).toEqual({ name: '税务顾问' });
+  });
+});
