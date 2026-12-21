@@ -8,6 +8,7 @@ import {
   Globe,
   MessageSquare,
   MessagesSquare,
+  KeyRound,
   Mic,
   Phone,
   ScanFace,
@@ -370,6 +371,13 @@ export function SettingsScreen() {
           value={appLock.enabled}
           onValueChange={toggleBiometricLock}
           testID="settings-biometric-lock"
+        />
+        <SettingsRow
+          title={strings.settings.vaultTitle}
+          leading={<SettingsIconTile icon={KeyRound} color={paletteTile('amber')} />}
+          disclosure
+          testID="settings-vault"
+          onPress={() => router.push('/settings/vault')}
         />
         <SettingsRow
           title={strings.settings.clearCache}
