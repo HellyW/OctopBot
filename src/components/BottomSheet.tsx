@@ -23,6 +23,7 @@ import { MaterialSurface } from '@/platform/material';
 import { haptics } from '@/platform/haptics';
 import { useKeyboardHeight, useKeyboardState } from '@/platform/keyboard';
 import { EASE_SHEET, continuousCorners, motion, radius, typeScale, useTokens } from '@/theme';
+import { sheetSwipeRightOffset, shouldDismissSheetRight } from '@/utils/sheet-gesture';
 
 /** Drag distance (pt) past which a release dismisses instead of settling back. */
 const DISMISS_DISTANCE = 96;
@@ -59,6 +60,13 @@ interface BottomSheetProps {
    */
   scroll?: boolean;
   /**
+   * Also dismiss on a rightward swipe anywhere on the sheet (follow-finger,
+   * threshold + flick, settle back otherwise). Opt-in: sheets whose content
+   * owns horizontal drags leave it off. Vertical scrolling keeps priority —
+   * the gesture only claims clearly horizontal movement.
+   */
+  swipeRightToDismiss?: boolean;
+  /**
    * Sheet content. Pass a function to receive the height left over after the
    * header and the bottom inset — a scrolling child needs it as `maxHeight`,
    * because a `maxHeight`-capped sheet does not shrink its children.
@@ -91,6 +99,7 @@ export function BottomSheet({
   headerAction,
   grabber = true,
   scroll = false,
+  swipeRightToDismiss = false,
   children,
   testID,
 }: BottomSheetProps) {
@@ -109,6 +118,7 @@ export function BottomSheet({
   const [contentHeight, setContentHeight] = useState(0);
   // Distance the sheet is pushed below its resting place. 0 = fully open.
   const translate = useSharedValue(windowHeight);
+  const translateX = useSharedValue(0);
   const dragStart = useSharedValue(0);
   // 1 once a close has been committed, so a settling gesture cannot be
   // reopened by a late effect run.
@@ -130,6 +140,7 @@ export function BottomSheet({
 
   useEffect(() => {
     if (visible) {
+      translateX.set(0);
       closing.set(0);
       gestureClosing.set(0);
       if (mounted) {
@@ -172,6 +183,7 @@ export function BottomSheet({
     keyboardHeight,
     gestureClosing,
     translate,
+    translateX,
     closing,
     finishDismiss,
   ]);
@@ -242,11 +254,66 @@ export function BottomSheet({
       translate.set(withTiming(0, { duration: motion.state, easing: EASE_SHEET }));
     });
 
+  // Rightward dismiss (opt-in): claims only clearly horizontal movement
+  // (activeOffsetX + failOffsetY), so the list inside keeps vertical
+  // scrolling and row taps are untouched.
+  const panRight = Gesture.Pan()
+    .enabled(swipeRightToDismiss)
+    .activeOffsetX(12)
+    .failOffsetY([-16, 16])
+    .onUpdate(event => {
+      'worklet';
+      if (closing.get() === 1) {
+        return;
+      }
+      translateX.set(sheetSwipeRightOffset(event.translationX));
+    })
+    .onEnd(event => {
+      'worklet';
+      if (closing.get() === 1) {
+        return;
+      }
+      if (shouldDismissSheetRight(event.translationX, event.velocityX)) {
+        if (guarded.get()) {
+          translateX.set(withTiming(0, { duration: motion.state, easing: EASE_SHEET }));
+          scheduleOnRN(askToClose);
+          return;
+        }
+        closing.set(1);
+        translateX.set(
+          withTiming(windowWidth, { duration, easing: EASE_SHEET }, done => {
+            if (done) {
+              scheduleOnRN(finishDismiss);
+            }
+          }),
+        );
+        scheduleOnRN(closeFromGesture);
+        return;
+      }
+      translateX.set(withTiming(0, { duration: motion.state, easing: EASE_SHEET }));
+    })
+    .onFinalize((_event, success) => {
+      'worklet';
+      // Cancelled mid-drag: settle back instead of parking offset.
+      if (!success && closing.get() !== 1 && translateX.get() > 0) {
+        translateX.set(withTiming(0, { duration: motion.state, easing: EASE_SHEET }));
+      }
+    });
+
   const scrimStyle = useAnimatedStyle(() => ({
-    opacity: Math.min(1, Math.max(0, 1 - translate.get() / Math.max(1, windowHeight * 0.4))),
+    opacity: Math.min(
+      1,
+      Math.max(
+        0,
+        1 -
+          translate.get() / Math.max(1, windowHeight * 0.4) -
+          translateX.get() / Math.max(1, windowWidth),
+      ),
+    ),
   }));
   const sheetStyle = useAnimatedStyle(() => ({
     transform: [
+      { translateX: translateX.get() },
       {
         // Lift while the sheet is on screen — including during its exit,
         // so the animation absorbs the keyboard offset instead of snapping.
@@ -324,67 +391,69 @@ export function BottomSheet({
           />
         </Animated.View>
 
-        <Animated.View
-          testID={testID}
-          style={[
-            sheetStyle,
-            sheetFrame,
-            {
-              maxHeight: sheetMaxHeight,
-            },
-          ]}
-        >
-          <MaterialSurface
+        <GestureDetector gesture={panRight}>
+          <Animated.View
+            testID={testID}
             style={[
-              styles.sheet,
-              continuousCorners,
+              sheetStyle,
+              sheetFrame,
               {
-                paddingBottom: bottomInset,
                 maxHeight: sheetMaxHeight,
               },
             ]}
-            fallbackStyle={{
-              backgroundColor: t.groupedBg,
-              borderColor: t.borderSubtle,
-            }}
           >
-            <GestureDetector gesture={pan}>
-              <View
-                style={styles.headerBlock}
-                onLayout={event => setHeaderHeight(event.nativeEvent.layout.height)}
-              >
-                <View style={styles.grabberZone}>
-                  {grabber ? (
-                    <View style={[styles.grabber, { backgroundColor: t.textPlaceholder }]} />
-                  ) : null}
-                </View>
-                {title ? (
-                  <View style={styles.header}>
-                    <View style={styles.headerText}>
-                      <Text
-                        accessibilityRole="header"
-                        style={[styles.title, { color: t.textPrimary }]}
-                        numberOfLines={2}
-                      >
-                        {title}
-                      </Text>
-                      {subtitle ? (
+            <MaterialSurface
+              style={[
+                styles.sheet,
+                continuousCorners,
+                {
+                  paddingBottom: bottomInset,
+                  maxHeight: sheetMaxHeight,
+                },
+              ]}
+              fallbackStyle={{
+                backgroundColor: t.groupedBg,
+                borderColor: t.borderSubtle,
+              }}
+            >
+              <GestureDetector gesture={pan}>
+                <View
+                  style={styles.headerBlock}
+                  onLayout={event => setHeaderHeight(event.nativeEvent.layout.height)}
+                >
+                  <View style={styles.grabberZone}>
+                    {grabber ? (
+                      <View style={[styles.grabber, { backgroundColor: t.textPlaceholder }]} />
+                    ) : null}
+                  </View>
+                  {title ? (
+                    <View style={styles.header}>
+                      <View style={styles.headerText}>
                         <Text
-                          style={[styles.subtitle, { color: t.textSecondary }]}
+                          accessibilityRole="header"
+                          style={[styles.title, { color: t.textPrimary }]}
                           numberOfLines={2}
                         >
-                          {subtitle}
+                          {title}
                         </Text>
-                      ) : null}
+                        {subtitle ? (
+                          <Text
+                            style={[styles.subtitle, { color: t.textSecondary }]}
+                            numberOfLines={2}
+                          >
+                            {subtitle}
+                          </Text>
+                        ) : null}
+                      </View>
+                      {headerAction}
                     </View>
-                    {headerAction}
-                  </View>
-                ) : null}
-              </View>
-            </GestureDetector>
-            {body}
-          </MaterialSurface>
-        </Animated.View>
+                  ) : null}
+                </View>
+              </GestureDetector>
+              {body}
+            </MaterialSurface>
+          </Animated.View>
+        </GestureDetector>
       </GestureHandlerRootView>
     </Modal>
   );

@@ -65,6 +65,7 @@ export function MainChatTaskBoardSheet({
       dismissLabel={strings.common.close}
       title={strings.mainChat.taskListTitle}
       scroll
+      swipeRightToDismiss
       testID="main-chat-task-board"
     >
       <View style={styles.body}>
