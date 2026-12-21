@@ -5,7 +5,10 @@ import {
   buildSpaceRepairPrompt,
   parseSpaceBridgeMessage,
   parseSpaceRegistry,
+  filterSpaces,
   isSpaceCreationRequest,
+  sortSpacesForList,
+  spaceAgeBucket,
   isSpaceHtmlContent,
   slugifySpaceName,
   spaceHasErrors,
@@ -211,5 +214,45 @@ describe('spaces core', () => {
       null,
     );
     expect(scaled).toContain('font-size:21px');
+  });
+});
+
+describe('space list experience (alpha.56)', () => {
+  it('orders creating, pinned, recent-opened, then updated; failed last', () => {
+    const rows = [
+      { ...record('old', 100) },
+      { ...record('failed', 900), status: 'failed' as const },
+      { ...record('recent', 200), lastOpenedAt: 800 },
+      { ...record('pinned', 50), pinned: true },
+      { ...record('creating', 10), status: 'creating' as const },
+    ];
+    expect(sortSpacesForList(rows).map(r => r.id)).toEqual([
+      'creating',
+      'pinned',
+      'recent',
+      'old',
+      'failed',
+    ]);
+  });
+  it('searches title, owner and slug case-insensitively', () => {
+    const rows = [record('tracker', 1), { ...record('ledger', 2), title: '记账本' }];
+    expect(filterSpaces(rows, '记账').map(r => r.id)).toEqual(['ledger']);
+    expect(filterSpaces(rows, 'EXPERT')).toHaveLength(2);
+    expect(filterSpaces(rows, '  ')).toHaveLength(2);
+  });
+  it('buckets relative age', () => {
+    const now = 10 * 24 * 3600_000;
+    expect(spaceAgeBucket(now - 30_000, now).unit).toBe('now');
+    expect(spaceAgeBucket(now - 5 * 60_000, now)).toEqual({ unit: 'minute', value: 5 });
+    expect(spaceAgeBucket(now - 3 * 3600_000, now)).toEqual({ unit: 'hour', value: 3 });
+    expect(spaceAgeBucket(now - 2 * 24 * 3600_000, now)).toEqual({ unit: 'day', value: 2 });
+  });
+  it('parses pinned and lastOpenedAt from the registry', () => {
+    const parsed = parseSpaceRegistry([
+      { ...record('a', 1), pinned: true, lastOpenedAt: 42 },
+      { ...record('b', 2), pinned: 'yes', lastOpenedAt: 'x' },
+    ]);
+    expect(parsed.find(r => r.id === 'a')).toMatchObject({ pinned: true, lastOpenedAt: 42 });
+    expect(parsed.find(r => r.id === 'b')?.pinned).toBeUndefined();
   });
 });

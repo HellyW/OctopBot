@@ -8,11 +8,12 @@ import {
   RefreshControl,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { LayoutGrid, RotateCw, Trash2, X } from '@/platform/icons';
+import { Ellipsis, LayoutGrid, Pencil, Plus, RotateCw, Search, Share, X } from '@/platform/icons';
 
 import { IconButton } from '@/components/IconButton';
 import { PressableScale } from '@/components/PressableScale';
@@ -20,6 +21,9 @@ import { cacheScope } from '@/core/data-cache';
 import {
   buildSpaceHtml,
   buildSpaceRepairPrompt,
+  filterSpaces,
+  sortSpacesForList,
+  spaceAgeBucket,
   spaceIssueSeverity,
   validateSpaceHtml,
   type SpaceIssue,
@@ -45,7 +49,10 @@ import {
   loadSpaceState,
   removeSpace,
   saveSpaceState,
+  setSpacePinned,
+  touchSpaceOpened,
 } from '@/features/spaces-store';
+import { ensureMainChatThread } from '@/features/main-chat';
 import { useI18n } from '@/i18n/I18nProvider';
 import { SpaceWebView } from '@/platform/space-webview';
 import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
@@ -90,6 +97,11 @@ export function SpacesScreen() {
     nonce: number;
   } | null>(null);
   const [updatedIds, setUpdatedIds] = useState<ReadonlySet<string>>(new Set());
+  // First registry read gates the empty state: no "no spaces" flash
+  // while discovery is still scanning (alpha.56).
+  const [loaded, setLoaded] = useState(false);
+  const [query, setQuery] = useState('');
+  const [now, setNow] = useState(() => Date.now());
 
   const armReadyTimer = useCallback(() => {
     setReady(false);
@@ -109,6 +121,8 @@ export function SpacesScreen() {
   const discover = useCallback(async () => {
     if (!scope) return;
     setSpaces(await loadSpaceRegistry(scope));
+    setLoaded(true);
+    setNow(Date.now());
     // Delivery-is-registration: scan experts' conversation history
     // directly (plus the resource cache) so a delivered space shows up
     // without the user opening the resource library first.
@@ -153,6 +167,7 @@ export function SpacesScreen() {
         return;
       }
       armReadyTimer();
+      void touchSpaceOpened(scope, record.id);
       setUpdatedIds(prev => {
         if (!prev.has(record.id)) return prev;
         const next = new Set(prev);
@@ -300,14 +315,98 @@ export function SpacesScreen() {
     [scope, router],
   );
 
+  const visibleSpaces = useMemo(
+    () => sortSpacesForList(filterSpaces(spaces, query)),
+    [spaces, query],
+  );
+
+  const ageLabel = useCallback(
+    (at: number) => {
+      const bucket = spaceAgeBucket(at, now);
+      if (bucket.unit === 'now') return strings.spaces.ageNow;
+      if (bucket.unit === 'minute') return strings.spaces.ageMinutes(bucket.value);
+      if (bucket.unit === 'hour') return strings.spaces.ageHours(bucket.value);
+      return strings.spaces.ageDays(bucket.value);
+    },
+    [strings, now],
+  );
+
+  // Creation starts in the main chat as a draft the user completes:
+  // routing picks the expert, dispatch registers the 创建中 placeholder.
+  const startCreate = useCallback(
+    (draft: string) => {
+      const agentId = drawerGroups[0]?.agentId ?? 'main';
+      void (async () => {
+        const mainThreadId = scope
+          ? await ensureMainChatThread(httpClient, scope, agentId).catch(() => null)
+          : null;
+        router.push({
+          pathname: '/chat/[threadId]',
+          params: {
+            threadId: 'open',
+            agent: agentId,
+            ...(mainThreadId ? { thread: mainThreadId } : {}),
+            main: '1',
+            title: strings.mainChat.title,
+            handoff: putChatHandoff(draft, [], 'draft'),
+          },
+        });
+      })();
+    },
+    [drawerGroups, httpClient, router, scope, strings],
+  );
+
+  const goExpert = useCallback(
+    (record: SpaceRecord, draft?: string, send = false) => {
+      if (!record.threadId) return;
+      setOpen(null);
+      router.push({
+        pathname: '/chat/[threadId]',
+        params: {
+          threadId: record.threadId,
+          agent: record.agentId,
+          title: record.agentName,
+          ...(draft
+            ? { handoff: putChatHandoff(draft, [], send ? 'send' : 'draft') }
+            : {}),
+        },
+      });
+    },
+    [router],
+  );
+
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: tokens.bg }]} edges={TOP_EDGES}>
       <ScreenHeader
         title={strings.spaces.title}
+        subtitle={loaded && spaces.length > 0 ? strings.spaces.count(spaces.length) : undefined}
         onBack={() => router.back()}
+        onCompose={() => startCreate(strings.spaces.createDraft)}
+        composeLabel={strings.spaces.newSpace}
+        composeIcon={<Plus size={22} color={tokens.textPrimary} />}
       />
+      {spaces.length > 3 ? (
+        <View
+          style={[
+            styles.searchBar,
+            gutters,
+            { backgroundColor: tokens.surface, borderColor: tokens.borderSubtle },
+          ]}
+        >
+          <Search size={17} color={tokens.textTertiary} />
+          <TextInput
+            style={[styles.searchInput, { color: tokens.textPrimary }]}
+            value={query}
+            onChangeText={setQuery}
+            placeholder={strings.spaces.search}
+            placeholderTextColor={tokens.textTertiary}
+            returnKeyType="search"
+            testID="space-search"
+          />
+        </View>
+      ) : null}
       <FlatList
-        data={spaces}
+        data={visibleSpaces}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -322,6 +421,33 @@ export function SpacesScreen() {
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[gutters, styles.list, { paddingBottom: tabBarFootprint }]}
         ListEmptyComponent={
+          !loaded ? (
+            <View style={styles.loadingRows} testID="space-loading">
+              {[0, 1, 2].map(i => (
+                <View
+                  key={i}
+                  style={[
+                    styles.row,
+                    { backgroundColor: tokens.surface, borderColor: tokens.borderSubtle },
+                  ]}
+                >
+                  <View style={[styles.tile, { backgroundColor: tokens.fill }]} />
+                  <View style={styles.rowText}>
+                    <View style={[styles.skeletonBar, { backgroundColor: tokens.fill }]} />
+                    <View
+                      style={[styles.skeletonBar, styles.skeletonShort, { backgroundColor: tokens.fill }]}
+                    />
+                  </View>
+                </View>
+              ))}
+            </View>
+          ) : query.trim() ? (
+            <View style={styles.empty}>
+              <Text style={[styles.emptyTitle, { color: tokens.textPrimary }]}>
+                {strings.spaces.noResults}
+              </Text>
+            </View>
+          ) : (
           <View style={styles.empty}>
             <LayoutGrid size={36} color={tokens.textTertiary} />
             <Text style={[styles.emptyTitle, { color: tokens.textPrimary }]}>
@@ -330,13 +456,31 @@ export function SpacesScreen() {
             <Text style={[styles.emptyHint, { color: tokens.textSecondary }]}>
               {strings.spaces.emptyHint}
             </Text>
-            <Text style={[styles.emptyHint, { color: tokens.textTertiary }]}>
-              {strings.spaces.emptyExamples}
-            </Text>
+            <View style={styles.exampleRow}>
+              {[
+                strings.spaces.exampleHabit,
+                strings.spaces.exampleLedger,
+                strings.spaces.examplePlan,
+              ].map(example => (
+                <PressableScale
+                  key={example}
+                  style={[
+                    styles.exampleChip,
+                    { backgroundColor: tokens.accentSoft, borderColor: tokens.borderSubtle },
+                  ]}
+                  accessibilityLabel={example}
+                  onPress={() => startCreate(example)}
+                  testID={`space-example-${example}`}
+                >
+                  <Text style={[styles.exampleText, { color: tokens.accent }]}>{example}</Text>
+                </PressableScale>
+              ))}
+            </View>
             <Text style={[styles.emptyHint, { color: tokens.textTertiary }]}>
               {strings.spaces.offlineHint}
             </Text>
           </View>
+          )
         }
         renderItem={({ item }) => (
           <View
@@ -350,32 +494,46 @@ export function SpacesScreen() {
               accessibilityLabel={strings.spaces.openSpace}
               onPress={() =>
                 item.status === 'failed'
-                  ? void retryCreate(item)
+                  ? setMenuFor(item)
                   : item.status === 'creating'
-                    ? undefined
+                    ? goExpert(item)
                     : void openSpace(item)
               }
               onLongPress={() => setMenuFor(item)}
               testID={`space-${item.slug}`}
             >
-              {item.status === 'creating' ? (
-                <ActivityIndicator color={tokens.accent} />
-              ) : (
-                <LayoutGrid
-                  size={22}
-                  color={item.status === 'failed' ? tokens.danger : tokens.accent}
-                />
-              )}
+              <View
+                style={[
+                  styles.tile,
+                  {
+                    backgroundColor:
+                      item.status === 'failed' ? tokens.dangerSoft : tokens.accentSoft,
+                  },
+                ]}
+              >
+                {item.status === 'creating' ? (
+                  <ActivityIndicator color={tokens.accent} />
+                ) : (
+                  <Text
+                    style={[
+                      styles.tileInitial,
+                      { color: item.status === 'failed' ? tokens.danger : tokens.accent },
+                    ]}
+                  >
+                    {item.title.trim().slice(0, 1) || '·'}
+                  </Text>
+                )}
+              </View>
               <View style={styles.rowText}>
                 <Text style={[styles.rowTitle, { color: tokens.textPrimary }]} numberOfLines={1}>
                   {item.title}
                 </Text>
                 <Text style={[styles.rowSub, { color: tokens.textSecondary }]} numberOfLines={1}>
                   {item.status === 'creating'
-                    ? `${strings.spaces.creating} · ${strings.spaces.creatingBy(item.agentName)}`
+                    ? `${strings.spaces.creatingBy(item.agentName)} · ${strings.spaces.waiting(Math.floor((now - item.updatedAt) / 60000))} · ${strings.spaces.viewProgress}`
                     : item.status === 'failed'
                       ? `${strings.spaces.createFailed} · ${strings.spaces.retry}`
-                      : strings.spaces.updatedBy(item.agentName)}
+                      : `${item.agentName} · ${ageLabel(item.updatedAt)}${item.pinned ? ` · ${strings.spaces.pinned}` : ''}`}
                   {(item.issues ?? []).some(
                     code => spaceIssueSeverity(code) === 'error',
                   )
@@ -386,11 +544,11 @@ export function SpacesScreen() {
               </View>
             </PressableScale>
             <IconButton
-              label={strings.spaces.delete}
-              onPress={() => confirmDelete(item)}
-              testID={`space-delete-${item.slug}`}
+              label={strings.spaces.openSpace}
+              onPress={() => setMenuFor(item)}
+              testID={`space-menu-button-${item.slug}`}
             >
-              <Trash2 size={19} color={tokens.textSecondary} />
+              <Ellipsis size={20} color={tokens.textSecondary} />
             </IconButton>
           </View>
         )}
@@ -411,6 +569,29 @@ export function SpacesScreen() {
                     {strings.spaces.saved}
                   </Text>
                 ) : null}
+                {open.record.threadId ? (
+                  <IconButton
+                    label={strings.spaces.editWithExpert}
+                    onPress={() =>
+                      goExpert(open.record, strings.spaces.editDraft(open.record.title))
+                    }
+                    testID="space-edit"
+                  >
+                    <Pencil size={18} color={tokens.textPrimary} />
+                  </IconButton>
+                ) : null}
+                <IconButton
+                  label={strings.spaces.share}
+                  onPress={() => {
+                    if (!scope) return;
+                    void loadSpaceHtml(scope, open.record.id).then(html => {
+                      if (html) void shareText(html);
+                    });
+                  }}
+                  testID="space-share"
+                >
+                  <Share size={18} color={tokens.textPrimary} />
+                </IconButton>
                 <IconButton
                   label={strings.spaces.reload}
                   onPress={() => {
@@ -452,7 +633,7 @@ export function SpacesScreen() {
                 </PressableScale>
               </View>
             ) : null}
-            {open.issues.length > 0 ? (
+            {open.issues.some(issue => issue.severity === 'error') ? (
               <View
                 style={[
                   styles.banner,
@@ -462,7 +643,9 @@ export function SpacesScreen() {
                 <Text style={[styles.bannerTitle, { color: tokens.textPrimary }]}>
                   {strings.spaces.issuesTitle}
                 </Text>
-                {open.issues.map(issue => (
+                {open.issues
+                  .filter(issue => issue.severity === 'error')
+                  .map(issue => (
                   <Text
                     key={issue.code}
                     style={[styles.bannerLine, { color: tokens.textSecondary }]}
@@ -470,16 +653,36 @@ export function SpacesScreen() {
                     · {strings.spaces.issue[issue.code]}
                   </Text>
                 ))}
-                <PressableScale
-                  style={[styles.bannerButton, { backgroundColor: tokens.accent }]}
-                  accessibilityLabel={strings.spaces.copyRepair}
-                  onPress={() => void copyRepair()}
-                  testID="space-copy-repair"
-                >
-                  <Text style={[styles.bannerButtonText, { color: tokens.textInverse }]}>
-                    {strings.spaces.copyRepair}
-                  </Text>
-                </PressableScale>
+                <View style={styles.bannerActions}>
+                  {open.record.threadId ? (
+                    <PressableScale
+                      style={[styles.bannerButton, { backgroundColor: tokens.accent }]}
+                      accessibilityLabel={strings.spaces.sendRepair}
+                      onPress={() =>
+                        goExpert(
+                          open.record,
+                          buildSpaceRepairPrompt(open.record, open.issues),
+                          true,
+                        )
+                      }
+                      testID="space-send-repair"
+                    >
+                      <Text style={[styles.bannerButtonText, { color: tokens.textInverse }]}>
+                        {strings.spaces.sendRepair}
+                      </Text>
+                    </PressableScale>
+                  ) : null}
+                  <PressableScale
+                    style={styles.bannerGhost}
+                    accessibilityLabel={strings.spaces.copyRepair}
+                    onPress={() => void copyRepair()}
+                    testID="space-copy-repair"
+                  >
+                    <Text style={[styles.bannerLine, { color: tokens.textSecondary }]}>
+                      {strings.spaces.copyRepair}
+                    </Text>
+                  </PressableScale>
+                </View>
               </View>
             ) : null}
             {scriptError ? (
@@ -577,25 +780,45 @@ export function SpacesScreen() {
         items={
           menuFor
             ? [
-                {
-                  label: strings.spaces.openSpace,
-                  testID: 'space-menu-open',
-                  onPress: () => void openSpace(menuFor),
-                },
+                ...(menuFor.status === 'failed'
+                  ? [
+                      {
+                        label: strings.spaces.retry,
+                        testID: 'space-menu-retry',
+                        onPress: () => void retryCreate(menuFor),
+                      },
+                    ]
+                  : menuFor.status === 'creating'
+                    ? [
+                        {
+                          label: strings.spaces.viewProgress,
+                          testID: 'space-menu-progress',
+                          onPress: () => goExpert(menuFor),
+                        },
+                      ]
+                    : [
+                        {
+                          label: strings.spaces.openSpace,
+                          testID: 'space-menu-open',
+                          onPress: () => void openSpace(menuFor),
+                        },
+                        {
+                          label: menuFor.pinned ? strings.spaces.unpin : strings.spaces.pin,
+                          testID: 'space-menu-pin',
+                          onPress: () => {
+                            if (!scope) return;
+                            void setSpacePinned(scope, menuFor.id, !menuFor.pinned).then(
+                              setSpaces,
+                            );
+                          },
+                        },
+                      ]),
                 ...(menuFor.threadId
                   ? [
                       {
                         label: strings.spaces.backToExpert,
                         testID: 'space-menu-expert',
-                        onPress: () =>
-                          router.push({
-                            pathname: '/chat/[threadId]',
-                            params: {
-                              threadId: menuFor.threadId as string,
-                              agent: menuFor.agentId,
-                              title: menuFor.agentName,
-                            },
-                          }),
+                        onPress: () => goExpert(menuFor),
                       },
                     ]
                   : []),
@@ -639,6 +862,42 @@ const styles = StyleSheet.create({
   },
   rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 16, minHeight: 60 },
   rowText: { flex: 1, gap: 2 },
+  tile: {
+    width: 44,
+    height: 44,
+    borderRadius: radius.actionCard,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tileInitial: { ...typeScale.headline },
+  searchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 8,
+    marginHorizontal: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.actionCard,
+    paddingHorizontal: 12,
+    minHeight: 44,
+  },
+  searchInput: { flex: 1, ...typeScale.body, minHeight: 44 },
+  loadingRows: { gap: 8 },
+  exampleRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 8,
+  },
+  exampleChip: {
+    minHeight: 44,
+    justifyContent: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 22,
+    paddingHorizontal: 14,
+  },
+  exampleText: { ...typeScale.subheadline, fontWeight: '600' },
   rowTitle: { ...typeScale.body },
   rowSub: { ...typeScale.footnote },
   sheetHeader: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, minHeight: 44 },

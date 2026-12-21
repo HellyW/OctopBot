@@ -36,6 +36,10 @@ export interface SpaceRecord {
   status?: 'creating' | 'ready' | 'failed';
   /** Original creation request, kept on placeholders for retry. */
   requestText?: string;
+  /** User pinned it to the top of the space list. */
+  pinned?: boolean;
+  /** Last time the user opened it; drives recent-first ordering. */
+  lastOpenedAt?: number;
 }
 
 export const SPACE_STATE_MAX_BYTES = 256 * 1024;
@@ -285,13 +289,15 @@ export function parseSpaceRegistry(raw: unknown): SpaceRecord[] {
           ? r.status
           : undefined;
       const requestText = typeof r.requestText === 'string' ? r.requestText : undefined;
+      const pinned = r.pinned === true ? true : undefined;
+      const lastOpenedAt = typeof r.lastOpenedAt === 'number' ? r.lastOpenedAt : undefined;
       const issues = Array.isArray(r.issues)
         ? r.issues.filter(
             (code): code is SpaceIssueCode =>
               typeof code === 'string' && code in SPACE_ISSUE_GUIDANCE,
           )
         : undefined;
-      out.push({ ...(r as SpaceRecord), issues, threadId, status, requestText });
+      out.push({ ...(r as SpaceRecord), issues, threadId, status, requestText, pinned, lastOpenedAt });
     }
   }
   return out.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -492,4 +498,46 @@ export function isSpaceCreationRequest(text: string): boolean {
 export function spacePlaceholderTitle(text: string): string {
   const first = text.trim().split(/\n/)[0]?.trim() ?? '';
   return first.length > 24 ? `${first.slice(0, 24)}…` : first || '空间';
+}
+
+/**
+ * Space-list ordering (alpha.56): in-flight creations first (the user is
+ * waiting on them), then pinned, then most recently opened, then most
+ * recently updated. Failed placeholders sink below usable spaces.
+ */
+export function sortSpacesForList(records: readonly SpaceRecord[]): SpaceRecord[] {
+  const rank = (r: SpaceRecord) =>
+    r.status === 'creating' ? 0 : r.status === 'failed' ? 2 : 1;
+  return [...records].sort((a, b) => {
+    if (rank(a) !== rank(b)) return rank(a) - rank(b);
+    if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
+    const opened = (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0);
+    if (opened !== 0) return opened;
+    return b.updatedAt - a.updatedAt;
+  });
+}
+
+/** Title / owner / slug search for the space list. Empty query = all. */
+export function filterSpaces(
+  records: readonly SpaceRecord[],
+  query: string,
+): SpaceRecord[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...records];
+  return records.filter(r =>
+    [r.title, r.agentName, r.slug].some(field => field.toLowerCase().includes(q)),
+  );
+}
+
+/** Coarse relative-time bucket; the screen renders it in the locale. */
+export function spaceAgeBucket(
+  at: number,
+  now: number,
+): { unit: 'now' | 'minute' | 'hour' | 'day'; value: number } {
+  const minutes = Math.max(0, Math.floor((now - at) / 60000));
+  if (minutes < 1) return { unit: 'now', value: 0 };
+  if (minutes < 60) return { unit: 'minute', value: minutes };
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return { unit: 'hour', value: hours };
+  return { unit: 'day', value: Math.floor(hours / 24) };
 }

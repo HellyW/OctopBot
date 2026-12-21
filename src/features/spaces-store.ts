@@ -96,9 +96,15 @@ export async function registerSpace(
       item =>
         item.status === 'creating' && item.agentId === input.agentId,
     );
+  const previous = before.find(item => item.id === id);
   const registry = upsertSpace(
     placeholder ? before.filter(item => item.id !== placeholder.id) : before,
-    { ...record, status: 'ready' },
+    {
+      ...record,
+      status: 'ready',
+      pinned: previous?.pinned,
+      lastOpenedAt: previous?.lastOpenedAt,
+    },
   );
   await writeDataCache(scope, REGISTRY_KEY, registry);
   return record;
@@ -297,4 +303,25 @@ export async function markSpaceCreating(scope: string, id: string): Promise<void
       : item,
   );
   await writeDataCache(scope, REGISTRY_KEY, registry);
+}
+
+/** Remember the open so the list can order recent-first (alpha.56). */
+export async function touchSpaceOpened(scope: string, id: string): Promise<void> {
+  const registry = (await loadSpaceRegistry(scope)).map(item =>
+    item.id === id ? { ...item, lastOpenedAt: Date.now() } : item,
+  );
+  await writeDataCache(scope, REGISTRY_KEY, registry);
+}
+
+/** Pin/unpin a space at the top of the list (alpha.56). */
+export async function setSpacePinned(
+  scope: string,
+  id: string,
+  pinned: boolean,
+): Promise<SpaceRecord[]> {
+  const registry = (await loadSpaceRegistry(scope)).map(item =>
+    item.id === id ? { ...item, pinned: pinned || undefined } : item,
+  );
+  await writeDataCache(scope, REGISTRY_KEY, registry);
+  return registry;
 }
