@@ -416,7 +416,8 @@ export function ChatInput({
 
   const swapEntering = reduceMotion ? undefined : SWAP_IN;
 
-  // Fork (alpha.68): stop, mic and send coexist while a task runs, so a
+  // Fork: both voice entries always coexist — dictation mic (left) and
+  // voice mode / call (right) — and stop/send never evict either, so a
   // dictated supplement can be sent without stopping the running task.
   const controls = composerTrailingControls({
     streaming,

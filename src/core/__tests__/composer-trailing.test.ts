@@ -23,7 +23,7 @@ describe('composerTrailingControls', () => {
       stop: true,
       mic: true,
       send: false,
-      voiceMode: false,
+      voiceMode: true,
     });
   });
 
@@ -32,7 +32,7 @@ describe('composerTrailingControls', () => {
       stop: true,
       mic: true,
       send: true,
-      voiceMode: false,
+      voiceMode: true,
     });
   });
 
@@ -41,7 +41,7 @@ describe('composerTrailingControls', () => {
       stop: true,
       mic: true,
       send: false,
-      voiceMode: false,
+      voiceMode: true,
     });
   });
 
@@ -50,11 +50,11 @@ describe('composerTrailingControls', () => {
       stop: false,
       mic: true,
       send: true,
-      voiceMode: false,
+      voiceMode: true,
     });
   });
 
-  it('without voice support only stop/send remain', () => {
+  it('without dictation support the call entry still remains', () => {
     expect(
       composerTrailingControls({
         ...base,
@@ -62,6 +62,20 @@ describe('composerTrailingControls', () => {
         composing: true,
         voiceSupported: false,
       }),
-    ).toEqual({ stop: true, mic: false, send: true, voiceMode: false });
+    ).toEqual({ stop: true, mic: false, send: true, voiceMode: true });
+  });
+});
+
+describe('both voice entries coexist', () => {
+  it('mic and voice mode are both present in every state', () => {
+    for (const streaming of [false, true]) {
+      for (const composing of [false, true]) {
+        for (const voiceBusy of [false, true]) {
+          const c = composerTrailingControls({ ...base, streaming, composing, voiceBusy });
+          expect(c.mic).toBe(true);
+          expect(c.voiceMode).toBe(true);
+        }
+      }
+    }
   });
 });
