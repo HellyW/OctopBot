@@ -179,6 +179,7 @@ import {
   threadTurnKey,
   type TaskBoardRow,
 } from '@/core/main-chat-parallel';
+import { deriveMainTaskFlags } from '@/core/main-chat-task-state';
 import {
   decideBurst,
   mergeBurstText,
@@ -885,7 +886,7 @@ function ThreadScreenInner({
     entryId?: string;
   } | null>(null);
   const [mainRouting, setMainRouting] = useState(
-    (seedSnapshot?.entries ?? []).some(entry => entry.status === 'waiting' && !entry.threadId),
+    deriveMainTaskFlags(seedSnapshot?.entries ?? []).routing,
   );
   // Tasks past classification (assigned, waiting on their thread lock,
   // or running). The capsule's execute stage keys off this, NOT
@@ -896,14 +897,17 @@ function ThreadScreenInner({
   // turn itself never dispatches frames here (no onFrame), so it must
   // not drive the capsule either.
   const [mainExecuting, setMainExecuting] = useState(
-    (seedSnapshot?.entries ?? []).some(
-      entry => entry.status === 'running' || (entry.status === 'waiting' && !!entry.threadId),
-    ),
+    deriveMainTaskFlags(seedSnapshot?.entries ?? []).executing,
   );
+  // Alpha.70 single source of truth: capsule/avatar flags derive from
+  // entry status alone — the same fact the task board and the reply
+  // bubble read. activeRoutes phases and the chat reducer's busy flag
+  // are parallel guesses that disagreed with the entries (capsule
+  // 回复完成 while the expert thread still processed, no reply landed).
   const syncMainPhaseFlags = () => {
-    const routes = [...activeRoutesRef.current.values()];
-    setMainRouting(routes.some(route => route.phase === 'routing'));
-    setMainExecuting(routes.some(route => route.phase !== 'routing'));
+    const flags = deriveMainTaskFlags(mainTranscriptRef.current);
+    setMainRouting(flags.routing);
+    setMainExecuting(flags.executing);
   };
   // Transient avatar performance after a routed turn settles (done hop /
   // error shake), cleared back to idle shortly after.
@@ -1601,14 +1605,7 @@ function ThreadScreenInner({
       mainExecutorRef.current = executor;
       setMainExecutor(executor);
     }
-    setMainRouting(
-      mainTranscriptRef.current.some(entry => entry.status === 'waiting' && !entry.threadId),
-    );
-    setMainExecuting(
-      mainTranscriptRef.current.some(
-        entry => entry.status === 'running' || (entry.status === 'waiting' && !!entry.threadId),
-      ),
-    );
+    syncMainPhaseFlags();
     mainStateReadyRef.current = true;
     // Render from cache even before a main thread exists on the server:
     // the snapshot is the transcript, the thread id is only identity.
@@ -1630,6 +1627,7 @@ function ThreadScreenInner({
 
   const updateMainEntry = (entry: MainChatEntry, sync = true) => {
     mainTranscriptRef.current = appendMainChatEntry(mainTranscriptRef.current, entry);
+    syncMainPhaseFlags();
     persistMainStateRef.current(sync);
   };
 
@@ -1711,6 +1709,7 @@ function ThreadScreenInner({
           status: result.status,
           assistantText: result.assistantText,
           threadTitle: result.threadTitle || entry.threadTitle,
+          completedAt: entry.completedAt ?? Date.now(),
         });
         routedRef.current = null;
         dispatchQueue({ type: 'turnSettled' });
@@ -1764,12 +1763,21 @@ function ThreadScreenInner({
         return;
       }
       if (watched.inactive) {
-        // Finished between reconcile and subscribe: read the stored answer.
+        // Finished between reconcile and subscribe: read the stored
+        // answer. History saying running wins over the inactive
+        // probe — never mark done while the expert thread processes
+        // (alpha.70); the entry stays running and the next reconcile
+        // re-attaches a watcher.
         const settled = await reconcileRoutedEntry(httpClientRef.current, current);
+        if (settled?.status === 'running') {
+          updateMainEntry({ ...current, status: 'running' });
+          return;
+        }
         updateMainEntry({
           ...current,
           status: settled?.status === 'failed' ? 'failed' : 'done',
           assistantText: settled?.assistantText || watched.text || current.assistantText,
+          completedAt: current.completedAt ?? Date.now(),
         });
       } else {
         updateMainEntry({
@@ -1777,6 +1785,7 @@ function ThreadScreenInner({
           status: watched.failed && !watched.text ? 'failed' : 'done',
           assistantText: watched.text || current.assistantText,
           threadTitle: watched.threadTitle?.trim() || current.threadTitle,
+          completedAt: current.completedAt ?? Date.now(),
         });
       }
       routedRef.current = null;
@@ -3258,7 +3267,7 @@ function ThreadScreenInner({
         deviceRounds >= 3 && !result.hitlPaused
           ? parseDeviceCall(result.text, deviceToolNames)
           : null;
-      const finalAssistantText =
+      let finalAssistantText =
         (exhaustedCall
           ? [stripDeviceCall(result.text), stringsRef.current.deviceTools.roundsExhausted]
               .filter(Boolean)
@@ -3290,6 +3299,29 @@ function ThreadScreenInner({
           void markSpaceFailed(mainScope, creatingSpaceId).catch(() => undefined);
         }
       }
+      // Reply-landing guarantee (alpha.70): a done turn with no text
+      // must prove itself against stored history before the entry may
+      // settle done — otherwise the main chat shows 完成 with no
+      // expert reply while the expert thread is still processing.
+      // History running keeps the entry running; reconcile re-watches.
+      let stillRunningOnServer = false;
+      if (
+        !result.hitlPaused &&
+        !result.failed &&
+        !result.cancelled &&
+        !active.cancelled &&
+        !finalAssistantText.trim()
+      ) {
+        const stored = await reconcileRoutedEntry(httpClientRef.current, {
+          ...(mainTranscriptRef.current.find(row => row.id === entryId) as MainChatEntry),
+          userText: [text, ...active.corrections.map(fold => fold.text)].join('\n'),
+        }).catch(() => null);
+        if (stored?.status === 'running') {
+          stillRunningOnServer = true;
+        } else if (stored?.assistantText.trim()) {
+          finalAssistantText = stored.assistantText;
+        }
+      }
       routedCancelRef.current.delete(entryId);
       // The exchange is settled: release the queue even if `turn.ended`
       // never arrived (done-first ordering / closed socket). A HITL pause
@@ -3309,15 +3341,21 @@ function ThreadScreenInner({
         threadTitle: result.threadTitle?.trim() || routedTarget.threadTitle || text.slice(0, 40),
         reused: routedTarget.reused,
         assistantText: finalAssistantText,
-        status: result.hitlPaused ? 'waiting' : result.failed && !result.text ? 'failed' : 'done',
-        completedAt: result.hitlPaused ? undefined : Date.now(),
+        status: result.hitlPaused
+          ? 'waiting'
+          : stillRunningOnServer
+            ? 'running'
+            : result.failed && !result.text
+              ? 'failed'
+              : 'done',
+        completedAt: result.hitlPaused || stillRunningOnServer ? undefined : Date.now(),
         suggestedExpert: routedTarget.suggestedExpert,
         routeReason: routedTarget.reason,
         // Keep attachments on the settled entry: without them the bubble
         // loses its files on return/restart and retry sends text only.
         attachments,
       };
-      mainTranscriptRef.current = appendMainChatEntry(mainTranscriptRef.current, entry);
+      updateMainEntry(entry, false);
       recordRoutedExchangeInIndex(scope, {
         agentId: entry.agentId,
         threadId: entry.threadId,
@@ -3326,8 +3364,13 @@ function ThreadScreenInner({
         assistantText: entry.assistantText,
         at: Date.now(),
       });
-      if (!result.hitlPaused && !result.cancelled) {
+      if (!result.hitlPaused && !result.cancelled && !stillRunningOnServer) {
         flashMainAvatar(result.failed && !result.text ? 'error' : 'done');
+      }
+      if (stillRunningOnServer) {
+        // Entry stays running; hand it to the reconcile watcher so
+        // the reply streams back when the expert truly finishes.
+        queueMicrotask(() => void reconcileMainActiveRef.current());
       }
       if (!result.hitlPaused && routedRef.current?.entryId === entryId) {
         routedRef.current = null;
@@ -5591,7 +5634,7 @@ function ThreadScreenInner({
                   capsule={
                     <MainChatTaskStatus
                       routing={mainRouting}
-                      busy={mainExecuting || (chat.busy && !mainRouting)}
+                      busy={mainExecuting}
                       waiting={chat.hitl !== null}
                       queued={queue.items.length}
                       held={queue.held}
@@ -5601,7 +5644,7 @@ function ThreadScreenInner({
                   state={
                     chat.hitl
                       ? 'waiting'
-                      : mainExecuting || (chat.busy && !mainRouting)
+                      : mainExecuting
                         ? 'executing'
                         : mainRouting
                           ? 'routing'

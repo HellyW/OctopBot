@@ -40,6 +40,10 @@ import {
 } from '@/core/main-chat';
 import { formatUnfinishedTasks } from '@/core/main-chat-task-control';
 import {
+  advanceExpertTurnWatch,
+  createExpertTurnWatch,
+} from '@/core/main-chat-task-state';
+import {
   ROUTING_INDEX_MAX_EXPERTS,
   ROUTING_INDEX_MAX_THREADS_PER_EXPERT,
   ROUTING_INDEX_SUMMARY_BUDGET,
@@ -951,8 +955,12 @@ function expertTurn(options: ExpertTurnOptions, send: boolean): Promise<ExpertTu
     let threadTitle: string | null = null;
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    let turnEndTimer: ReturnType<typeof setTimeout> | null = null;
-    let pendingOutcome: Omit<ExpertTurnResult, 'text' | 'threadTitle'> | null = null;
+    let probeTimer: ReturnType<typeof setTimeout> | null = null;
+    let unansweredProbes = 0;
+    // Alpha.70: done alone never settles a routed turn. The watch holds
+    // the outcome pending until turn.ended, or a turn_status probe
+    // proves the server turn inactive (see main-chat-task-state).
+    let watch = createExpertTurnWatch();
 
     const socket = new ChatSocket({
       baseUrl: options.baseUrl,
@@ -968,52 +976,32 @@ function expertTurn(options: ExpertTurnOptions, send: boolean): Promise<ExpertTu
           if (options.earlyFinish?.(text)) {
             socket.cancel(options.threadId);
             finish({ hitlPaused: false, failed: false, errorMessage: null });
+            return;
           }
         } else if (frame.type === 'thread_title' && typeof frame.title === 'string') {
           threadTitle = frame.title;
-        } else if (frame.type === 'hitl_required') {
-          finish({ hitlPaused: true, failed: false, errorMessage: null });
-        } else if (frame.type === 'done') {
-          const outcome = {
-            hitlPaused: frame.hitl_paused === true,
-            failed: false,
-            errorMessage: null,
-          };
-          if (options.awaitTurnEnd && !outcome.hitlPaused) {
-            awaitTurnEnd(outcome);
-          } else {
-            finish(outcome);
-          }
-        } else if (frame.type === 'turn.ended') {
-          finish({
-            hitlPaused: frame.hitl_paused === true,
-            failed: pendingOutcome ? pendingOutcome.failed : frame.failed === true,
-            errorMessage: pendingOutcome?.errorMessage ?? null,
-          });
-        } else if (frame.type === 'error') {
-          const outcome = {
-            hitlPaused: false,
-            failed: true,
-            errorMessage: typeof frame.message === 'string' ? frame.message : null,
-          };
-          if (options.awaitTurnEnd) {
-            awaitTurnEnd(outcome);
-          } else {
-            finish(outcome);
-          }
-        } else if (
-          !send &&
-          frame.type === 'turn_status' &&
-          (frame as { active?: unknown }).active !== true
-        ) {
-          finish({ hitlPaused: false, failed: false, inactive: true, errorMessage: null });
+        }
+        if (frame.type === 'turn_status') unansweredProbes = 0;
+        const next = advanceExpertTurnWatch(watch, frame, {
+          awaitTurnEnd: options.awaitTurnEnd === true,
+          send,
+        });
+        watch = next.state;
+        if (next.action.kind === 'finish') {
+          finish(next.action.outcome);
+        } else if (next.action.kind === 'pending') {
+          scheduleProbe(1500);
+        } else if (next.action.kind === 'resumed') {
+          clearProbe();
         }
       },
       onStatus: status => {
         // A socket that gave up (or lost auth) before a terminal frame ends
         // the wait; reconnecting states ride out inside ChatSocket.
         if (status === 'closed' || status === 'unauthorized') {
-          finish({ hitlPaused: false, failed: true, errorMessage: null });
+          // A held outcome already saw done/error; the socket dying
+          // after that does not turn a finished reply into a failure.
+          finish(watch.pending ?? { hitlPaused: false, failed: true, errorMessage: null });
         }
       },
     });
@@ -1026,17 +1014,36 @@ function expertTurn(options: ExpertTurnOptions, send: boolean): Promise<ExpertTu
       if (timer !== null) {
         clearTimeout(timer);
       }
-      if (turnEndTimer !== null) {
-        clearTimeout(turnEndTimer);
-      }
+      clearProbe();
       socket.close();
       resolve({ text, threadTitle, ...outcome });
     };
 
-    const awaitTurnEnd = (outcome: Omit<ExpertTurnResult, 'text' | 'threadTitle'>) => {
-      if (pendingOutcome) return;
-      pendingOutcome = outcome;
-      turnEndTimer = setTimeout(() => finish(outcome), 1500);
+    const clearProbe = () => {
+      if (probeTimer !== null) {
+        clearTimeout(probeTimer);
+        probeTimer = null;
+      }
+    };
+    // While an outcome is pending, ask the server whether the turn is
+    // still active instead of guessing with a grace timer: active
+    // keeps waiting (the expert is genuinely still working, e.g. a
+    // team member continuing), inactive settles via the watch. Only
+    // unanswered probes are bounded — an old server that never
+    // replies to subscribe falls back to the held outcome.
+    const scheduleProbe = (delayMs: number) => {
+      clearProbe();
+      probeTimer = setTimeout(() => {
+        probeTimer = null;
+        if (settled || !watch.pending) return;
+        unansweredProbes += 1;
+        if (unansweredProbes > 4) {
+          finish(watch.pending);
+          return;
+        }
+        socket.subscribe(options.threadId);
+        scheduleProbe(5000);
+      }, delayMs);
     };
 
     options.registerCancel?.(() => {
