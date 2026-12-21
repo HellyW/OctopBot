@@ -10,20 +10,31 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { Check, File, Film, Image as ImageIcon, Music } from '@/platform/icons';
+import { Check } from '@/platform/icons';
 
 import {
-  AssistantFiles,
+  FileGlyph,
+  FilePreviewSheet,
   fileSourceFor,
+  useFilePreview,
+  useOpenFile,
   viewerImageFor,
+  type FileAccess,
   type ViewerImage,
 } from '@/components/ChatFiles';
+import { RemoteImage } from '@/platform/remote-image';
+import { VideoPoster } from '@/platform/video-player';
 import { ImageViewer } from '@/components/ImageViewer';
 import { PressableScale } from '@/components/PressableScale';
 import { SearchField } from '@/components/SearchField';
 import { SegmentedControl } from '@/components/SegmentedControl';
 import { ThreadsApi, historyAttachments } from '@/core/api/threads';
-import { chatFileFromUserAttachment, chatFilesFromHistory } from '@/core/chat/chat-files';
+import {
+  chatFileFromUserAttachment,
+  chatFilesFromHistory,
+  fileTypeLabel,
+  serverUrl,
+} from '@/core/chat/chat-files';
 import {
   filterResources,
   makeResourceItem,
@@ -80,6 +91,7 @@ export function ResourcesScreen() {
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [viewer, setViewer] = useState<ViewerImage | null>(null);
+  const previewState = useFilePreview();
 
   const access = useMemo(
     () => ({
@@ -89,6 +101,8 @@ export function ResourcesScreen() {
     }),
     [baseUrl, token, user?.id],
   );
+
+  const { open: openFileItem, busyKey } = useOpenFile(access, setViewer, previewState.preview.show);
 
   useEffect(() => {
     void expoSecureStorage
@@ -259,16 +273,16 @@ export function ResourcesScreen() {
     }
   };
 
-  const iconFor = (item: ResourceItem) =>
-    item.category === 'image' ? (
-      <ImageIcon size={20} color={tokens.accent} />
-    ) : item.category === 'video' ? (
-      <Film size={20} color={tokens.accent} />
-    ) : item.category === 'audio' ? (
-      <Music size={20} color={tokens.accent} />
-    ) : (
-      <File size={20} color={tokens.accent} />
-    );
+  const openItem = (item: ResourceItem) => {
+    if (selected.size > 0) {
+      toggleSelect(item.id);
+      return;
+    }
+    // Pictures go full-screen; video/documents/archives open the
+    // preview sheet (play, office render, entry list, open-with).
+    openFileItem(item.file);
+  };
+  const grid = category === 'image' || category === 'video';
 
   return (
     <View style={[styles.screen, { backgroundColor: tokens.groupedBg }]}>
@@ -392,67 +406,147 @@ export function ResourcesScreen() {
           </Text>
         ) : (
           <FlatList
+            key={grid ? 'resources-grid' : 'resources-list'}
             data={visible}
+            numColumns={grid ? 3 : 1}
             keyExtractor={item => item.id}
             contentContainerStyle={[styles.list, gutters, { paddingBottom: tabBarFootprint + 24 }]}
+            columnWrapperStyle={grid ? styles.gridRow : undefined}
             showsVerticalScrollIndicator={false}
             showsHorizontalScrollIndicator={false}
-            renderItem={({ item }) => (
-              <PressableScale
-                accessibilityRole="button"
-                testID={`resource-${item.id}`}
-                onLongPress={() => toggleSelect(item.id)}
-                onPress={() => {
-                  if (selected.size > 0) toggleSelect(item.id);
-                  else if (item.category === 'image')
-                    setViewer(
-                      viewerImageFor(item.file, access, item.file.name || strings.chat.image),
-                    );
-                }}
-                style={[
-                  styles.row,
-                  { backgroundColor: tokens.surface, borderColor: tokens.borderSubtle },
-                ]}
-              >
-                <View style={styles.rowHead}>
-                  {iconFor(item)}
-                  <View style={styles.rowTitles}>
-                    <Text numberOfLines={1} style={[styles.name, { color: tokens.textPrimary }]}>
-                      {item.file.name || strings.resources.unnamed}
-                    </Text>
-                    <Text numberOfLines={1} style={[styles.meta, { color: tokens.textSecondary }]}>
-                      {item.agentName} · {item.threadTitle}
-                      {item.at > 0 ? ` · ${new Date(item.at).toLocaleDateString()}` : ''}
-                    </Text>
-                  </View>
-                  {selected.has(item.id) ? <Check size={20} color={tokens.accent} /> : null}
-                </View>
-                {item.category !== 'image' ? (
-                  <AssistantFiles files={[item.file]} access={access} onOpenImage={setViewer} />
-                ) : null}
+            renderItem={({ item }) =>
+              grid ? (
                 <PressableScale
                   accessibilityRole="button"
-                  testID={`resource-open-thread-${item.threadId}`}
-                  onPress={() =>
-                    router.push({
-                      pathname: '/chat/[threadId]',
-                      params: {
-                        threadId: item.threadId,
-                        agent: item.agentId,
-                        title: item.threadTitle,
-                      },
-                    })
-                  }
-                  style={styles.openThread}
+                  accessibilityLabel={item.file.name || strings.resources.unnamed}
+                  testID={`resource-${item.id}`}
+                  onLongPress={() => toggleSelect(item.id)}
+                  onPress={() => openItem(item)}
+                  style={styles.gridCell}
                 >
-                  <Text style={{ color: tokens.accent }}>{strings.resources.openThread}</Text>
+                  <View
+                    style={[
+                      styles.gridThumb,
+                      continuousCorners,
+                      { backgroundColor: tokens.overlaySubtle, borderColor: tokens.borderSubtle },
+                    ]}
+                  >
+                    <ResourceThumb item={item} access={access} />
+                    {item.category === 'video' ? (
+                      <Text style={[styles.playMark, { color: tokens.textInverse }]}>▶</Text>
+                    ) : null}
+                    {selected.has(item.id) ? (
+                      <View style={[styles.checkBadge, { backgroundColor: tokens.accent }]}>
+                        <Check size={14} color={tokens.textInverse} />
+                      </View>
+                    ) : null}
+                    {busyKey === item.file.key ? (
+                      <ActivityIndicator style={styles.busyBadge} color={tokens.accent} />
+                    ) : null}
+                  </View>
+                  <Text numberOfLines={1} style={[styles.gridName, { color: tokens.textPrimary }]}>
+                    {item.file.name || strings.resources.unnamed}
+                  </Text>
+                  <Text numberOfLines={1} style={[styles.meta, { color: tokens.textSecondary }]}>
+                    {item.agentName}
+                    {item.at > 0 ? ` · ${new Date(item.at).toLocaleDateString()}` : ''}
+                  </Text>
                 </PressableScale>
-              </PressableScale>
-            )}
+              ) : (
+                <PressableScale
+                  accessibilityRole="button"
+                  testID={`resource-${item.id}`}
+                  onLongPress={() => toggleSelect(item.id)}
+                  onPress={() => openItem(item)}
+                  style={[
+                    styles.row,
+                    { backgroundColor: tokens.surface, borderColor: tokens.borderSubtle },
+                  ]}
+                >
+                  <View style={styles.rowHead}>
+                    <View
+                      style={[
+                        styles.rowThumb,
+                        continuousCorners,
+                        { backgroundColor: tokens.overlaySubtle },
+                      ]}
+                    >
+                      <ResourceThumb item={item} access={access} />
+                      {item.category === 'video' ? (
+                        <Text style={[styles.playMarkSmall, { color: tokens.textInverse }]}>▶</Text>
+                      ) : null}
+                    </View>
+                    <View style={styles.rowTitles}>
+                      <Text numberOfLines={1} style={[styles.name, { color: tokens.textPrimary }]}>
+                        {item.file.name || strings.resources.unnamed}
+                      </Text>
+                      <Text
+                        numberOfLines={1}
+                        style={[styles.meta, { color: tokens.textSecondary }]}
+                      >
+                        {item.agentName} · {item.threadTitle}
+                        {item.at > 0 ? ` · ${new Date(item.at).toLocaleDateString()}` : ''}
+                      </Text>
+                    </View>
+                    {busyKey === item.file.key ? (
+                      <ActivityIndicator color={tokens.accent} />
+                    ) : selected.has(item.id) ? (
+                      <Check size={20} color={tokens.accent} />
+                    ) : null}
+                  </View>
+                  <PressableScale
+                    accessibilityRole="button"
+                    testID={`resource-open-thread-${item.threadId}`}
+                    onPress={() =>
+                      router.push({
+                        pathname: '/chat/[threadId]',
+                        params: {
+                          threadId: item.threadId,
+                          agent: item.agentId,
+                          title: item.threadTitle,
+                        },
+                      })
+                    }
+                    style={styles.openThread}
+                  >
+                    <Text style={{ color: tokens.accent }}>{strings.resources.openThread}</Text>
+                  </PressableScale>
+                </PressableScale>
+              )
+            }
           />
         )}
       </SafeAreaView>
       {viewer ? <ImageViewer image={viewer} onClose={() => setViewer(null)} /> : null}
+      <FilePreviewSheet previewState={previewState} />
+    </View>
+  );
+}
+
+/** What a resource looks like before opening: picture, poster frame, glyph. */
+function ResourceThumb({ item, access }: { item: ResourceItem; access: FileAccess }) {
+  if (item.category === 'image') {
+    const image = viewerImageFor(item.file, access, item.file.name);
+    return (
+      <RemoteImage
+        uri={image.uri}
+        headers={image.headers}
+        style={styles.thumbFill}
+        contentFit="cover"
+      />
+    );
+  }
+  if (item.category === 'video' && item.file.url) {
+    return (
+      <VideoPoster
+        source={{ uri: serverUrl(access.baseUrl, item.file.url), headers: access.headers }}
+        style={styles.thumbFill}
+      />
+    );
+  }
+  return (
+    <View style={[styles.thumbFill, styles.glyphCenter]}>
+      <FileGlyph kind={item.file.kind} label={fileTypeLabel(item.file.name) ?? ''} />
     </View>
   );
 }
@@ -490,4 +584,38 @@ const styles = StyleSheet.create({
   name: { ...typeScale.body, fontWeight: '600' },
   meta: { ...typeScale.footnote },
   openThread: { minHeight: layout.hitTarget, justifyContent: 'center', alignSelf: 'flex-start' },
+  gridRow: { gap: 12 },
+  gridCell: { flex: 1, gap: 4, paddingBottom: 8 },
+  gridThumb: {
+    aspectRatio: 1,
+    borderRadius: radius.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  gridName: { ...typeScale.footnote, fontWeight: '600' },
+  rowThumb: {
+    width: 56,
+    height: 56,
+    borderRadius: radius.card,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  thumbFill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
+  glyphCenter: { alignItems: 'center', justifyContent: 'center' },
+  playMark: { ...typeScale.title3, position: 'absolute' },
+  playMarkSmall: { ...typeScale.subheadline, position: 'absolute' },
+  checkBadge: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 22,
+    height: 22,
+    borderRadius: radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  busyBadge: { position: 'absolute' },
 });
