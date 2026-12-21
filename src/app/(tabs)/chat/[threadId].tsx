@@ -179,6 +179,7 @@ import {
   threadTurnKey,
   type TaskBoardRow,
 } from '@/core/main-chat-parallel';
+import { decideBurst, SendOrderGate } from '@/core/main-chat-continuity';
 import { useNotificationsStore } from '@/store/notifications-store';
 import { splitSubtasks } from '@/core/subtasks';
 // Fork extension (alpha.34): multi-expert collaboration plan.
@@ -832,6 +833,9 @@ function ThreadScreenInner({
     corrections: string[];
     pinned: PinnedRoute | null;
     entryId?: string;
+    /** Send-order sequence (alpha.64 continuity gate). */
+    seq?: number;
+    sentAt?: number;
   };
   const activeRouteRef = useRef<ActiveRoute | null>(null);
   // Fork extension (alpha.45): every in-flight main-chat task tracks
@@ -840,6 +844,10 @@ function ThreadScreenInner({
   // the per-conversation lock serializes only same-thread turns.
   const activeRoutesRef = useRef(new Map<string, ActiveRoute>());
   const threadTurnLocksRef = useRef(new ThreadTurnLocks());
+  // Alpha.64 continuity: send-order gate + last send stamp for burst
+  // fragment detection. Classification races; lock enqueue does not.
+  const sendOrderGateRef = useRef(new SendOrderGate());
+  const lastMainSendAtRef = useRef<number | null>(null);
   // Avatar task list (alpha.49): null closed, rows snapshot on open.
   const [taskBoard, setTaskBoard] = useState<TaskBoardRow[] | null>(null);
   // Main-chat data layer bookkeeping: snapshot is safe to overwrite only
@@ -2491,9 +2499,12 @@ function ThreadScreenInner({
       queueId?: string;
       entryId?: string;
       parallel?: boolean;
+      seq?: number;
     },
   ): Promise<void> => {
     const sentAt = at ?? stampSend();
+    const seq = opts?.seq ?? sendOrderGateRef.current.takeSeq();
+    lastMainSendAtRef.current = sentAt;
     const entryId = opts?.entryId ?? newMainChatEntryId(sentAt);
     // Persist BEFORE joining the route chain: a message queued behind a
     // long-running exchange must already be on disk (waiting entry +
@@ -2525,7 +2536,7 @@ function ThreadScreenInner({
     // background on its expert conversation; a new message routes with
     // full context to a new expert, a new conversation, or the same
     // conversation (whose turn lock serializes only that thread).
-    return routeAndSendInner(text, attachments, sentAt, { ...opts, entryId });
+    return routeAndSendInner(text, attachments, sentAt, { ...opts, entryId, seq });
   };
   const routeAndSendInner = async (
     text: string,
@@ -2536,6 +2547,7 @@ function ThreadScreenInner({
       correction?: boolean;
       queueId?: string;
       entryId?: string;
+      seq?: number;
     },
   ): Promise<void> => {
     const entryId = opts?.entryId ?? `mc-${at}-${Math.random().toString(36).slice(2, 8)}`;
@@ -2545,10 +2557,13 @@ function ThreadScreenInner({
       corrections: [] as string[],
       pinned: opts?.pinned ?? null,
       entryId,
+      seq: opts?.seq,
+      sentAt: at,
     };
     activeRouteRef.current = active;
     activeRoutesRef.current.set(entryId, active);
     if (!baseUrl || !user) {
+      if (active.seq !== undefined) sendOrderGateRef.current.markRouted(active.seq);
       activeRoutesRef.current.delete(entryId);
       activeRouteRef.current = [...activeRoutesRef.current.values()].at(-1) ?? null;
       lastFailedRouteRef.current = {
@@ -2987,7 +3002,17 @@ function ThreadScreenInner({
         const waitingEntry = mainTranscriptRef.current.find(row => row.id === entryId);
         if (waitingEntry) updateMainEntry({ ...waitingEntry, status: 'waiting' });
       }
-      const acquired = await threadTurnLocksRef.current.acquire(lockKey, entryId);
+      // Alpha.64: enqueue on the conversation lock in SEND order, not
+      // classification-completion order — a supplement must never reach
+      // the expert before the task it supplements. The gate releases
+      // at enqueue, so different conversations still run in parallel;
+      // a stuck earlier classification times out instead of blocking.
+      if (active.seq !== undefined) {
+        await sendOrderGateRef.current.waitTurn(active.seq);
+      }
+      const acquirePromise = threadTurnLocksRef.current.acquire(lockKey, entryId);
+      if (active.seq !== undefined) sendOrderGateRef.current.markRouted(active.seq);
+      const acquired = await acquirePromise;
       if (!acquired || active.cancelled) {
         if (acquired) threadTurnLocksRef.current.release(lockKey, entryId);
         const waitingEntry = mainTranscriptRef.current.find(row => row.id === entryId);
@@ -3371,6 +3396,7 @@ function ThreadScreenInner({
         stillBusy: activeRoutesRef.current.size > 1,
       });
     } finally {
+      if (active.seq !== undefined) sendOrderGateRef.current.markRouted(active.seq);
       if (heldLockKey) threadTurnLocksRef.current.release(heldLockKey, entryId);
       activeRoutesRef.current.delete(entryId);
       dispatch({
@@ -3534,18 +3560,46 @@ function ThreadScreenInner({
 
   const send = (text: string, attachments?: TurnAttachment[]): boolean => {
     const correction = mainChat && isCorrectionMessage(text);
-    // Correction while the previous message is still being classified:
-    // fold it into that message before any expert sees the wrong version.
+    // Alpha.64 continuity: burst messages fold into the previous task
+    // while it is still classifying (correction / supplement / short
+    // fragment seconds later), and pin to its conversation once the
+    // expert is busy — instead of each fragment classifying on its
+    // own and racing to a possibly different expert. Independent new
+    // tasks still dispatch in parallel.
     const active = activeRouteRef.current;
-    if (correction && !attachments?.length && active?.phase === 'routing') {
-      active.corrections.push(text);
-      const waiting = mainTranscriptRef.current.find(row => row.id === active.entryId);
+    const latestRoute = [...activeRoutesRef.current.values()].at(-1) ?? active;
+    const burst = mainChat
+      ? decideBurst({
+          text,
+          hasAttachments: (attachments?.length ?? 0) > 0,
+          prevPhase: latestRoute?.phase ?? null,
+          msSincePrevSend:
+            lastMainSendAtRef.current === null
+              ? null
+              : Date.now() - lastMainSendAtRef.current,
+        })
+      : null;
+    if (burst?.action === 'fold' && latestRoute?.phase === 'routing') {
+      latestRoute.corrections.push(text);
+      const waiting = mainTranscriptRef.current.find(row => row.id === latestRoute.entryId);
       if (waiting) {
-        updateMainEntry({ ...waiting, userText: `${waiting.userText}\n${text}`, correction: true });
+        updateMainEntry({
+          ...waiting,
+          userText: `${waiting.userText}\n${text}`,
+          correction: burst.kind === 'correction' || waiting.correction,
+        });
       }
-      dispatch({ type: 'userSend', entryId: active.entryId, text, at: stampSend() });
+      lastMainSendAtRef.current = Date.now();
+      dispatch({ type: 'userSend', entryId: latestRoute.entryId, text, at: stampSend() });
       askPermissionInContext();
       return true;
+    }
+    if (burst?.action === 'pin') {
+      const pinTarget = latestRoute?.pinned ?? lastPinnedRef.current;
+      if (pinTarget && !(attachments?.length && pinTarget.agentId !== agentId)) {
+        void sendNow(text, attachments, { correction: true, pinned: pinTarget });
+        return true;
+      }
     }
     // Fork extension: explicit multi-task messages split into parallel
     // subtasks (conservative splitter; uncertain shapes stay one message).
