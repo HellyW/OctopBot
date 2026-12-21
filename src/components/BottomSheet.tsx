@@ -13,6 +13,7 @@ import Animated, {
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
+  withSpring,
   withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -23,7 +24,16 @@ import { MaterialSurface } from '@/platform/material';
 import { haptics } from '@/platform/haptics';
 import { useKeyboardHeight, useKeyboardState } from '@/platform/keyboard';
 import { EASE_SHEET, continuousCorners, motion, radius, typeScale, useTokens } from '@/theme';
-import { sheetSwipeRightOffset, shouldDismissSheetRight } from '@/utils/sheet-gesture';
+import {
+  sheetSwipeRightDrift,
+  sheetSwipeRightFullDistance,
+  sheetSwipeRightOffset,
+  sheetSwipeRightOpacity,
+  sheetSwipeRightProgress,
+  sheetSwipeRightScale,
+  sheetSwipeRightSink,
+  shouldDismissSheetRight,
+} from '@/utils/sheet-gesture';
 
 /** Drag distance (pt) past which a release dismisses instead of settling back. */
 const DISMISS_DISTANCE = 96;
@@ -60,8 +70,10 @@ interface BottomSheetProps {
    */
   scroll?: boolean;
   /**
-   * Also dismiss on a rightward swipe anywhere on the sheet (follow-finger,
-   * threshold + flick, settle back otherwise). Opt-in: sheets whose content
+   * Also dismiss on a rightward swipe anywhere on the sheet: the sheet
+   * sinks below its resting place and fades as the finger moves right,
+   * then either keeps sinking away (threshold + flick) or springs back.
+   * Opt-in: sheets whose content
    * owns horizontal drags leave it off. Vertical scrolling keeps priority —
    * the gesture only claims clearly horizontal movement.
    */
@@ -256,7 +268,16 @@ export function BottomSheet({
 
   // Rightward dismiss (opt-in): claims only clearly horizontal movement
   // (activeOffsetX + failOffsetY), so the list inside keeps vertical
-  // scrolling and row taps are untouched.
+  // scrolling and row taps are untouched. The drag drives one progress
+  // value (translateX); drift, sink, fade and shrink all derive from it
+  // in sheetStyle, so the sheet sinks as the finger moves right and the
+  // same motion reverses on settle-back or runs to completion on dismiss.
+  const settleRight = (velocityX: number) => {
+    'worklet';
+    translateX.set(
+      reduceMotion ? 0 : withSpring(0, { damping: 26, stiffness: 260, velocity: velocityX }),
+    );
+  };
   const panRight = Gesture.Pan()
     .enabled(swipeRightToDismiss)
     .activeOffsetX(12)
@@ -275,28 +296,35 @@ export function BottomSheet({
       }
       if (shouldDismissSheetRight(event.translationX, event.velocityX)) {
         if (guarded.get()) {
-          translateX.set(withTiming(0, { duration: motion.state, easing: EASE_SHEET }));
+          settleRight(event.velocityX);
           scheduleOnRN(askToClose);
           return;
         }
         closing.set(1);
+        // Keep sinking from wherever the finger left it: animate the
+        // progress to full, which carries the sheet down off the bottom
+        // while it fades, instead of sliding it sideways.
         translateX.set(
-          withTiming(windowWidth, { duration, easing: EASE_SHEET }, done => {
-            if (done) {
-              scheduleOnRN(finishDismiss);
-            }
-          }),
+          withTiming(
+            sheetSwipeRightFullDistance(windowWidth),
+            { duration, easing: EASE_SHEET },
+            done => {
+              if (done) {
+                scheduleOnRN(finishDismiss);
+              }
+            },
+          ),
         );
         scheduleOnRN(closeFromGesture);
         return;
       }
-      translateX.set(withTiming(0, { duration: motion.state, easing: EASE_SHEET }));
+      settleRight(event.velocityX);
     })
-    .onFinalize((_event, success) => {
+    .onFinalize((event, success) => {
       'worklet';
-      // Cancelled mid-drag: settle back instead of parking offset.
+      // Cancelled mid-drag: spring back instead of parking sunk.
       if (!success && closing.get() !== 1 && translateX.get() > 0) {
-        translateX.set(withTiming(0, { duration: motion.state, easing: EASE_SHEET }));
+        settleRight(event.velocityX);
       }
     });
 
@@ -307,18 +335,24 @@ export function BottomSheet({
         0,
         1 -
           translate.get() / Math.max(1, windowHeight * 0.4) -
-          translateX.get() / Math.max(1, windowWidth),
+          sheetSwipeRightProgress(translateX.get(), windowWidth),
       ),
     ),
   }));
   const sheetStyle = useAnimatedStyle(() => ({
+    opacity: sheetSwipeRightOpacity(translateX.get(), windowWidth),
     transform: [
-      { translateX: translateX.get() },
+      { translateX: sheetSwipeRightDrift(translateX.get()) },
       {
         // Lift while the sheet is on screen — including during its exit,
         // so the animation absorbs the keyboard offset instead of snapping.
-        translateY: translate.get() - (translate.get() < windowHeight ? keyboardHeight.get() : 0),
+        // A rightward swipe adds its sink on top of the resting place.
+        translateY:
+          translate.get() -
+          (translate.get() < windowHeight ? keyboardHeight.get() : 0) +
+          sheetSwipeRightSink(translateX.get(), windowWidth, windowHeight),
       },
+      { scale: sheetSwipeRightScale(translateX.get(), windowWidth) },
     ],
   }));
 
