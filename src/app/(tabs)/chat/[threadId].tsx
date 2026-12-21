@@ -53,7 +53,6 @@ import Markdown from 'react-native-markdown-display';
 import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
 import { useTabBarFootprint } from '@/platform/tab-bar';
 import { ChatInput, type ChatInputHandle } from '@/components/ChatInput';
-import { AgentAvatar } from '@/components/AgentAvatar';
 import { MainChatAvatar, type AvatarExpert } from '@/components/MainChatAvatar';
 import { MainChatHeader } from '@/components/MainChatHeader';
 import { MainChatTaskStatus } from '@/components/MainChatTaskStatus';
@@ -4790,7 +4789,7 @@ function ThreadScreenInner({
               }，${strings.mainChat.openThread}`}
               testID={`main-chat-route-${item.agentId}`}
               hitSlop={{ top: 6, bottom: 6, left: 8, right: 8 }}
-              style={[styles.routeRow, { backgroundColor: tokens.overlaySubtle }]}
+              style={styles.routeRow}
               onLongPress={() => showRouteExplanation(item.entryId)}
               accessibilityHint={strings.mainChat.adjustHint}
               onPress={() => {
@@ -4798,14 +4797,6 @@ function ThreadScreenInner({
                 openRouteAdjust(item.entryId);
               }}
             >
-              <AgentAvatar
-                name={item.agentName}
-                iconName={item.iconName ?? null}
-                iconUrl={item.iconUrl ?? null}
-                color={item.color ?? null}
-                size={18}
-                fallbackTextSecondary={tokens.textSecondary}
-              />
               <Text style={[styles.routeText, { color: tokens.textTertiary }]} numberOfLines={2}>
                 {(item.correction ? strings.mainChat.correctionChip : '') +
                   strings.mainChat.routedTo(item.agentName, item.threadTitle, item.reused) +
@@ -4899,23 +4890,17 @@ function ThreadScreenInner({
                     hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
                     style={[
                       styles.routeFeedbackButton,
-                      selected
-                        ? { backgroundColor: tone, borderColor: tone }
-                        : { backgroundColor: soft, borderColor: tone, opacity: faded ? 0.45 : 1 },
+                      selected ? { backgroundColor: soft } : { opacity: faded ? 0.45 : 1 },
                     ]}
                     onPress={() => setEntryRouteFeedback(entry, side, Date.now())}
                   >
-                    <Icon
-                      size={13}
-                      strokeWidth={selected ? 3 : 2.5}
-                      color={selected ? tokens.textInverse : tone}
-                    />
+                    <Icon size={13} strokeWidth={selected ? 3 : 2.5} color={tone} />
                     <Text
                       style={[
                         styles.routeFeedbackText,
                         selected
-                          ? { color: tokens.textInverse, fontWeight: '700' }
-                          : { color: tokens.textPrimary },
+                          ? { color: tone, fontWeight: '700' }
+                          : { color: tokens.textTertiary },
                       ]}
                     >
                       {label}
@@ -4936,7 +4921,7 @@ function ThreadScreenInner({
                 accessibilityLabel={strings.mainChat.noExpertFits(suggestion.name)}
                 testID="main-chat-create-expert"
                 hitSlop={{ top: 6, bottom: 6, left: 8, right: 8 }}
-                style={[styles.routeRow, { backgroundColor: tokens.overlaySubtle }]}
+                style={styles.routeRow}
                 onPress={() => {
                   Alert.alert(
                     strings.mainChat.createExpert,
@@ -5038,9 +5023,6 @@ function ThreadScreenInner({
             id={item.id}
             speaker={routedFrom?.kind === 'route' ? routedFrom.agentName : speakerName}
             expertName={mainChat && routedFrom ? routedFrom.agentName : null}
-            expertIconName={mainChat && routedFrom ? (routedFrom.iconName ?? null) : null}
-            expertIconUrl={mainChat && routedFrom ? (routedFrom.iconUrl ?? null) : null}
-            expertColor={mainChat && routedFrom ? (routedFrom.color ?? null) : null}
             text={item.text}
             files={item.files}
             agentId={routedFrom?.kind === 'route' ? routedFrom.agentId : agentId}
@@ -5992,9 +5974,6 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   onRegenerate,
   speaker,
   expertName,
-  expertIconName,
-  expertIconUrl,
-  expertColor,
   onMenu,
   readAloud,
   readAloudPhase,
@@ -6026,9 +6005,6 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   /** Main chat: the expert who produced this answer, shown visibly.
    * Primitive props only — an object literal here breaks memo. */
   expertName?: string | null;
-  expertIconName?: string | null;
-  expertIconUrl?: string | null;
-  expertColor?: string | null;
   /** Long press on a finished reply: Copy, Share and, where allowed, Regenerate and Branch. */
   onMenu: (target: MessageMenuTarget) => void;
   /** Starts or stops reading a reply aloud; absent when the server has no TTS. */
@@ -6081,22 +6057,14 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
         ? strings.readAloud.stop
         : strings.readAloud.play;
 
-  // Main chat (alpha.51 classification): the expert reply is a neutral
-  // left bubble headed by the expert's avatar + name — mirror of the
-  // user's accent right bubble. Plain expert chats keep full-width prose.
+  // Main chat (alpha.53, Muse-style): one message stream — the expert
+  // reply is plain full-width prose like a normal assistant reply, with
+  // only a small weak expert-name label above it. No bubble, no avatar.
   const body = (
     <>
       {expertName ? (
         <View style={styles.expertLabelRow} testID="main-chat-answer-expert">
-          <AgentAvatar
-            name={expertName}
-            iconName={expertIconName ?? null}
-            iconUrl={expertIconUrl ?? null}
-            color={expertColor ?? null}
-            size={20}
-            fallbackTextSecondary={t.textSecondary}
-          />
-          <Text style={[styles.expertLabelText, { color: t.textPrimary }]} numberOfLines={1}>
+          <Text style={[styles.expertLabelText, { color: t.textTertiary }]} numberOfLines={1}>
             {expertName}
           </Text>
         </View>
@@ -6152,19 +6120,7 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   return (
     <View style={styles.assistantBlock}>
       <SpeakerLabel label={speaker} header />
-      {expertName ? (
-        <View
-          testID="main-chat-expert-bubble"
-          style={[
-            styles.expertBubble,
-            { backgroundColor: t.surface, borderColor: t.borderSubtle },
-          ]}
-        >
-          {body}
-        </View>
-      ) : (
-        body
-      )}
+      {body}
       {showActions ? (
         <View style={styles.replyActions}>
           <IconButton
@@ -6242,9 +6198,9 @@ const ErrorTurnItem = memo(function ErrorTurnItem({
 }) {
   const { tokens } = useTheme();
   return (
-    <View style={[styles.errorCard, { backgroundColor: tokens.dangerSoft }]}>
+    <View style={styles.errorCard}>
       <CircleX size={14} strokeWidth={2.5} color={tokens.danger} />
-      <Text style={[styles.errorText, { color: tokens.textSecondary }]}>{text}</Text>
+      <Text style={[styles.errorText, { color: tokens.textTertiary }]}>{text}</Text>
       {retryText !== undefined ? (
         <PressableScale
           accessibilityRole="button"
@@ -6737,37 +6693,33 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     marginVertical: 2,
   },
-  // Fork extension (alpha.38): small visual pill in step with the route
-  // label; hitSlop restores the 44pt touch target.
+  // alpha.53: plain text action, no pill; hitSlop restores the touch
+  // target and a soft tint alone marks the selected verdict.
   routeFeedbackButton: {
     minHeight: 28,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
-    borderRadius: 14,
+    borderRadius: 8,
     ...continuousCorners,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'transparent',
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
   },
   routeFeedbackText: {
-    ...typeScale.footnote,
+    ...typeScale.caption1,
     fontWeight: '600',
   },
-  // Function hint (alpha.51): centered weak strip, never a bubble — the
-  // user/expert bubbles are the only message-shaped things on screen.
+  // Function hint (alpha.53): centered small weak text, no capsule —
+  // just a quiet line in the stream; hitSlop keeps it tappable.
   routeRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
     alignSelf: 'center',
-    minHeight: 32,
-    borderRadius: 16,
-    ...continuousCorners,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    marginVertical: 4,
+    minHeight: 28,
+    paddingHorizontal: 4,
+    paddingVertical: 3,
+    marginVertical: 2,
     maxWidth: '92%',
   },
   routeText: {
@@ -6791,27 +6743,14 @@ const styles = StyleSheet.create({
   assistantBlock: {
     alignSelf: 'stretch',
   },
-  expertBubble: {
-    alignSelf: 'flex-start',
-    maxWidth: '92%',
-    borderTopLeftRadius: radius.bubble,
-    borderTopRightRadius: radius.bubble,
-    borderBottomLeftRadius: radius.bubbleTail,
-    borderBottomRightRadius: radius.bubble,
-    ...continuousCorners,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
   expertLabelRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    marginBottom: 6,
+    marginBottom: 3,
   },
   expertLabelText: {
-    ...typeScale.footnote,
-    fontWeight: '600',
+    ...typeScale.caption1,
+    fontWeight: '500',
     flexShrink: 1,
   },
   // The copy glyph sits on the message's leading edge, pulled left by half its
@@ -6826,18 +6765,16 @@ const styles = StyleSheet.create({
   inputWrap: { paddingHorizontal: layout.screenMargin },
   planReady: { paddingBottom: 8 },
   hitlSubmitting: { ...typeScale.footnote, paddingVertical: 6 },
-  // System hint (alpha.51): centered weak strip with a danger tint,
-  // visually below both bubbles; retry stays a tappable text action.
+  // System hint (alpha.53): centered small weak text with a tiny icon,
+  // no colour block; retry stays a tappable text action.
   errorCard: {
     alignSelf: 'center',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    marginVertical: 4,
-    borderRadius: 16,
-    ...continuousCorners,
+    gap: 5,
+    paddingHorizontal: 4,
+    paddingVertical: 3,
+    marginVertical: 2,
     maxWidth: '92%',
   },
   errorText: { ...typeScale.caption1, flexShrink: 1, textAlign: 'center' },
