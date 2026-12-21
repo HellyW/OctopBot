@@ -42,6 +42,7 @@ import { RemoteImage } from '@/platform/remote-image';
 import { EASE_OUT, continuousCorners, layout, motion, radius, typeScale, useTokens } from '@/theme';
 import { SYSTEM_CHROME } from '@/platform/system-chrome';
 import { composerMaxHeight } from '@/utils/composer-metrics';
+import { composerTrailingControls } from '@/core/composer-trailing';
 
 export interface ChatInputHandle {
   draft: () => string;
@@ -71,9 +72,9 @@ interface ChatInputProps {
   /** A stop is in flight: stop shows a busy spinner and ignores further taps. */
   stopping?: boolean;
   /**
-   * A reply is running. The field stays editable and send still sends (the
-   * screen queues the draft). Stop takes the trailing slot while the field
-   * is empty and sits beside send once something is typed.
+   * A reply is running. The field stays editable, dictation stays
+   * available and send still sends (the screen queues the draft); stop
+   * sits beside mic/send instead of replacing them.
    */
   streaming?: boolean;
   /** When false the send glyph is dimmed; the field still accepts text. */
@@ -415,67 +416,61 @@ export function ChatInput({
 
   const swapEntering = reduceMotion ? undefined : SWAP_IN;
 
-  const trailing = (() => {
-    if (streaming && !composing) {
-      return (
-        <Animated.View key="stop" entering={swapEntering}>
-          <IconButton
-            label={stopping ? strings.a11y.stopping : strings.a11y.stop}
-            testID="composer-stop"
-            size={GLYPH_FRAME}
-            disabled={stopping}
-            busy={stopping}
-            onPress={stop}
-          >
-            <View style={[styles.sendDisc, { backgroundColor: t.textPrimary }]}>
-              {stopping ? (
-                <ActivityIndicator size="small" color={t.textInverse} />
-              ) : (
-                <StopGlyph color={t.textInverse} />
-              )}
-            </View>
-          </IconButton>
-        </Animated.View>
-      );
-    }
-    if (voice.busy) {
-      return (
-        <Animated.View key="mic-active" entering={swapEntering}>
-          <IconButton
-            label={voice.recording ? strings.a11y.stopVoice : strings.a11y.voice}
-            testID="composer-voice"
-            size={GLYPH_FRAME}
-            busy={voice.transcribing}
-            onPress={onMic}
-          >
-            <View style={[styles.sendDisc, { backgroundColor: t.danger }]}>
-              <Mic size={16} color={t.textInverse} />
-            </View>
-          </IconButton>
-        </Animated.View>
-      );
-    }
-    if (composing) {
-      return (
-        <Animated.View key="send" entering={swapEntering} style={styles.trailingPair}>
-          {streaming ? (
-            <IconButton
-              label={stopping ? strings.a11y.stopping : strings.a11y.stop}
-              testID="composer-stop"
-              size={GLYPH_FRAME}
-              disabled={stopping}
-              busy={stopping}
-              onPress={stop}
-            >
-              <View style={[styles.sendDisc, { backgroundColor: t.fill }]}>
-                {stopping ? (
-                  <ActivityIndicator size="small" color={t.textPrimary} />
-                ) : (
-                  <StopGlyph color={t.textPrimary} />
-                )}
-              </View>
-            </IconButton>
-          ) : null}
+  // Fork (alpha.68): stop, mic and send coexist while a task runs, so a
+  // dictated supplement can be sent without stopping the running task.
+  const controls = composerTrailingControls({
+    streaming,
+    composing,
+    voiceBusy: voice.busy,
+    voiceSupported: voice.supported,
+    hasVoiceMode: !!onVoiceMode,
+  });
+  const stopButton = (filled: boolean) => (
+    <IconButton
+      label={stopping ? strings.a11y.stopping : strings.a11y.stop}
+      testID="composer-stop"
+      size={GLYPH_FRAME}
+      disabled={stopping}
+      busy={stopping}
+      onPress={stop}
+    >
+      <View style={[styles.sendDisc, { backgroundColor: filled ? t.textPrimary : t.fill }]}>
+        {stopping ? (
+          <ActivityIndicator size="small" color={filled ? t.textInverse : t.textPrimary} />
+        ) : (
+          <StopGlyph color={filled ? t.textInverse : t.textPrimary} />
+        )}
+      </View>
+    </IconButton>
+  );
+  const micButton = voice.busy ? (
+    <IconButton
+      label={voice.recording ? strings.a11y.stopVoice : strings.a11y.voice}
+      testID="composer-voice"
+      size={GLYPH_FRAME}
+      busy={voice.transcribing}
+      onPress={onMic}
+    >
+      <View style={[styles.sendDisc, { backgroundColor: t.danger }]}>
+        <Mic size={16} color={t.textInverse} />
+      </View>
+    </IconButton>
+  ) : (
+    <IconButton
+      label={strings.a11y.voice}
+      testID="composer-voice"
+      size={GLYPH_FRAME}
+      onPress={onMic}
+    >
+      <Mic size={22} color={t.textSecondary} />
+    </IconButton>
+  );
+  const trailing =
+    controls.stop || controls.mic || controls.send || controls.voiceMode ? (
+      <Animated.View key="trailing" entering={swapEntering} style={styles.trailingPair}>
+        {controls.mic ? micButton : null}
+        {controls.stop ? stopButton(!controls.send && !voice.busy) : null}
+        {controls.send ? (
           <IconButton
             label={strings.a11y.send}
             testID="composer-send"
@@ -486,30 +481,17 @@ export function ChatInput({
             <View
               style={[
                 styles.sendDisc,
-                { backgroundColor: t.accent, opacity: canSend && attachmentsReady ? 1 : 0.4 },
+                {
+                  backgroundColor: t.accent,
+                  opacity: canSend && attachmentsReady ? 1 : 0.4,
+                },
               ]}
             >
               <SendGlyph color={t.textInverse} />
             </View>
           </IconButton>
-        </Animated.View>
-      );
-    }
-    if (!voice.supported) {
-      return null;
-    }
-    return (
-      <Animated.View key="mic" entering={swapEntering} style={styles.trailingPair}>
-        <IconButton
-          label={strings.a11y.voice}
-          testID="composer-voice"
-          size={GLYPH_FRAME}
-          onPress={onMic}
-        >
-          <Mic size={22} color={t.textSecondary} />
-        </IconButton>
-        {/* Voice mode is the one filled disc, after the mic. */}
-        {onVoiceMode ? (
+        ) : null}
+        {controls.voiceMode && onVoiceMode ? (
           <IconButton
             label={strings.voiceMode.open}
             testID="composer-voice-mode"
@@ -525,8 +507,7 @@ export function ChatInput({
           </IconButton>
         ) : null}
       </Animated.View>
-    );
-  })();
+    ) : null;
 
   return (
     <GlassSurface
