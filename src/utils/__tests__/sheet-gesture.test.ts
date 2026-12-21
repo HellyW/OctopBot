@@ -1,13 +1,12 @@
 import {
   SHEET_SWIPE_RIGHT_DISTANCE,
   SHEET_SWIPE_RIGHT_VELOCITY,
-  sheetSwipeRightDrift,
   sheetSwipeRightFullDistance,
   sheetSwipeRightOffset,
   sheetSwipeRightOpacity,
   sheetSwipeRightProgress,
-  sheetSwipeRightScale,
   sheetSwipeRightSink,
+  sheetSwipeRightTransform,
   shouldDismissSheetRight,
 } from '@/utils/sheet-gesture';
 
@@ -66,17 +65,18 @@ describe('rightward sink', () => {
     expect(sheetSwipeRightSink(0, width, height)).toBe(0);
   });
 
-  it('drifts right damped instead of sliding with the finger', () => {
-    expect(sheetSwipeRightDrift(100)).toBeGreaterThan(0);
-    expect(sheetSwipeRightDrift(100)).toBeLessThan(100);
-    expect(sheetSwipeRightDrift(-100)).toBe(0);
+  it('never moves horizontally: translateX is 0 at every drag distance', () => {
+    for (const drag of [-100, 0, 24, SHEET_SWIPE_RIGHT_DISTANCE, 160, width, width * 2]) {
+      expect(sheetSwipeRightTransform(drag, width, height).translateX).toBe(0);
+    }
+    const mid = sheetSwipeRightTransform(160, width, height);
+    expect(mid.translateY).toBeGreaterThan(0);
+    expect(mid.opacity).toBeLessThan(1);
   });
 
-  it('fades and shrinks slightly as it sinks, gone at full progress', () => {
+  it('fades as it sinks, gone at full progress', () => {
     expect(sheetSwipeRightOpacity(0, width)).toBe(1);
     expect(sheetSwipeRightOpacity(SHEET_SWIPE_RIGHT_DISTANCE, width)).toBeGreaterThan(0.8);
     expect(sheetSwipeRightOpacity(sheetSwipeRightFullDistance(width), width)).toBe(0);
-    expect(sheetSwipeRightScale(0, width)).toBe(1);
-    expect(sheetSwipeRightScale(sheetSwipeRightFullDistance(width), width)).toBeLessThan(1);
   });
 });

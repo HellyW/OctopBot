@@ -25,13 +25,10 @@ import { haptics } from '@/platform/haptics';
 import { useKeyboardHeight, useKeyboardState } from '@/platform/keyboard';
 import { EASE_SHEET, continuousCorners, motion, radius, typeScale, useTokens } from '@/theme';
 import {
-  sheetSwipeRightDrift,
   sheetSwipeRightFullDistance,
   sheetSwipeRightOffset,
-  sheetSwipeRightOpacity,
   sheetSwipeRightProgress,
-  sheetSwipeRightScale,
-  sheetSwipeRightSink,
+  sheetSwipeRightTransform,
   shouldDismissSheetRight,
 } from '@/utils/sheet-gesture';
 
@@ -269,7 +266,7 @@ export function BottomSheet({
   // Rightward dismiss (opt-in): claims only clearly horizontal movement
   // (activeOffsetX + failOffsetY), so the list inside keeps vertical
   // scrolling and row taps are untouched. The drag drives one progress
-  // value (translateX); drift, sink, fade and shrink all derive from it
+  // value (translateX); sink and fade derive from it
   // in sheetStyle, so the sheet sinks as the finger moves right and the
   // same motion reverses on settle-back or runs to completion on dismiss.
   const settleRight = (velocityX: number) => {
@@ -339,22 +336,26 @@ export function BottomSheet({
       ),
     ),
   }));
-  const sheetStyle = useAnimatedStyle(() => ({
-    opacity: sheetSwipeRightOpacity(translateX.get(), windowWidth),
-    transform: [
-      { translateX: sheetSwipeRightDrift(translateX.get()) },
-      {
-        // Lift while the sheet is on screen — including during its exit,
-        // so the animation absorbs the keyboard offset instead of snapping.
-        // A rightward swipe adds its sink on top of the resting place.
-        translateY:
-          translate.get() -
-          (translate.get() < windowHeight ? keyboardHeight.get() : 0) +
-          sheetSwipeRightSink(translateX.get(), windowWidth, windowHeight),
-      },
-      { scale: sheetSwipeRightScale(translateX.get(), windowWidth) },
-    ],
-  }));
+  const sheetStyle = useAnimatedStyle(() => {
+    // Pure vertical sink: a rightward swipe never moves the sheet
+    // horizontally (translateX stays 0); it only sinks and fades.
+    const sink = sheetSwipeRightTransform(translateX.get(), windowWidth, windowHeight);
+    return {
+      opacity: sink.opacity,
+      transform: [
+        { translateX: sink.translateX },
+        {
+          // Lift while the sheet is on screen — including during its exit,
+          // so the animation absorbs the keyboard offset instead of snapping.
+          // A rightward swipe adds its sink on top of the resting place.
+          translateY:
+            translate.get() -
+            (translate.get() < windowHeight ? keyboardHeight.get() : 0) +
+            sink.translateY,
+        },
+      ],
+    };
+  });
 
   if (!mounted) {
     return null;

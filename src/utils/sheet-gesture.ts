@@ -21,18 +21,16 @@ export function shouldDismissSheetRight(translationX: number, velocityX: number)
 }
 
 /**
- * Rightward swipe dismissal is a sink, not a slide: the finger drags right,
- * the sheet drifts only a little that way while sinking below its resting
- * place and fading, so releasing past the threshold lets it keep sinking
- * off the bottom instead of shooting sideways. All of it derives from one
- * progress value, so settling back reverses the same motion smoothly.
+ * Rightward swipe dismissal is a pure vertical sink: the finger drags
+ * right, but the sheet does not move horizontally at all (translateX
+ * stays 0) — it only sinks below its resting place and fades, so
+ * releasing past the threshold lets it keep sinking off the bottom.
+ * All of it derives from one progress value, so settling back reverses
+ * the same motion smoothly.
  */
 
 /** Fraction of the window width a rightward drag spans to reach full sink. */
 export const SHEET_SWIPE_RIGHT_SPAN = 0.6;
-
-/** How far the sheet drifts right per point of finger travel. */
-const DRIFT_RATIO = 0.38;
 
 /** Dismissal progress 0..1 for a rightward drag. */
 export function sheetSwipeRightProgress(translationX: number, windowWidth: number): number {
@@ -45,12 +43,6 @@ export function sheetSwipeRightProgress(translationX: number, windowWidth: numbe
 export function sheetSwipeRightFullDistance(windowWidth: number): number {
   'worklet';
   return Math.max(1, windowWidth * SHEET_SWIPE_RIGHT_SPAN);
-}
-
-/** Sideways drift while sinking: follows the finger, damped. */
-export function sheetSwipeRightDrift(translationX: number): number {
-  'worklet';
-  return sheetSwipeRightOffset(translationX) * DRIFT_RATIO;
 }
 
 /**
@@ -75,8 +67,20 @@ export function sheetSwipeRightOpacity(translationX: number, windowWidth: number
   return 1 - Math.pow(progress, 2.2);
 }
 
-/** Slight shrink as the sheet sinks away. */
-export function sheetSwipeRightScale(translationX: number, windowWidth: number): number {
+/**
+ * The sheet's transform while sinking: horizontal position never changes
+ * (translateX is always 0, however far the finger drags right); only the
+ * vertical sink and the fade respond to the drag.
+ */
+export function sheetSwipeRightTransform(
+  translationX: number,
+  windowWidth: number,
+  windowHeight: number,
+): { translateX: number; translateY: number; opacity: number } {
   'worklet';
-  return 1 - sheetSwipeRightProgress(translationX, windowWidth) * 0.03;
+  return {
+    translateX: 0,
+    translateY: sheetSwipeRightSink(translationX, windowWidth, windowHeight),
+    opacity: sheetSwipeRightOpacity(translationX, windowWidth),
+  };
 }
