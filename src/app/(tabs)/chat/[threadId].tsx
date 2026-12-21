@@ -6396,9 +6396,10 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
         ? strings.readAloud.stop
         : strings.readAloud.play;
 
-  // Main chat (alpha.53, Muse-style): one message stream — the expert
-  // reply is plain full-width prose like a normal assistant reply, with
-  // only a small weak expert-name label above it. No bubble, no avatar.
+  // Main chat: one Muse-style message stream — the expert reply is a
+  // left bubble with a small expert-name label; the user bubble sits
+  // right and system hints stay centered weak text. Expert threads
+  // (no expertName) keep plain full-width prose.
   const body = (
     <>
       {expertName ? (
@@ -6459,7 +6460,16 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   return (
     <View style={styles.assistantBlock}>
       <SpeakerLabel label={speaker} header />
-      {body}
+      {expertName ? (
+        <View
+          style={[styles.expertBubble, { backgroundColor: t.fill }]}
+          testID="main-chat-answer-bubble"
+        >
+          {body}
+        </View>
+      ) : (
+        body
+      )}
       {showActions ? (
         <View style={styles.replyActions}>
           <IconButton
@@ -7062,6 +7072,17 @@ const styles = StyleSheet.create({
   aiCaption: { ...typeScale.caption2, textAlign: 'center', paddingTop: 2 },
   assistantBlock: {
     alignSelf: 'stretch',
+  },
+  expertBubble: {
+    alignSelf: 'flex-start',
+    maxWidth: '92%',
+    borderTopLeftRadius: radius.bubble,
+    borderTopRightRadius: radius.bubble,
+    borderBottomRightRadius: radius.bubble,
+    borderBottomLeftRadius: radius.bubbleTail,
+    ...continuousCorners,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
   },
   expertLabelRow: {
     flexDirection: 'row',
