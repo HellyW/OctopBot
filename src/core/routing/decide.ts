@@ -77,6 +77,7 @@ import {
 import {
   applyLeaveContextSelfCheck,
   contextPriorityTarget,
+  contextTextForScoring,
   hasExplicitNewTopicMarker,
   mostSimilarContext,
   type PreviousRouteContext,
@@ -217,6 +218,7 @@ function avoidUnnecessaryDefault(
     return decision;
   }
   const onRoster = (agentId: string) => roster.some(row => row.agentId === agentId);
+  const contextText = contextTextForScoring(input.contextSegments);
   // 1. Lesson: the user's own prior verdict, even below the decisive
   // bar, outranks a context-free default.
   if (input.lessons?.length) {
@@ -286,7 +288,8 @@ function avoidUnnecessaryDefault(
         (classifierPick.threadConfidence ?? classifierPick.confidence ?? 0) >= 0.85
           ? classifierPick.threadId
           : expert
-            ? (pickSimilarThread(message, expert.threads)?.threadId ?? null)
+            ? (pickSimilarThread(message, expert.threads, undefined, undefined, contextText)
+                ?.threadId ?? null)
             : null,
       reason: classifierPick.reason ?? decision.reason ?? null,
       confidence: classifierPick.confidence ?? decision.confidence ?? null,
@@ -299,7 +302,10 @@ function avoidUnnecessaryDefault(
     const expert = roster.find(row => row.agentId === best.agentId);
     return {
       agentId: best.agentId,
-      threadId: expert ? (pickSimilarThread(message, expert.threads)?.threadId ?? null) : null,
+      threadId: expert
+        ? (pickSimilarThread(message, expert.threads, undefined, undefined, contextText)
+            ?.threadId ?? null)
+        : null,
       reason: `按话题归属，交给${best.name}`,
       confidence: decision.confidence ?? null,
       suggestedExpert: null,
@@ -316,7 +322,9 @@ function avoidUnnecessaryDefault(
   if (capable) {
     return {
       agentId: capable.row.agentId,
-      threadId: pickSimilarThread(message, capable.row.threads)?.threadId ?? null,
+      threadId:
+        pickSimilarThread(message, capable.row.threads, undefined, undefined, contextText)
+          ?.threadId ?? null,
       reason: `按能力归属，交给${capable.row.name}`,
       confidence: decision.confidence ?? null,
       suggestedExpert: null,
@@ -328,6 +336,7 @@ function avoidUnnecessaryDefault(
 
 export function decideRoute(input: DecideRouteInput): DecideRouteResult {
   const { message, defaultAgentId } = input;
+  const contextText = contextTextForScoring(input.contextSegments);
   const roster = input.candidates.filter(
     row => row.agentId !== input.classifierAgentId && !isClassifierExpertName(row.name),
   );
@@ -423,6 +432,7 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
       message,
       roster.filter(row => row.agentId === defaultAgentId),
       defaultAgentId,
+      contextText,
     );
   } else if (contextClaim?.relation === 'followup') {
     // Context priority (alpha.40): a follow-up / continuation action
@@ -446,6 +456,7 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
       // are demoted inside the cascade, proven ones lean in.
       performanceWeights: performanceWeights(input.feedbackStats),
       thresholds: input.cascadeThresholds ?? null,
+      contextText,
     });
     if (decision) method = 'cascade';
     decision ??= input.semanticDecision ?? null;
@@ -464,11 +475,17 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
       }
       method = 'classifier';
       decision = input.classifierDecision
-        ? applyRouterConfidenceGate(input.classifierDecision, roster, message, defaultAgentId)
+        ? applyRouterConfidenceGate(
+            input.classifierDecision,
+            roster,
+            message,
+            defaultAgentId,
+            contextText,
+          )
         : null;
     }
   }
-  decision ??= heuristicRoute(message, roster, defaultAgentId);
+  decision ??= heuristicRoute(message, roster, defaultAgentId, contextText);
 
   // Context priority + pre-assignment self-check (alpha.40/41): a
   // related message stays with its context expert unless leaving is
@@ -532,7 +549,10 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
       loadNote = `${winnerExpert?.name ?? '原专家'}正忙，改由空闲的${alternative.name}处理`;
       finalDecision = {
         agentId: alternative.agentId,
-        threadId: expert ? (pickSimilarThread(message, expert.threads)?.threadId ?? null) : null,
+        threadId: expert
+          ? (pickSimilarThread(message, expert.threads, undefined, undefined, contextText)
+              ?.threadId ?? null)
+          : null,
         reason: loadNote,
         confidence: finalDecision.confidence ?? null,
         suggestedExpert: null,
@@ -620,12 +640,16 @@ export function applyRouteChoicePick(
   pickedAgentId: string,
   message: string,
   candidates: readonly RouteCandidateExpert[],
+  contextText = '',
 ): MainChatRouteDecision {
   if (pickedAgentId === decision.agentId) return decision;
   const candidate = candidates.find(row => row.agentId === pickedAgentId);
   return {
     agentId: pickedAgentId,
-    threadId: candidate ? (pickSimilarThread(message, candidate.threads)?.threadId ?? null) : null,
+    threadId: candidate
+      ? (pickSimilarThread(message, candidate.threads, undefined, undefined, contextText)
+          ?.threadId ?? null)
+      : null,
     reason: null,
     suggestedExpert: null,
     confidence: decision.confidence ?? null,

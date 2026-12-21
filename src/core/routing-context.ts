@@ -376,6 +376,29 @@ export function isContinuationMessage(message: string): boolean {
  */
 export type ContextRelation = 'followup' | 'related' | 'new';
 
+/**
+ * Bounded context text for joint local scoring (alpha.52): the recent
+ * segments' titles, user asks, topic summaries and fingerprints.
+ * Local candidate/thread scoring judges context + new message
+ * together, never the new message alone.
+ */
+export function contextTextForScoring(
+  segments: readonly PreviousRouteContext[],
+  limit = 4,
+): string {
+  return segments
+    .slice(0, limit)
+    .flatMap(segment => [
+      segment.threadTitle,
+      segment.topicSummary ?? '',
+      segment.userText.slice(0, 160),
+      ...(segment.fingerprint ?? []).slice(0, 8),
+    ])
+    .filter(Boolean)
+    .join(' ')
+    .slice(0, 1200);
+}
+
 export function contextRelation(
   message: string,
   previous: PreviousRouteContext | null,

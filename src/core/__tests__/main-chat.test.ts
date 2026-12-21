@@ -63,7 +63,7 @@ describe('buildRouterPrompt', () => {
     expect(prompt).toContain('thr_code1');
     expect(prompt).toContain('登录页又崩了');
     expect(prompt).toContain('最近的主聊上下文');
-    expect(prompt).toContain('{"agent_id"');
+    expect(prompt).toContain('{"topic"');
   });
 });
 
@@ -83,6 +83,7 @@ describe('parseRouterDecision', () => {
       threadConfidence: null,
       evidence: null,
       leaveContextReason: null,
+      topic: null,
       source: 'router',
     });
   });
@@ -97,6 +98,7 @@ describe('parseRouterDecision', () => {
       threadConfidence: null,
       evidence: null,
       leaveContextReason: null,
+      topic: null,
       source: 'router',
     });
   });
@@ -224,6 +226,7 @@ describe('hardening', () => {
       threadConfidence: null,
       evidence: null,
       leaveContextReason: null,
+      topic: null,
       source: 'router',
     });
   });
@@ -1028,10 +1031,18 @@ describe('strict routing (宁可兜底不要错分)', () => {
 describe('parallel completion order (alpha.45)', () => {
   it('answers return in completion order, labelled with their expert', () => {
     const first = {
-      ...entry('a'), at: 100, assistantText: '甲的答案', agentName: '专家甲', completedAt: 400,
+      ...entry('a'),
+      at: 100,
+      assistantText: '甲的答案',
+      agentName: '专家甲',
+      completedAt: 400,
     };
     const second = {
-      ...entry('b'), at: 200, assistantText: '乙的答案', agentName: '专家乙', completedAt: 300,
+      ...entry('b'),
+      at: 200,
+      assistantText: '乙的答案',
+      agentName: '专家乙',
+      completedAt: 300,
     };
     const turns = mainChatEntriesToTurns([first, second]);
     const answers = turns.filter(turn => turn.kind === 'assistant');
@@ -1131,5 +1142,93 @@ describe('session reuse (alpha.51: expert strict, session layer relaxed)', () =>
       },
     ];
     expect(pickSimilarThread('openlist 挂载又掉线了', threads)?.threadId).toBe('mount');
+  });
+});
+
+describe('topic-first classification (alpha.52)', () => {
+  const roster = [
+    {
+      agentId: 'main',
+      name: '通用助手',
+      description: '日常问答',
+      threads: [],
+    },
+    {
+      agentId: 'nas',
+      name: 'NAS 管家',
+      description: '家庭服务器维护',
+      capabilities: ['存储挂载与容器巡检'],
+      threads: [
+        {
+          threadId: 'mount',
+          title: 'openlist-mount 挂载掉线',
+          description: 'fnOS OpenList 云盘挂载掉线排查，脏缓存文件导致同步卡死',
+          summary: '问：挂载又掉了；答：移走 .part 文件再重启',
+          keywords: ['openlist', '挂载', 'rclone', '缓存'],
+          lastActiveAt: Date.now(),
+        },
+        {
+          threadId: 'pool',
+          title: '群晖存储池告警',
+          description: '群晖存储池丢失，硬盘在线但卷未挂载，疑似盘位接触',
+          summary: '问：存储池没了；答：先别删池',
+          keywords: ['存储池', '硬盘', '群晖'],
+          lastActiveAt: Date.now() - 7 * 86_400_000,
+        },
+      ],
+    },
+  ];
+
+  it('prompt judges topic from context first and matches by description', () => {
+    const prompt = buildRouterPrompt('那现在好了吗', roster, ['「挂载掉了」→ NAS 管家'], 'main');
+    expect(prompt).toContain('抽象当前主题');
+    expect(prompt).toContain('description（主题描述');
+    expect(prompt).toContain('云盘挂载掉线排查');
+    expect(prompt).toContain('"topic"');
+  });
+
+  it('parses topic when present and tolerates its absence or junk', () => {
+    const withTopic = parseRouterDecision(
+      '{"topic":"OpenList 挂载掉线排查进展","agent_id":"nas","thread_id":"mount","confidence":0.9,"thread_confidence":0.9}',
+      roster,
+    );
+    expect(withTopic?.topic).toBe('OpenList 挂载掉线排查进展');
+    expect(withTopic?.threadId).toBe('mount');
+    const without = parseRouterDecision('{"agent_id":"nas","thread_id":null}', roster);
+    expect(without?.topic).toBeNull();
+    const junk = parseRouterDecision('{"topic":42,"agent_id":"nas","thread_id":null}', roster);
+    expect(junk?.agentId).toBe('nas');
+    expect(junk?.topic).toBeNull();
+  });
+
+  it('reworded follow-up returns home via description + context (local fallback)', () => {
+    // Message alone shares almost nothing with the title; description
+    // vocabulary （云盘/同步/卡死） plus context carry it back.
+    const picked = pickSimilarThread(
+      '云盘同步又卡死了',
+      roster[1].threads,
+      undefined,
+      undefined,
+      'openlist 挂载掉线 rclone 缓存',
+    );
+    expect(picked?.threadId).toBe('mount');
+    const routed = heuristicRoute(
+      '存储挂载的云盘同步又卡死了',
+      roster,
+      'main',
+      'NAS 管家 openlist 挂载掉线 rclone 缓存',
+    );
+    expect(routed.threadId).toBe('mount');
+  });
+
+  it('explicit new topic still opens fresh despite context', () => {
+    const picked = pickSimilarThread(
+      '帮我订一张明天去北京的高铁票，要靠窗座位',
+      roster[1].threads,
+      undefined,
+      undefined,
+      'openlist 挂载掉线 rclone 缓存 .part',
+    );
+    expect(picked).toBeNull();
   });
 });

@@ -1,8 +1,10 @@
 import {
+  buildThreadDescriptionPrompt,
   deriveExpertTopics,
   explainRoute,
   extractKeywords,
   parseRoutingIndex,
+  parseThreadDescriptions,
   rankIndexedExperts,
   routingCandidatesFromIndex,
   summarizeTurns,
@@ -36,6 +38,9 @@ const index: RoutingIndex = {
           pinned: false,
           hasMessages: true,
           summaryPending: false,
+          description: '',
+          descriptionForLastActiveAt: 0,
+          descriptionPending: true,
         },
       ],
     },
@@ -58,6 +63,9 @@ const index: RoutingIndex = {
           pinned: true,
           hasMessages: true,
           summaryPending: false,
+          description: '',
+          descriptionForLastActiveAt: 0,
+          descriptionPending: true,
         },
         {
           threadId: 't-nas-2',
@@ -68,6 +76,9 @@ const index: RoutingIndex = {
           pinned: false,
           hasMessages: true,
           summaryPending: false,
+          description: '',
+          descriptionForLastActiveAt: 0,
+          descriptionPending: true,
         },
       ],
     },
@@ -90,6 +101,9 @@ const index: RoutingIndex = {
           pinned: false,
           hasMessages: true,
           summaryPending: false,
+          description: '',
+          descriptionForLastActiveAt: 0,
+          descriptionPending: true,
         },
       ],
     },
@@ -223,5 +237,72 @@ describe('classifier remit evidence', () => {
     expect(nas?.recentConversationTitles).toContain('openlist-mount 挂载掉线');
     // Remit evidence only: unrelated threads stay unoffered for reuse.
     expect(nas?.threads).toEqual([]);
+  });
+});
+
+describe('thread topic descriptions (alpha.52)', () => {
+  it('builds a bounded batch prompt asking for abstract descriptions', () => {
+    const prompt = buildThreadDescriptionPrompt(index.experts[1].threads);
+    expect(prompt).toContain('t-nas-1');
+    expect(prompt).toContain('对象+事情+当前进展');
+    expect(prompt).toContain('不要摘录原文');
+  });
+
+  it('parses descriptions tolerantly, dropping unknown ids and junk', () => {
+    const parsed = parseThreadDescriptions(
+      '好的 [{"thread_id":"t-nas-1","description":"fnOS OpenList 挂载掉线排查，已定位脏 .part 缓存"},' +
+        '{"thread_id":"ghost","description":"不存在的对话描述内容"},' +
+        '{"thread_id":"t-nas-2","description":"短"},{"nope":true}]',
+      new Set(['t-nas-1', 't-nas-2']),
+    );
+    expect(parsed.get('t-nas-1')).toContain('OpenList 挂载掉线');
+    expect(parsed.has('ghost')).toBe(false);
+    expect(parsed.has('t-nas-2')).toBe(false);
+    expect(parseThreadDescriptions('不是 JSON', new Set(['t-nas-1'])).size).toBe(0);
+  });
+
+  it('pre-alpha.52 stored rows parse with description pending (fallback)', () => {
+    const legacy = JSON.parse(JSON.stringify(index)) as RoutingIndex;
+    for (const expert of legacy.experts) {
+      for (const thread of expert.threads) {
+        const row = thread as unknown as Record<string, unknown>;
+        delete row.description;
+        delete row.descriptionForLastActiveAt;
+        delete row.descriptionPending;
+      }
+    }
+    const parsed = parseRoutingIndex(legacy);
+    expect(parsed?.experts[1].threads[0].description).toBe('');
+    expect(parsed?.experts[1].threads[0].descriptionPending).toBe(true);
+    expect(parsed?.experts[1].threads[0].summary).toContain('OpenList');
+  });
+
+  it('context alone surfaces the original conversation as a candidate', () => {
+    // New message shares no words with the mount thread; the recent
+    // context does — joint scoring must offer it to the classifier.
+    const { candidates } = routingCandidatesFromIndex(
+      '那现在恢复了没有',
+      index,
+      now,
+      8,
+      [],
+      'openlist-mount 挂载掉线 rclone 缓存 .part 文件',
+    );
+    const nas = candidates.find(row => row.agentId === 'nas');
+    expect(nas?.threads.map(row => row.threadId)).toContain('t-nas-1');
+    // Without context the same message offers nothing (old behaviour).
+    const bare = routingCandidatesFromIndex('那现在恢复了没有', index, now);
+    expect(bare.candidates.find(row => row.agentId === 'nas')?.threads).toEqual([]);
+  });
+
+  it('description text carries candidate matching for reworded follow-ups', () => {
+    const withDescription = JSON.parse(JSON.stringify(index)) as RoutingIndex;
+    withDescription.experts[1].threads[0].description =
+      'fnOS OpenList 云盘挂载掉线排查，脏缓存文件导致同步卡死';
+    withDescription.experts[1].threads[0].descriptionPending = false;
+    const { candidates } = routingCandidatesFromIndex('云盘同步又卡死了', withDescription, now);
+    const nas = candidates.find(row => row.agentId === 'nas');
+    expect(nas?.threads[0].threadId).toBe('t-nas-1');
+    expect(nas?.threads[0].description).toContain('云盘挂载掉线');
   });
 });

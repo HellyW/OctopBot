@@ -307,6 +307,8 @@ export interface CascadeRouteOptions {
    * here so no stored state can widen/narrow them past safety.
    */
   thresholds?: CascadeThresholds | null;
+  /** Recent-context text for joint thread scoring (alpha.52). */
+  contextText?: string;
 }
 
 /**
@@ -643,7 +645,13 @@ export function cascadeRouteDecision(
   const best = ranked[0];
   if (!best || !passes(best, runnerScore)) return null;
 
-  const similar = pickSimilarThread(message, best.expert.threads);
+  const similar = pickSimilarThread(
+    message,
+    best.expert.threads,
+    undefined,
+    undefined,
+    options?.contextText ?? '',
+  );
   const bestThreadScore = similar
     ? best.expert.threads.reduce(
         (max, thread) => Math.max(max, threadEvidenceScore(message, thread)),

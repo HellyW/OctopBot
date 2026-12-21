@@ -43,10 +43,14 @@ import {
   ROUTING_INDEX_MAX_THREADS_PER_EXPERT,
   ROUTING_INDEX_SUMMARY_BUDGET,
   ROUTING_INDEX_VERSION,
+  THREAD_DESCRIPTION_BATCH,
+  THREAD_DESCRIPTION_BUDGET,
+  buildThreadDescriptionPrompt,
   deriveExpertTopics,
   explainRoute,
   extractKeywords,
   parseRoutingIndex,
+  parseThreadDescriptions,
   routingCandidatesFromIndex,
   summarizeTurns,
   type IndexedExpert,
@@ -55,7 +59,12 @@ import {
 } from '@/core/main-chat-index';
 // Fork extension (alpha.31): context-aware routing — the previous
 // expert, not the default, is the fallback for continuations.
-import { contextRelation, recentRouteContexts, topicSegments } from '@/core/routing-context';
+import {
+  contextRelation,
+  contextTextForScoring,
+  recentRouteContexts,
+  topicSegments,
+} from '@/core/routing-context';
 import {
   getCachedDecision,
   parseRoutingCache,
@@ -455,6 +464,16 @@ async function refreshRoutingIndex(
             threadId: row.thread_id,
             title,
             summary: unchanged ? before.summary : '',
+            // Keep the (possibly stale) abstract description across
+            // refreshes; new activity only marks it pending for the
+            // rolling background regeneration (alpha.52).
+            description: before?.description ?? '',
+            descriptionForLastActiveAt: before?.descriptionForLastActiveAt ?? 0,
+            descriptionPending:
+              row.has_messages !== false &&
+              (!before?.description ||
+                !unchanged ||
+                (before?.descriptionForLastActiveAt ?? 0) < lastActiveAt),
             keywords: unchanged ? before.keywords : extractKeywords(title),
             lastActiveAt,
             pinned: row.pinned === true,
@@ -501,8 +520,10 @@ async function refreshRoutingIndex(
           text: readableText(message.content),
         })),
       );
-      thread.keywords = extractKeywords(`${thread.title} ${thread.summary}`);
+      thread.keywords = extractKeywords(`${thread.title} ${thread.summary} ${thread.description}`);
       thread.summaryPending = false;
+      // Fresh summary = description input changed; regenerate lazily.
+      thread.descriptionPending = true;
     } catch {
       // Stays pending; a later refresh retries. Title/keywords still route.
       complete = false;
@@ -727,7 +748,10 @@ function expertProfileText(expert: IndexedExpert): string {
 }
 
 function threadProfileText(thread: IndexedThread): string {
-  return `${thread.title} ${thread.summary} ${thread.keywords.join(' ')}`.slice(0, 512);
+  return `${thread.title} ${thread.description} ${thread.summary} ${thread.keywords.join(' ')}`.slice(
+    0,
+    512,
+  );
 }
 
 /**
@@ -810,15 +834,23 @@ export function recordRoutedExchangeInIndex(
           ? `${origin}；${summary}`.slice(0, 360)
           : summary
         : existing.summary;
-      existing.keywords = extractKeywords(`${existing.title} ${existing.summary}`);
+      existing.keywords = extractKeywords(
+        `${existing.title} ${existing.summary} ${existing.description}`,
+      );
       existing.lastActiveAt = Math.max(existing.lastActiveAt, exchange.at);
       existing.hasMessages = true;
       existing.summaryPending = false;
+      // New turn: description is stale until the background rolling
+      // regeneration; the old one keeps routing meanwhile.
+      existing.descriptionPending = true;
     } else {
       expert.threads.unshift({
         threadId: exchange.threadId,
         title: exchange.threadTitle,
         summary,
+        description: '',
+        descriptionForLastActiveAt: 0,
+        descriptionPending: true,
         keywords: extractKeywords(`${exchange.threadTitle} ${summary}`),
         lastActiveAt: exchange.at,
         pinned: false,
@@ -1127,8 +1159,8 @@ async function ensureClassifierExpert(
         // tokens on every classification and can drift from the prompt.
         rolePrompt: [
           '你是「主聊路由 · 分类」，只做专家分配判断，不回答问题、不调用工具。',
-          '只输出一个 JSON 对象（agent_id/thread_id/reason/confidence/thread_confidence/evidence/no_match/suggested_expert），无解释、无寒暄、无代码块。',
-          '先上下文、先专家后会话、无合适专家先建议新建；非必要不使用默认专家，有上下文/话题/教训/能力信号绝不落默认；保守稳定，绝不瞎分配。',
+          '只输出一个 JSON 对象（topic/agent_id/thread_id/reason/confidence/thread_confidence/evidence/no_match/suggested_expert），无解释、无寒暄、无代码块。',
+          '先结合上下文抽象当前主题填 topic，再先专家后会话（会话按其 description 主题描述匹配）、无合适专家先建议新建；非必要不使用默认专家，有上下文/话题/教训/能力信号绝不落默认；保守稳定，绝不瞎分配。',
         ].join('\n'),
       }),
     );
@@ -1517,6 +1549,120 @@ export function warmColdStartRemits(
   })().catch(() => undefined);
 }
 
+const descriptionWarmInFlight = new Set<string>();
+/** Per-session attempt memo (scope:threadId:lastActiveAt) so a failing
+ * classifier is not retried on every message; next session retries. */
+const descriptionAttempts = new Set<string>();
+
+/**
+ * Abstract conversation descriptions (alpha.52, Wilson): each indexed
+ * conversation gets a one-line topic description (object + matter +
+ * current state) beyond its title, generated by the classifier expert
+ * in the background and cached in the local index. Lazy + batched +
+ * budgeted: at most THREAD_DESCRIPTION_BUDGET threads per warm run,
+ * THREAD_DESCRIPTION_BATCH per model call, pinned/recent first, one
+ * run per scope at a time, never on the send path. New turns mark a
+ * description pending (rolling update); until regeneration lands the
+ * stale description — or, before the first generation, the extractive
+ * summary — keeps routing. Any failure leaves that fallback standing.
+ */
+export function warmThreadDescriptions(
+  deps: {
+    http: HttpClient;
+    baseUrl: string;
+    scope?: string | null;
+    token: () => string | null;
+  },
+  agents: AgentSummary[],
+  index: RoutingIndex,
+  defaultAgentId: string,
+): void {
+  const scope = deps.scope ?? null;
+  if (!scope || descriptionWarmInFlight.has(scope)) return;
+  const pending = index.experts
+    .filter(expert => !isClassifierExpertName(expert.name))
+    .flatMap(expert =>
+      expert.threads
+        .filter(
+          thread =>
+            thread.hasMessages &&
+            thread.descriptionPending &&
+            !thread.summaryPending &&
+            (thread.title || thread.summary) &&
+            !descriptionAttempts.has(`${scope}:${thread.threadId}:${thread.lastActiveAt}`),
+        )
+        .map(thread => ({ expert, thread })),
+    )
+    .sort(
+      (a, b) =>
+        Number(b.thread.pinned) - Number(a.thread.pinned) ||
+        b.thread.lastActiveAt - a.thread.lastActiveAt,
+    )
+    .slice(0, THREAD_DESCRIPTION_BUDGET);
+  if (!pending.length) return;
+  descriptionWarmInFlight.add(scope);
+  void (async () => {
+    try {
+      const classifierId =
+        (await ensureClassifierExpert(deps.http, scope, agents).catch(() => null)) ??
+        defaultAgentId;
+      const threadsApi = new ThreadsApi(deps.http);
+      let changed = false;
+      for (let at = 0; at < pending.length; at += THREAD_DESCRIPTION_BATCH) {
+        const batch = pending.slice(at, at + THREAD_DESCRIPTION_BATCH);
+        for (const { thread } of batch) {
+          descriptionAttempts.add(`${scope}:${thread.threadId}:${thread.lastActiveAt}`);
+        }
+        let threadId: string | null = null;
+        try {
+          const created = await threadsApi.create(classifierId);
+          threadId = created.thread_id;
+          void threadsApi
+            .update(classifierId, threadId, { title: MAIN_CHAT_ROUTER_THREAD_TITLE })
+            .catch(() => undefined);
+          const wanted = new Set(batch.map(row => row.thread.threadId));
+          const result = await runExpertTurn({
+            baseUrl: deps.baseUrl,
+            token: deps.token,
+            agentId: classifierId,
+            threadId,
+            text: buildThreadDescriptionPrompt(batch.map(row => row.thread)),
+            turnFields: { conversation_mode: 'ask' },
+            timeoutMs: 20_000,
+            earlyFinish: text => parseThreadDescriptions(text, wanted).size >= batch.length,
+          });
+          if (result.failed || result.hitlPaused) continue;
+          const descriptions = parseThreadDescriptions(result.text, wanted);
+          for (const { thread } of batch) {
+            const description = descriptions.get(thread.threadId);
+            if (!description) continue;
+            thread.description = description;
+            thread.descriptionForLastActiveAt = thread.lastActiveAt;
+            thread.descriptionPending = false;
+            thread.keywords = extractKeywords(
+              `${thread.title} ${thread.summary} ${thread.description}`,
+            );
+            changed = true;
+          }
+        } catch {
+          // Summary fallback stands; attempt memo bounds retries.
+        } finally {
+          if (threadId) void threadsApi.removeQuietly(classifierId, threadId);
+        }
+      }
+      if (changed) {
+        indexMemory.set(scope, index);
+        const write = (indexWrites.get(scope) ?? Promise.resolve()).then(() =>
+          writeDataCache(scope, ROUTING_INDEX_KEY, index),
+        );
+        indexWrites.set(scope, write);
+      }
+    } finally {
+      descriptionWarmInFlight.delete(scope);
+    }
+  })().catch(() => undefined);
+}
+
 const routerSweeps = new Set<string>();
 
 /** Deletes leftover router threads (killed app, failed delete) off-path. */
@@ -1687,12 +1833,17 @@ export async function routeMainChatMessage(
     })),
   }));
   const lastRouted = [...input.transcript].reverse().find(entry => entry.agentId && entry.threadId);
+  // Context-joint candidate scoring (alpha.52): the original
+  // conversation of a reworded follow-up must reach the classifier's
+  // candidate list even when the new message shares no words with it.
+  const contextText = contextTextForScoring(contextSegments);
   const { candidates, ranked } = routingCandidatesFromIndex(
     input.message,
     index,
     Date.now(),
     8,
     lastRouted ? [lastRouted.threadId] : [],
+    contextText,
   );
   // Fork extension (alpha.32): the routing core decides; this layer
   // only supplies network inputs (semantic recall, classifier turn)
@@ -1711,6 +1862,9 @@ export async function routeMainChatMessage(
       )
     : null;
   warmColdStartRemits(deps, input.agents, index, input.defaultExpert.agent_id);
+  // Abstract conversation descriptions regenerate in the background
+  // (batched/budgeted); this message routes on whatever is cached.
+  warmThreadDescriptions(deps, input.agents, index, input.defaultExpert.agent_id);
   const decideInput = {
     message: input.message,
     candidates,
@@ -1745,6 +1899,7 @@ export async function routeMainChatMessage(
             candidate.threads.push({
               threadId: thread.threadId,
               title: thread.title || thread.summary.slice(0, 40),
+              description: thread.description || undefined,
               summary: thread.summary || undefined,
               keywords: thread.keywords,
               lastActiveAt: thread.lastActiveAt || undefined,
@@ -1757,7 +1912,7 @@ export async function routeMainChatMessage(
         semantic,
         candidates,
         input.defaultExpert.agent_id,
-        heuristicRoute(input.message, candidates, input.defaultExpert.agent_id),
+        heuristicRoute(input.message, candidates, input.defaultExpert.agent_id, contextText),
       );
     }
     if (semanticDecision) {
@@ -1836,13 +1991,14 @@ export async function routeMainChatMessage(
   if (deps.askRouteChoice && routed.choice) {
     const picked = await deps.askRouteChoice(routed.choice).catch(() => null);
     if (picked) {
-      decision = applyRouteChoicePick(decision, picked, input.message, candidates);
+      decision = applyRouteChoicePick(decision, picked, input.message, candidates, contextText);
     }
   }
   // Explainable label even when the classifier/heuristic gave no reason:
   // matched topic words + the conversation being continued.
   const explained =
     decision.reason ??
+    (decision.topic ? `当前主题：${decision.topic}` : null) ??
     explainRoute(ranked, decision.agentId, decision.threadId) ??
     (decision.agentId === input.defaultExpert.agent_id
       ? '未找到明确匹配的专家，默认专家兜底'
