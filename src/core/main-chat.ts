@@ -1229,11 +1229,13 @@ function buildEntryTurns(entry: MainChatEntry, push: (turn: ChatTurn) => void): 
       at: entry.completedAt ?? entry.at,
       ...(entry.attachments?.length ? { retryAttachments: entry.attachments } : {}),
     });
-  } else if (entry.assistantText) {
+  } else if (entry.assistantText.trim()) {
     // done, or waiting/running with a partial reply already recorded:
     // show exactly the text that exists. A waiting/running entry with no
     // reply yet renders as user + route chip only — never a placeholder
-    // assistant turn the expert has not produced.
+    // assistant turn the expert has not produced. Whitespace-only text
+    // (a settled turn that produced no prose) is no reply either: since
+    // alpha.71 it would draw a tall empty bubble around blank markdown.
     push({
       kind: 'assistant',
       id: `${entry.id}-a`,
@@ -1278,7 +1280,12 @@ export function mergeMainChatTurns(
         `${turn.text}\n${(turn.attachments ?? []).map(a => a.workspace_path).join(',')}`,
       );
     }
-    if (turn.kind === 'assistant') return !answerKeys.has(turn.text);
+    if (turn.kind === 'assistant') {
+      // Replay placeholders / whitespace-only answers carry no prose;
+      // keeping one draws an empty expert bubble at the transcript tail.
+      if (!turn.text.trim() && !turn.files?.length) return false;
+      return !answerKeys.has(turn.text);
+    }
     if (turn.kind === 'route')
       return !routeKeys.has(`${turn.agentId}:${turn.threadId}:${turn.at ?? ''}`);
     if (turn.kind === 'error') return !answerKeys.has(turn.text);

@@ -656,6 +656,14 @@ function ThreadScreenInner({
       requestAnimationFrame(() => setListRevealed(true));
     }
   }, []);
+  // Safety net: reveal normally rides onContentSizeChange, but a list
+  // whose content size never changes after mount (cached turns, a row
+  // collapsing to nothing) would stay opacity 0 — every message gone.
+  // Never hide the transcript longer than a beat.
+  useEffect(() => {
+    const timer = setTimeout(revealList, 800);
+    return () => clearTimeout(timer);
+  }, [revealList]);
   const endScrollSettling = useCallback(() => {
     scrollSettlingRef.current = false;
     if (scrollSettleTimerRef.current !== null) {
@@ -2477,7 +2485,12 @@ function ThreadScreenInner({
       const target = knownHeight ?? contentHeightRef.current;
       const move = animated && !reduceMotion;
       if (target > 0) {
-        scrollRef.current?.scrollToOffset({ offset: target, animated: move });
+        // Offset is the viewport's top edge: content height minus one
+        // viewport. Scrolling to the raw height (or a stale taller
+        // height after rows collapse) lands past the last message in
+        // blank space — the transcript reads as empty.
+        const offset = Math.max(0, target - viewportHeightRef.current);
+        scrollRef.current?.scrollToOffset({ offset, animated: move });
       } else {
         scrollRef.current?.scrollToEnd({ animated: move });
       }
@@ -5825,6 +5838,9 @@ function ThreadScreenInner({
               style={[styles.scroll, { opacity: listRevealed ? 1 : 0 }]}
               contentContainerStyle={[
                 styles.content,
+                // flexGrow centres the empty state; with turns present
+                // it must not stretch the last row into leftover space.
+                visibleTurns.length > 0 ? { flexGrow: 0 } : null,
                 gutters,
                 mainChat
                   ? {
@@ -6355,7 +6371,12 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   const { t: strings } = useI18n();
   const [copied, setCopied] = useState(false);
   // A citation marker the model echoed is machinery, not prose.
-  const visibleText = stripCitationMarkers(text, streaming);
+  // Blank edges are not prose: a reply padded with newlines would
+  // otherwise inflate its bubble with empty markdown paragraphs.
+  const visibleText = stripCitationMarkers(text, streaming).replace(
+    /^[\s\uFEFF]+|[\s\uFEFF]+$/g,
+    '',
+  );
   // Delivered files, plus cards for workspace paths the reply merely
   // names (no delivery tool ran). Mentioned cards wait for the finished
   // reply so a half-streamed path never flashes a broken card.
@@ -6395,6 +6416,20 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
       : readAloudPhase === 'playing'
         ? strings.readAloud.stop
         : strings.readAloud.play;
+
+  const hasContent =
+    visibleText.length > 0 ||
+    replyFiles.length > 0 ||
+    (citations?.length ?? 0) > 0 ||
+    (process !== undefined && process.tools + process.thinking > 0);
+  // No prose, files, citations or process: draw nothing. An empty
+  // placeholder (resumed/settled turn, whitespace-only reply) inside
+  // the alpha.71 bubble read as a long empty bubble on entry, with
+  // history pushed above it. Main chat already shows task status;
+  // expert threads keep the streaming cursor as their typing sign.
+  if (!hasContent && (expertName || !streaming)) {
+    return null;
+  }
 
   // Main chat: one Muse-style message stream — the expert reply is a
   // left bubble with a small expert-name label; the user bubble sits
@@ -7072,9 +7107,14 @@ const styles = StyleSheet.create({
   aiCaption: { ...typeScale.caption2, textAlign: 'center', paddingTop: 2 },
   assistantBlock: {
     alignSelf: 'stretch',
+    flexGrow: 0,
+    flexShrink: 1,
   },
   expertBubble: {
     alignSelf: 'flex-start',
+    // Height is the content's, never the list's leftover space.
+    flexGrow: 0,
+    flexShrink: 1,
     maxWidth: '92%',
     borderTopLeftRadius: radius.bubble,
     borderTopRightRadius: radius.bubble,

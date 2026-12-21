@@ -357,6 +357,20 @@ describe('in-flight entry states', () => {
     expect(turns[2]).toMatchObject({ text: '正在查…' });
   });
 
+  it('never renders a whitespace-only reply as an assistant turn (empty bubble)', () => {
+    const blank = { ...entry('blank'), assistantText: ' \n\n\n ' };
+    expect(mainChatEntriesToTurns([blank]).map(turn => turn.kind)).toEqual(['user', 'route']);
+    const merged = mergeMainChatTurns(
+      [entry('m')],
+      [
+        { kind: 'assistant', id: 'ghost', text: '  \n ' },
+        { kind: 'assistant', id: 'real', text: '另一条回复' },
+      ],
+    );
+    expect(merged.some(turn => turn.id === 'ghost')).toBe(false);
+    expect(merged.some(turn => turn.id === 'real')).toBe(true);
+  });
+
   it('keeps attachments through parse and onto the user turn', () => {
     const withFiles: MainChatEntry = {
       ...unrouted('w', 'waiting'),
