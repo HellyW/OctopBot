@@ -335,7 +335,7 @@ const ANAPHORIC_ANYWHERE =
 // Explicit topic change: the user says this is a new matter, so the
 // context pin must not claim it even when it is short.
 const NEW_TOPIC_MARKER =
-  /(换个话题|换个问题|换一件事|新问题|另外问|顺便问|问个别的|问个其他|与上文无关| unrelated)/i;
+  /(换个话题|换个问题|换一件事|新问题|另外问|顺便问|问个别的|问个其他|与上文无关|先放一边|先不管|放一边| unrelated)/i;
 
 /** True when the user explicitly marks a topic change. */
 export function hasExplicitNewTopicMarker(message: string): boolean {
@@ -664,8 +664,8 @@ export function leaveContextJustification(
   message: string,
   defaultAgentId: string,
 ): string | null {
-  if (decision.agentId === defaultAgentId) return null;
   if (hasExplicitNewTopicMarker(message)) return '用户明确换了话题';
+  if (decision.agentId === defaultAgentId) return null;
   const confidence = decision.confidence ?? 0;
   if (
     confidence >= LEAVE_CONTEXT_MIN_CONFIDENCE &&
@@ -684,15 +684,47 @@ export function leaveContextJustification(
 }
 
 /**
- * Pre-assignment self-check (alpha.41, Wilson): when the classified
- * expert differs from the context expert, the classifier must answer
- * why it is leaving the context; no substantive answer, no leave —
- * the message pins back to the context expert + thread. This is
- * stricter than {@link applyContextPriority}: the old 0.92 long-
- * message escape now also needs cited evidence, while a substantive
- * leave reason at >= {@link LEAVE_CONTEXT_MIN_CONFIDENCE} may leave
- * even on a shorter message. Follow-up pins, pinned user decisions
- * and new-expert suggestions are untouched.
+ * Overturn evidence for leaving the previous thread while staying
+ * with the same expert (alpha.54): the same bar as leaving the
+ * expert, minus the default-parking ban — a same-expert new thread
+ * is a switch too and needs its own justification.
+ */
+function threadSwitchJustification(
+  decision: MainChatRouteDecision,
+  message: string,
+): string | null {
+  if (hasExplicitNewTopicMarker(message)) return '用户明确换了话题';
+  const confidence = Math.max(decision.confidence ?? 0, decision.threadConfidence ?? 0);
+  if (
+    confidence >= LEAVE_CONTEXT_MIN_CONFIDENCE &&
+    isSubstantiveLeaveReason(decision.leaveContextReason, message)
+  ) {
+    return decision.leaveContextReason?.trim() ?? null;
+  }
+  if (
+    message.trim().length > 40 &&
+    confidence >= CONTEXT_BREAK_CONFIDENCE &&
+    isSubstantiveLeaveReason(decision.evidence, message)
+  ) {
+    return decision.evidence?.trim() ?? null;
+  }
+  return null;
+}
+
+/**
+ * Continuity-first gate (alpha.54, Wilson): the default decision is
+ * the previous expert in the previous thread — assume the topic
+ * continues, and switching expert OR thread (even within the same
+ * expert) is an overturn that needs explicit evidence: a new-topic
+ * marker, a substantive leave reason at real confidence, or the
+ * long-message bar with cited evidence. No evidence, no switch —
+ * the decision pins back to the previous expert + thread, however
+ * the message was classified (a message judged unrelated to the
+ * context no longer switches for free). A message that clearly
+ * returns to an older segment continues there instead (that match
+ * is itself the evidence). Pinned user decisions, decisive lessons
+ * (filtered by the caller) and new-expert suggestions stand; a
+ * genuine new topic with clear ownership still switches.
  */
 export function applyLeaveContextSelfCheck<T extends PreviousRouteContext>(
   decision: MainChatRouteDecision,
@@ -703,19 +735,30 @@ export function applyLeaveContextSelfCheck<T extends PreviousRouteContext>(
   const contexts: readonly T[] =
     previous === null ? [] : Array.isArray(previous) ? previous : [previous];
   if (contexts.length === 0) return decision;
+  if (decision.source === 'pinned' || decision.suggestedExpert) return decision;
   const claim = contextPriorityTarget(message, contexts);
-  if (!claim) return decision;
-  const { context: target, relation } = claim;
-  if (decision.agentId === target.agentId || decision.source === 'pinned') {
-    return applyContextPriority(decision, message, contexts, defaultAgentId);
-  }
-  if (decision.suggestedExpert) return decision;
-  if (
-    relation === 'related' &&
-    leaveContextJustification(decision, message, defaultAgentId) !== null
-  ) {
+  const target = claim?.context ?? contexts[0];
+  if (decision.agentId === target.agentId && decision.threadId === target.threadId) {
     return decision;
   }
+  // A self-contained message sharing no distinctive word with the
+  // previous exchange, owned confidently with cited evidence, is
+  // itself overturn evidence （黄金多少钱一克 after NAS talk): the
+  // continuity assumption covers reworded follow-ups, not a message
+  // with a wholly new object. Any overlap at all keeps the stricter
+  // leave-reason bar.
+  const targetText = `${target.threadTitle} ${target.userText} ${target.assistantText}`;
+  const selfContainedNewObject =
+    distinctiveTokens(message).size >= 2 &&
+    matchedDistinctiveTokens(message, targetText).length === 0 &&
+    (decision.confidence ?? 0) >= LEAVE_CONTEXT_MIN_CONFIDENCE &&
+    isSubstantiveLeaveReason(decision.evidence, message);
+  const justified =
+    selfContainedNewObject ||
+    (decision.agentId === target.agentId
+      ? threadSwitchJustification(decision, message) !== null
+      : leaveContextJustification(decision, message, defaultAgentId) !== null);
+  if (justified) return decision;
   return {
     agentId: target.agentId,
     threadId: target.threadId,

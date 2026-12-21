@@ -487,10 +487,11 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
   }
   decision ??= heuristicRoute(message, roster, defaultAgentId, contextText);
 
-  // Context priority + pre-assignment self-check (alpha.40/41): a
-  // related message stays with its context expert unless leaving is
-  // justified by explicit evidence — the classifier must answer why
-  // it leaves the context, or the decision pins back.
+  // Continuity-first gate (alpha.54): the previous expert + thread
+  // is the default decision; switching either needs overturn
+  // evidence, or the decision pins back. Lessons/corrections
+  // (corrected) and naming another expert are the user's own word
+  // and overturn continuity outright.
   if (!input.hasAttachments && !corrected && !namesOtherExpert) {
     decision = applyLeaveContextSelfCheck(
       decision,
@@ -499,16 +500,23 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
       defaultAgentId,
     );
   }
+  // A decision that continues the latest segment stands as-is:
+  // default avoidance and load awareness must not re-switch it
+  // without overturn evidence of their own.
+  const latestSegment = input.contextSegments.find(segment =>
+    roster.some(row => row.agentId === segment.agentId),
+  );
+  const continuesLatest =
+    latestSegment !== undefined &&
+    decision.agentId === latestSegment.agentId &&
+    decision.threadId === latestSegment.threadId;
 
   // Default avoidance (alpha.42): audit the finished decision — a
   // default landing with any context/topic/lesson/capability signal
   // reroutes to that signal's expert. Necessary defaults stand.
-  let finalDecision: MainChatRouteDecision = avoidUnnecessaryDefault(
-    decision,
-    input,
-    roster,
-    corrected,
-  );
+  let finalDecision: MainChatRouteDecision = continuesLatest
+    ? decision
+    : avoidUnnecessaryDefault(decision, input, roster, corrected);
 
   // Load awareness (alpha.48): a busy topic winner yields to an idle
   // expert of comparable remit/capability instead of queueing behind
@@ -525,6 +533,7 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
     !finalDecision.suggestedExpert &&
     finalDecision.source !== 'followup' &&
     finalDecision.source !== 'pinned' &&
+    !continuesLatest &&
     finalDecision.agentId !== defaultAgentId
   ) {
     const winnerRow = ranked.find(row => row.agentId === finalDecision.agentId);

@@ -140,7 +140,7 @@ describe('applyContextFallback', () => {
       confidence: 0.95,
     };
     const longMessage =
-      'qBittorrent 的 missingFiles 和 OpenList 挂载校验先放一边，帮我写一首关于秋天落叶远山云雾的长诗，要押韵';
+      'qBittorrent 的 missingFiles 和 OpenList 挂载校验都懂了，帮我写一首关于秋天落叶远山云雾的长诗，要押韵';
     expect(applyContextPriority(specialist, longMessage, previous, 'default')).toBe(specialist);
     // Same message, ordinary confidence: context still wins.
     expect(
@@ -446,13 +446,62 @@ describe('leave-context self-check (alpha.41)', () => {
 
   it('long-message escape now needs cited evidence too', () => {
     const longMessage =
-      'qBittorrent 的 missingFiles 和 OpenList 挂载校验先放一边，帮我写一首关于秋天落叶远山云雾的长诗，要押韵';
+      'qBittorrent 的 missingFiles 和 OpenList 挂载校验都懂了，帮我写一首关于秋天落叶远山云雾的长诗，要押韵';
     const bare = rival({ confidence: 0.95 });
     expect(applyLeaveContextSelfCheck(bare, longMessage, previous, 'default').agentId).toBe(
       'nas-expert',
     );
     const cited = rival({ confidence: 0.95, evidence: '写一首关于秋天落叶的长诗' });
     expect(applyLeaveContextSelfCheck(cited, longMessage, previous, 'default')).toBe(cited);
+  });
+});
+
+describe('continuity-first gate (alpha.54)', () => {
+  const rival = (overrides: Partial<MainChatRouteDecision> = {}): MainChatRouteDecision => ({
+    agentId: 'poet',
+    threadId: null,
+    reason: null,
+    source: 'router',
+    confidence: 0.9,
+    ...overrides,
+  });
+
+  it('unrelated-looking message still continues without overturn evidence', () => {
+    const checked = applyLeaveContextSelfCheck(
+      rival({ confidence: 0.7 }),
+      '这个排版再优化一下',
+      previous,
+      'default',
+    );
+    expect([checked.agentId, checked.threadId]).toEqual(['nas-expert', 'thread-nas']);
+  });
+
+  it('genuine new topic switches on explicit marker or cited new object', () => {
+    const marked = rival({ agentId: 'default' });
+    expect(
+      applyLeaveContextSelfCheck(marked, '换个话题，今天天气怎么样', previous, 'default'),
+    ).toBe(marked);
+    const cited = rival({ evidence: '黄金多少钱一克' });
+    expect(applyLeaveContextSelfCheck(cited, '黄金多少钱一克', previous, 'default')).toBe(cited);
+  });
+
+  it('same expert new thread needs overturn evidence too', () => {
+    const fresh = rival({ agentId: 'nas-expert', threadId: null });
+    const pinned = applyLeaveContextSelfCheck(fresh, '再看看', previous, 'default');
+    expect(pinned.threadId).toBe('thread-nas');
+    const justified = rival({
+      agentId: 'nas-expert',
+      threadId: null,
+      leaveContextReason: '新任务是给另一台群晖做存储池扩容，与挂载问题无关',
+    });
+    expect(
+      applyLeaveContextSelfCheck(justified, '另一台群晖存储池扩容怎么做', previous, 'default'),
+    ).toBe(justified);
+  });
+
+  it('pinned user decision overturns continuity outright', () => {
+    const pinned = rival({ source: 'pinned' });
+    expect(applyLeaveContextSelfCheck(pinned, '再看看', previous, 'default')).toBe(pinned);
   });
 });
 
