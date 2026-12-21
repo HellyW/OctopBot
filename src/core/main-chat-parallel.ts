@@ -109,9 +109,7 @@ export interface ParallelTaskSummary {
 }
 
 /** In-flight main-chat tasks for the capsule / task list, oldest first. */
-export function parallelTaskSummary(
-  entries: readonly MainChatEntry[],
-): ParallelTaskSummary {
+export function parallelTaskSummary(entries: readonly MainChatEntry[]): ParallelTaskSummary {
   const tasks: ParallelTaskView[] = [];
   let routing = 0;
   let waiting = 0;
@@ -150,6 +148,16 @@ export interface TaskBoardRow extends Omit<ParallelTaskView, 'status'> {
   status: MainChatEntryStatus;
   at: number;
   completedAt: number | null;
+  /**
+   * Alpha.65 queue visibility: for a task waiting on its conversation
+   * lock, its 1-based place among that conversation's waiters (send
+   * order). Null when not lock-queued. A supplement sent while the
+   * expert runs used to show a bare 等待同会话 with no sense of how
+   * many turns sat ahead of it.
+   */
+  queuePosition: number | null;
+  /** The message corrected / supplemented the previous one. */
+  correction: boolean;
 }
 
 /**
@@ -158,6 +166,17 @@ export interface TaskBoardRow extends Omit<ParallelTaskView, 'status'> {
  * newest first. The capsule itself stays minimal — no task counts.
  */
 export function taskBoardRows(entries: readonly MainChatEntry[]): TaskBoardRow[] {
+  // Per-conversation waiter order = send order (entries are append
+  // order; sort defensively by send stamp).
+  const waiterCounts = new Map<string, number>();
+  const queuePositions = new Map<string, number>();
+  for (const entry of [...entries].sort((a, b) => a.at - b.at)) {
+    if (entry.status !== 'waiting' || !entry.agentId || !entry.threadId) continue;
+    const key = threadTurnKey(entry.agentId, entry.threadId);
+    const position = (waiterCounts.get(key) ?? 0) + 1;
+    waiterCounts.set(key, position);
+    queuePositions.set(entry.id, position);
+  }
   const rows = entries.map(entry => ({
     entryId: entry.id,
     agentId: entry.agentId,
@@ -168,6 +187,8 @@ export function taskBoardRows(entries: readonly MainChatEntry[]): TaskBoardRow[]
     userText: entry.userText,
     at: entry.at,
     completedAt: entry.completedAt ?? null,
+    queuePosition: queuePositions.get(entry.id) ?? null,
+    correction: entry.correction === true,
   }));
   const inFlight = rows
     .filter(row => row.status === 'routing' || row.status === 'waiting' || row.status === 'running')

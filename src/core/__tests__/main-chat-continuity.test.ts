@@ -1,6 +1,9 @@
 import {
+  BURST_MAX_FOLDS,
   decideBurst,
   followUpKind,
+  looksLikeCompleteMessage,
+  mergeBurstText,
   SendOrderGate,
 } from '../main-chat-continuity';
 
@@ -49,7 +52,12 @@ describe('decideBurst', () => {
     );
     // Burst fragment: short continuation seconds after the first send.
     expect(
-      decideBurst({ text: '明天的', hasAttachments: false, prevPhase: 'routing', msSincePrevSend: 2_000 }),
+      decideBurst({
+        text: '明天的',
+        hasAttachments: false,
+        prevPhase: 'routing',
+        msSincePrevSend: 2_000,
+      }),
     ).toEqual({ action: 'fold', kind: 'fragment' });
   });
 
@@ -68,15 +76,23 @@ describe('decideBurst', () => {
     expect(decideBurst({ ...base, text: longTask, prevPhase: 'running' }).action).toBe('dispatch');
     // A short message long after the previous send is a new thought.
     expect(
-      decideBurst({ text: '好的', hasAttachments: false, prevPhase: 'running', msSincePrevSend: 60_000 })
-        .action,
+      decideBurst({
+        text: '好的',
+        hasAttachments: false,
+        prevPhase: 'running',
+        msSincePrevSend: 60_000,
+      }).action,
     ).toBe('dispatch');
   });
 
   it('never folds or pins attachments, and dispatches with no predecessor', () => {
     expect(
-      decideBurst({ text: '还有这张图', hasAttachments: true, prevPhase: 'routing', msSincePrevSend: 500 })
-        .action,
+      decideBurst({
+        text: '还有这张图',
+        hasAttachments: true,
+        prevPhase: 'routing',
+        msSincePrevSend: 500,
+      }).action,
     ).toBe('dispatch');
     expect(decideBurst({ ...base, text: '还有，预算 5000', prevPhase: null }).action).toBe(
       'dispatch',
@@ -87,9 +103,24 @@ describe('decideBurst', () => {
     // 帮我查一下 → 明天的天气 → 还有，会不会下雨 : only the first
     // dispatches; the rest fold while it classifies.
     const decisions = [
-      decideBurst({ text: '帮我查一下', hasAttachments: false, prevPhase: null, msSincePrevSend: null }),
-      decideBurst({ text: '明天的天气', hasAttachments: false, prevPhase: 'routing', msSincePrevSend: 1_200 }),
-      decideBurst({ text: '还有，会不会下雨', hasAttachments: false, prevPhase: 'routing', msSincePrevSend: 900 }),
+      decideBurst({
+        text: '帮我查一下',
+        hasAttachments: false,
+        prevPhase: null,
+        msSincePrevSend: null,
+      }),
+      decideBurst({
+        text: '明天的天气',
+        hasAttachments: false,
+        prevPhase: 'routing',
+        msSincePrevSend: 1_200,
+      }),
+      decideBurst({
+        text: '还有，会不会下雨',
+        hasAttachments: false,
+        prevPhase: 'routing',
+        msSincePrevSend: 900,
+      }),
     ];
     expect(decisions.map(row => row.action)).toEqual(['dispatch', 'fold', 'fold']);
   });
@@ -151,5 +182,127 @@ describe('SendOrderGate', () => {
   it('first task never waits', async () => {
     const gate = new SendOrderGate();
     await expect(gate.waitTurn(gate.takeSeq())).resolves.toBe(true);
+  });
+});
+
+describe('alpha.65 supplement semantics', () => {
+  it('recognises constraint, sequential, anaphoric and follow-up leads', () => {
+    for (const text of [
+      '记得带上充电器',
+      '不要红眼航班',
+      '预算控制在 5000 以内',
+      '只看直飞的',
+      '然后订回程的票',
+      '如果下雨就改室内',
+      '这个太贵了，换便宜点的',
+      '继续',
+      '然后呢',
+      '另外，带上孩子',
+      'make sure it is refundable',
+    ]) {
+      expect(followUpKind(text)).toBe('supplement');
+    }
+  });
+
+  it('does not claim long self-contained anaphoric questions', () => {
+    expect(
+      followUpKind('这个方案和另外两个方案相比，在成本、风险和落地难度上分别有什么优缺点？'),
+    ).toBe('independent');
+    expect(followUpKind('预算怎么做才合理？')).toBe('independent');
+  });
+});
+
+describe('alpha.65 fragment tightening', () => {
+  const routing = { hasAttachments: false, prevPhase: 'routing' as const, msSincePrevSend: 800 };
+
+  it('complete questions and commands dispatch instead of folding', () => {
+    for (const text of ['股票呢？', '查一下股票', '帮我翻译这句', '订一张票']) {
+      expect(looksLikeCompleteMessage(text)).toBe(true);
+      expect(decideBurst({ ...routing, text }).action).toBe('dispatch');
+    }
+  });
+
+  it('true fragments still fold', () => {
+    for (const text of ['明天的天气', '周五的', '靠窗的', '两个人的']) {
+      expect(decideBurst({ ...routing, text })).toEqual({ action: 'fold', kind: 'fragment' });
+    }
+  });
+
+  it('fold cap turns further supplements into pinned turns, corrections still fold', () => {
+    expect(
+      decideBurst({ ...routing, text: '还有，带上孩子', foldCount: BURST_MAX_FOLDS }).action,
+    ).toBe('pin');
+    expect(
+      decideBurst({ ...routing, text: '不对，是周五', foldCount: BURST_MAX_FOLDS }).action,
+    ).toBe('fold');
+  });
+});
+
+describe('mergeBurstText', () => {
+  it('fragments join naturally, supplements are labelled', () => {
+    expect(mergeBurstText('帮我查一下', [{ text: '明天的天气', kind: 'fragment' }])).toBe(
+      '帮我查一下 明天的天气',
+    );
+    const merged = mergeBurstText('订周四的票', [
+      { text: '靠窗的', kind: 'fragment' },
+      { text: '不对，是周五', kind: 'correction' },
+    ]);
+    expect(merged).toContain('订周四的票 靠窗的');
+    expect(merged).toContain('不对，是周五');
+    expect(mergeBurstText('原文', [])).toBe('原文');
+  });
+});
+
+describe('alpha.65 burst pressure scenarios', () => {
+  it('ten-message burst: fragments fold, constraints pin, new tasks parallel', () => {
+    // Simulate the screen: prevPhase advances routing -> running once
+    // the first task forwards (after message 4); independent tasks
+    // dispatch without disturbing the fold target phase.
+    const script: { text: string; phase: 'routing' | 'running' | null; gap: number }[] = [
+      { text: '帮我规划一下', phase: null, gap: 0 },
+      { text: '周末去南京的行程', phase: 'routing', gap: 900 },
+      { text: '还有，带上孩子', phase: 'routing', gap: 700 },
+      { text: '预算控制在 2000 以内', phase: 'routing', gap: 600 },
+      { text: '不要太赶', phase: 'running', gap: 2_000 },
+      { text: '记得订返程票', phase: 'running', gap: 1_500 },
+      { text: '查一下股票', phase: 'running', gap: 800 },
+      { text: '然后把行程发我', phase: 'running', gap: 3_000 },
+      { text: '另外一个问题，签证怎么办', phase: 'running', gap: 1_000 },
+      { text: '不对，预算是 3000', phase: 'running', gap: 1_200 },
+    ];
+    const actions = script.map(
+      step =>
+        decideBurst({
+          text: step.text,
+          hasAttachments: false,
+          prevPhase: step.phase,
+          msSincePrevSend: step.gap,
+        }).action,
+    );
+    expect(actions).toEqual([
+      'dispatch',
+      'fold',
+      'fold',
+      'fold',
+      'pin',
+      'pin',
+      'dispatch',
+      'pin',
+      'dispatch',
+      'pin',
+    ]);
+  });
+
+  it('rapid independent short questions never fold into each other', () => {
+    for (const text of ['天气呢？', '股票呢？', '汇率呢？']) {
+      expect(
+        decideBurst({
+          text,
+          hasAttachments: false,
+          prevPhase: 'routing',
+          msSincePrevSend: 500,
+        }).action,
+      ).toBe('dispatch');
+    }
   });
 });

@@ -113,7 +113,9 @@ function TaskRow({
     row.status === 'routing'
       ? strings.mainChat.taskRoutingShort
       : row.status === 'waiting'
-        ? strings.mainChat.taskWaitingThread
+        ? row.queuePosition !== null
+          ? strings.mainChat.taskWaitingPosition(row.queuePosition)
+          : strings.mainChat.taskWaitingThread
         : row.status === 'running'
           ? strings.mainChat.taskRunningShort
           : row.status === 'done'
@@ -122,7 +124,13 @@ function TaskRow({
   // The expert label the message stream uses, plus its conversation
   // when that adds anything. Routing rows have no expert yet; the
   // status pill already says so, so the label line stays empty.
-  const meta = [row.agentName, row.threadTitle].filter(Boolean).join(' · ');
+  const meta = [
+    row.correction ? strings.mainChat.taskSupplementTag : '',
+    row.agentName,
+    row.threadTitle,
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const pill = statusPillColors(row.status, t);
 
   const main = (

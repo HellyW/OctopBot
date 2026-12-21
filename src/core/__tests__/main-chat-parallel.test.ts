@@ -102,4 +102,21 @@ describe('taskBoardRows (avatar task list)', () => {
     ]);
     expect(rows.map(row => row.entryId)).toEqual(['run-1', 'run-2', 'done-new', 'done-old']);
   });
+
+  it('waiting rows carry per-conversation queue position and supplement tag', () => {
+    const rows = taskBoardRows([
+      entry({ id: 'run', status: 'running', at: 1 }),
+      entry({ id: 'wait-2', status: 'waiting', at: 3, correction: true }),
+      entry({ id: 'wait-1', status: 'waiting', at: 2 }),
+      entry({ id: 'other', status: 'waiting', at: 4, agentId: 'a2', threadId: 't2' }),
+      entry({ id: 'routing', status: 'routing', at: 5, agentId: '', threadId: '' }),
+    ]);
+    const byId = new Map(rows.map(row => [row.entryId, row]));
+    expect(byId.get('wait-1')?.queuePosition).toBe(1);
+    expect(byId.get('wait-2')?.queuePosition).toBe(2);
+    expect(byId.get('wait-2')?.correction).toBe(true);
+    expect(byId.get('other')?.queuePosition).toBe(1);
+    expect(byId.get('run')?.queuePosition).toBeNull();
+    expect(byId.get('routing')?.queuePosition).toBeNull();
+  });
 });

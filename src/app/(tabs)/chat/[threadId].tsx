@@ -179,7 +179,12 @@ import {
   threadTurnKey,
   type TaskBoardRow,
 } from '@/core/main-chat-parallel';
-import { decideBurst, SendOrderGate } from '@/core/main-chat-continuity';
+import {
+  decideBurst,
+  mergeBurstText,
+  SendOrderGate,
+  type BurstFold,
+} from '@/core/main-chat-continuity';
 import { useNotificationsStore } from '@/store/notifications-store';
 import { splitSubtasks } from '@/core/subtasks';
 // Fork extension (alpha.34): multi-expert collaboration plan.
@@ -290,7 +295,6 @@ import {
   appendMainChatEntry,
   isCorrectionMessage,
   mainChatEntriesToTurns,
-  mergeCorrectionText,
   mergeMainChatEntries,
   mergeMainChatTurns,
   type MainChatEntry,
@@ -830,7 +834,7 @@ function ThreadScreenInner({
   type ActiveRoute = {
     phase: 'routing' | 'waiting' | 'running';
     cancelled: boolean;
-    corrections: string[];
+    corrections: BurstFold[];
     pinned: PinnedRoute | null;
     entryId?: string;
     /** Send-order sequence (alpha.64 continuity gate). */
@@ -2554,7 +2558,7 @@ function ThreadScreenInner({
     const active = {
       phase: 'routing' as 'routing' | 'waiting' | 'running',
       cancelled: false,
-      corrections: [] as string[],
+      corrections: [] as BurstFold[],
       pinned: opts?.pinned ?? null,
       entryId,
       seq: opts?.seq,
@@ -2899,7 +2903,7 @@ function ThreadScreenInner({
         if (waiting) {
           updateMainEntry({
             ...waiting,
-            userText: [text, ...active.corrections].join('\n'),
+            userText: [text, ...active.corrections.map(fold => fold.text)].join('\n'),
             status: 'failed',
             assistantText: stringsRef.current.chat.stopTimedOut,
           });
@@ -2934,7 +2938,7 @@ function ThreadScreenInner({
         dispatchQueue({ type: 'pinCorrections', correctsId: opts.queueId, pinned });
       }
       dispatchQueue({ type: 'pinCorrections', correctsId: 'active', pinned });
-      const mergedText = mergeCorrectionText(text, active.corrections);
+      const mergedText = mergeBurstText(text, active.corrections);
       const isCorrection = opts?.correction === true || active.corrections.length > 0;
       routedRef.current = {
         agentId: routedTarget.expert.agent_id,
@@ -2955,7 +2959,7 @@ function ThreadScreenInner({
       updateMainEntry({
         id: entryId,
         at,
-        userText: [text, ...active.corrections].join('\n'),
+        userText: [text, ...active.corrections.map(fold => fold.text)].join('\n'),
         correction: isCorrection,
         agentId: routedTarget.expert.agent_id,
         agentName: routedTarget.expert.name,
@@ -3290,7 +3294,7 @@ function ThreadScreenInner({
       const entry: MainChatEntry = {
         id: entryId,
         at,
-        userText: [text, ...active.corrections].join('\n'),
+        userText: [text, ...active.corrections.map(fold => fold.text)].join('\n'),
         correction: isCorrection,
         agentId: routedTarget.expert.agent_id,
         agentName: routedTarget.expert.name,
@@ -3574,13 +3578,15 @@ function ThreadScreenInner({
           hasAttachments: (attachments?.length ?? 0) > 0,
           prevPhase: latestRoute?.phase ?? null,
           msSincePrevSend:
-            lastMainSendAtRef.current === null
-              ? null
-              : Date.now() - lastMainSendAtRef.current,
+            lastMainSendAtRef.current === null ? null : Date.now() - lastMainSendAtRef.current,
+          foldCount: latestRoute?.corrections.length ?? 0,
+          prevText:
+            mainTranscriptRef.current.find(row => row.id === latestRoute?.entryId)?.userText ??
+            null,
         })
       : null;
     if (burst?.action === 'fold' && latestRoute?.phase === 'routing') {
-      latestRoute.corrections.push(text);
+      latestRoute.corrections.push({ text, kind: burst.kind });
       const waiting = mainTranscriptRef.current.find(row => row.id === latestRoute.entryId);
       if (waiting) {
         updateMainEntry({
@@ -3596,6 +3602,24 @@ function ThreadScreenInner({
     }
     if (burst?.action === 'pin') {
       const pinTarget = latestRoute?.pinned ?? lastPinnedRef.current;
+      if (!pinTarget && latestRoute?.phase === 'routing') {
+        // Fold-cap overflow before routing finished: no conversation
+        // to pin to yet, so folding (past the soft cap) beats a fresh
+        // classification that would split the burst.
+        latestRoute.corrections.push({ text, kind: burst.kind });
+        const waiting = mainTranscriptRef.current.find(row => row.id === latestRoute.entryId);
+        if (waiting) {
+          updateMainEntry({
+            ...waiting,
+            userText: `${waiting.userText}\n${text}`,
+            correction: burst.kind === 'correction' || waiting.correction,
+          });
+        }
+        lastMainSendAtRef.current = Date.now();
+        dispatch({ type: 'userSend', entryId: latestRoute.entryId, text, at: stampSend() });
+        askPermissionInContext();
+        return true;
+      }
       if (pinTarget && !(attachments?.length && pinTarget.agentId !== agentId)) {
         void sendNow(text, attachments, { correction: true, pinned: pinTarget });
         return true;
