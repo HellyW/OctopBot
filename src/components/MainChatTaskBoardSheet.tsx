@@ -178,7 +178,7 @@ function TaskRow({
           {row.agentName ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={strings.mainChat.taskSupplement}
+              accessibilityLabel={`${strings.mainChat.taskSupplement}, ${row.userText}`}
               hitSlop={{ top: 6, bottom: 6 }}
               onPress={() => onSupplementTask(row.entryId)}
               style={({ pressed }) => [
@@ -193,7 +193,7 @@ function TaskRow({
           ) : null}
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={strings.mainChat.taskCancel}
+            accessibilityLabel={`${strings.mainChat.taskCancel}, ${row.userText}`}
             hitSlop={{ top: 6, bottom: 6 }}
             onPress={() => onCancelTask(row.entryId)}
             style={({ pressed }) => [

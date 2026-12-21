@@ -465,6 +465,11 @@ export default function AutomationScreen() {
               title={strings.automation.emptyTitle}
               hint={strings.automation.emptyHint}
               inline={suggestedRows.length > 0}
+              action={{
+                label: strings.automation.newRoutine,
+                onPress: () => setBuilderOpen(true),
+                testID: 'automation-create-empty',
+              }}
             />
           ) : null}
           {loaded && suggestedRows.length > 0 ? (

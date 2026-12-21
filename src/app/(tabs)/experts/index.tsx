@@ -256,6 +256,11 @@ export default function ExpertsScreen() {
               title={strings.experts.noResults}
               hint={strings.experts.noResultsHint}
               inline
+              action={{
+                label: strings.experts.clearSearch,
+                onPress: () => setQuery(''),
+                testID: 'experts-clear-search-empty',
+              }}
             />
           ) : null}
           {loaded && loadError === null && agents.length === 0 ? (
@@ -263,6 +268,11 @@ export default function ExpertsScreen() {
               icon={<Users size={34} color={tokens.textSecondary} />}
               title={strings.experts.emptyTitle}
               hint={strings.experts.emptyHint}
+              action={{
+                label: strings.expertCreate.action,
+                onPress: () => setCreateOpen(true),
+                testID: 'experts-create-empty',
+              }}
             />
           ) : null}
         </ScrollView>

@@ -16,6 +16,8 @@ export function RemoteImage({
   contentFit = 'cover',
   style,
   testID,
+  cachePolicy,
+  recyclingKey,
 }: {
   uri: string;
   headers?: Record<string, string>;
@@ -27,6 +29,13 @@ export function RemoteImage({
    */
   style?: object;
   testID?: string;
+  /**
+   * List thumbnails pass 'memory-disk' so scrolling back does not
+   * re-decode from disk; full-size previews keep the disk default.
+   */
+  cachePolicy?: 'none' | 'disk' | 'memory' | 'memory-disk';
+  /** Stable row id so a recycled list cell drops the previous image. */
+  recyclingKey?: string;
 }) {
   const source: ImageProps['source'] = headers ? { uri, headers } : { uri };
   return (
@@ -37,6 +46,8 @@ export function RemoteImage({
       accessibilityLabel={accessibilityLabel}
       accessibilityIgnoresInvertColors
       testID={testID}
+      cachePolicy={cachePolicy}
+      recyclingKey={recyclingKey}
     />
   );
 }

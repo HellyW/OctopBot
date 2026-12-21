@@ -13,7 +13,17 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { Ellipsis, LayoutGrid, Pencil, Plus, RotateCw, Search, Share, X } from '@/platform/icons';
+import {
+  CircleX,
+  Ellipsis,
+  LayoutGrid,
+  Pencil,
+  Plus,
+  RotateCw,
+  Search,
+  Share,
+  X,
+} from '@/platform/icons';
 
 import { IconButton } from '@/components/IconButton';
 import { PressableScale } from '@/components/PressableScale';
@@ -401,8 +411,22 @@ export function SpacesScreen() {
             placeholder={strings.spaces.search}
             placeholderTextColor={tokens.textTertiary}
             returnKeyType="search"
+            accessibilityRole="search"
+            accessibilityLabel={strings.spaces.search}
+            autoCapitalize="none"
+            autoCorrect={false}
             testID="space-search"
           />
+          {query.length > 0 ? (
+            <IconButton
+              label={strings.spaces.clearSearch}
+              size={36}
+              testID="space-search-clear"
+              onPress={() => setQuery('')}
+            >
+              <CircleX size={17} color={tokens.textTertiary} />
+            </IconButton>
+          ) : null}
         </View>
       ) : null}
       <FlatList
@@ -418,6 +442,9 @@ export function SpacesScreen() {
           />
         }
         keyExtractor={item => item.id}
+        initialNumToRender={12}
+        maxToRenderPerBatch={9}
+        windowSize={7}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[gutters, styles.list, { paddingBottom: tabBarFootprint }]}
         ListEmptyComponent={
@@ -446,6 +473,19 @@ export function SpacesScreen() {
               <Text style={[styles.emptyTitle, { color: tokens.textPrimary }]}>
                 {strings.spaces.noResults}
               </Text>
+              <PressableScale
+                accessibilityRole="button"
+                testID="space-clear-search-empty"
+                onPress={() => setQuery('')}
+                style={[
+                  styles.exampleChip,
+                  { backgroundColor: tokens.accentSoft, borderColor: tokens.borderSubtle },
+                ]}
+              >
+                <Text style={[styles.exampleText, { color: tokens.accent }]}>
+                  {strings.spaces.clearSearch}
+                </Text>
+              </PressableScale>
             </View>
           ) : (
           <View style={styles.empty}>
@@ -491,7 +531,17 @@ export function SpacesScreen() {
           >
             <PressableScale
               style={styles.rowMain}
-              accessibilityLabel={strings.spaces.openSpace}
+              accessibilityRole="button"
+              accessibilityLabel={[
+                item.title,
+                item.status === 'creating'
+                  ? strings.spaces.creating
+                  : item.status === 'failed'
+                    ? strings.spaces.createFailed
+                    : item.agentName,
+              ]
+                .filter(Boolean)
+                .join(', ')}
               onPress={() =>
                 item.status === 'failed'
                   ? setMenuFor(item)
@@ -544,7 +594,7 @@ export function SpacesScreen() {
               </View>
             </PressableScale>
             <IconButton
-              label={strings.spaces.openSpace}
+              label={`${item.title}, ${strings.spaces.moreActions}`}
               onPress={() => setMenuFor(item)}
               testID={`space-menu-button-${item.slug}`}
             >

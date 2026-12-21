@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { Check } from '@/platform/icons';
+import { Check, Search } from '@/platform/icons';
 
 import {
   FileGlyph,
@@ -19,6 +19,7 @@ import { VideoPoster } from '@/platform/video-player';
 import { ImageViewer } from '@/components/ImageViewer';
 import { PressableScale } from '@/components/PressableScale';
 import { ListGroup } from '@/components/List';
+import { EmptyState, LoadErrorState, SkeletonList } from '@/components/ListStates';
 import { SearchField } from '@/components/SearchField';
 import { SegmentedControl } from '@/components/SegmentedControl';
 import { ThreadsApi, historyAttachments } from '@/core/api/threads';
@@ -79,6 +80,9 @@ export function ResourcesScreen() {
   const { baseUrl, token, httpClient, user } = useAuth();
   const [items, setItems] = useState<ResourceItem[]>([]);
   const [loading, setLoading] = useState(true);
+  // Every history read failed and no cache is showing: an error with a
+  // retry, never the "no resources yet" empty state.
+  const [loadFailed, setLoadFailed] = useState(false);
   const [category, setCategory] = useState<ResourceCategory>('all');
   const [query, setQuery] = useState('');
   const [agentId, setAgentId] = useState<string | null>(null);
@@ -203,6 +207,7 @@ export function ResourcesScreen() {
       }
     }
     setLoading(false);
+    setLoadFailed(attempts > 0 && failures >= attempts && itemsRef.current.length === 0);
     // Everything failed while cached rows are showing: say so, keep them.
     const now = Date.now();
     if (
@@ -277,6 +282,12 @@ export function ResourcesScreen() {
     openFileItem(item.file);
   };
   const grid = category === 'image' || category === 'video';
+  const filtered = query.trim().length > 0 || category !== 'all' || agentId !== null;
+  const clearFilters = () => {
+    setQuery('');
+    setCategory('all');
+    setAgentId(null);
+  };
 
   return (
     <View style={[styles.screen, { backgroundColor: tokens.groupedBg }]}>
@@ -358,28 +369,53 @@ export function ResourcesScreen() {
           ) : null}
         </View>
         {loading ? (
-          <ActivityIndicator style={styles.loading} color={tokens.accent} />
-        ) : visible.length === 0 ? (
-          <View style={styles.emptyWrap}>
-            <View
-              style={[
-                styles.emptyBadge,
-                continuousCorners,
-                { backgroundColor: tokens.overlaySubtle },
-              ]}
-            >
-              <FileGlyph kind="other" label="" />
-            </View>
-            <Text style={[styles.empty, { color: tokens.textSecondary }]}>
-              {strings.resources.empty}
-            </Text>
+          <View style={[styles.skeletonWrap, gutters]}>
+            <SkeletonList rows={5} />
           </View>
+        ) : loadFailed && items.length === 0 ? (
+          <LoadErrorState
+            title={strings.resources.errorTitle}
+            error="network"
+            onRetry={() => void load()}
+            retryTestID="resources-retry"
+          />
+        ) : visible.length === 0 ? (
+          filtered ? (
+            <EmptyState
+              icon={<Search size={34} color={tokens.textSecondary} />}
+              title={strings.resources.noResults}
+              hint={strings.resources.noResultsHint}
+              action={{
+                label: strings.resources.clearFilters,
+                onPress: clearFilters,
+                testID: 'resources-clear-filters',
+              }}
+            />
+          ) : (
+            <View style={styles.emptyWrap}>
+              <View
+                style={[
+                  styles.emptyBadge,
+                  continuousCorners,
+                  { backgroundColor: tokens.overlaySubtle },
+                ]}
+              >
+                <FileGlyph kind="other" label="" />
+              </View>
+              <Text style={[styles.empty, { color: tokens.textSecondary }]}>
+                {strings.resources.empty}
+              </Text>
+            </View>
+          )
         ) : (
           <FlatList
             key={grid ? 'resources-grid' : 'resources-list'}
             data={visible}
             numColumns={grid ? 3 : 1}
             keyExtractor={item => item.id}
+            initialNumToRender={12}
+            maxToRenderPerBatch={9}
+            windowSize={7}
             contentContainerStyle={[styles.list, gutters, { paddingBottom: tabBarFootprint + 24 }]}
             columnWrapperStyle={grid ? styles.gridRow : undefined}
             showsVerticalScrollIndicator={false}
@@ -503,6 +539,8 @@ function ResourceThumb({ item, access }: { item: ResourceItem; access: FileAcces
         headers={image.headers}
         style={styles.thumbFill}
         contentFit="cover"
+        cachePolicy="memory-disk"
+        recyclingKey={item.id}
       />
     );
   }
@@ -534,7 +572,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
   },
   action: { minHeight: layout.hitTarget, justifyContent: 'center' },
-  loading: { marginTop: 48 },
+  skeletonWrap: { paddingTop: 16 },
   emptyWrap: { alignItems: 'center', gap: 16, marginTop: 64, paddingHorizontal: 32 },
   emptyBadge: {
     width: 64,

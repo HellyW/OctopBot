@@ -24,7 +24,9 @@ export function VaultScreen() {
   const router = useRouter();
   const { t: strings } = useI18n();
   const [unlocked, setUnlocked] = useState(false);
-  const [summaries, setSummaries] = useState<VaultCredentialSummary[]>([]);
+  // null = first list read still in flight; the empty state must not
+  // flash before it lands and tell the reader their vault is empty.
+  const [summaries, setSummaries] = useState<VaultCredentialSummary[] | null>(null);
   const [adding, setAdding] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -154,7 +156,7 @@ export function VaultScreen() {
               {notice}
             </Text>
           ) : null}
-          {summaries.length === 0 && !adding ? (
+          {summaries === null ? null : summaries.length === 0 && !adding ? (
             <View style={styles.empty}>
               <Text style={[styles.emptyTitle, { color: tokens.textBody }]}>
                 {strings.vault.empty}
@@ -183,7 +185,7 @@ export function VaultScreen() {
               ))}
             </SettingsSection>
           )}
-          {summaries.map(summary => (
+          {(summaries ?? []).map(summary => (
             <Pressable
               key={`delete-${summary.id}`}
               accessibilityRole="button"
