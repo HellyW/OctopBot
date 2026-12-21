@@ -27,6 +27,7 @@ import { useI18n } from '@/i18n/I18nProvider';
 import type { Dict } from '@/i18n/strings';
 import { previewKindFor } from '@/core/chat/file-preview';
 import { parseZipEntries } from '@/core/chat/archive-list';
+import { decodeTextBytes } from '@/core/chat/text-decode';
 import {
   FileOpenError,
   cachedFileSize,
@@ -204,6 +205,7 @@ export function FilePreviewSheet({
 }
 
 const MAX_ARCHIVE_LIST_BYTES = 64 * 1024 * 1024;
+const MAX_TEXT_PREVIEW_BYTES = 4 * 1024 * 1024;
 
 /**
  * Download (once) and build the preview target: kind routing, meta line,
@@ -220,6 +222,19 @@ export async function previewTargetFor(
   const typeLabel = fileTypeLabel(file.name);
   const meta = [typeLabel, formatFileSize(cached.size)].filter(Boolean).join(' · ');
   let entries: FilePreviewTarget['entries'];
+  let text: string | undefined;
+  // Text kinds render natively from decoded bytes: the web view guesses
+  // an encoding for charset-less .md/.txt files and mangles CJK.
+  if (
+    (kind === 'markdown' || kind === 'text' || kind === 'code') &&
+    cached.size <= MAX_TEXT_PREVIEW_BYTES
+  ) {
+    try {
+      text = decodeTextBytes(await readCachedFileBytes(source));
+    } catch {
+      text = undefined;
+    }
+  }
   if (kind === 'archive' && cached.size <= MAX_ARCHIVE_LIST_BYTES) {
     try {
       const listed = parseZipEntries(await readCachedFileBytes(source));
@@ -238,6 +253,7 @@ export async function previewTargetFor(
       kind,
       meta,
       ...(entries ? { entries } : {}),
+      ...(text !== undefined ? { text } : {}),
     },
     source,
     size: cached.size,

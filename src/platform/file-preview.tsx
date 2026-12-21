@@ -4,6 +4,7 @@ import {
   FlatList,
   Modal,
   Platform,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -15,6 +16,7 @@ import WebView from 'react-native-webview';
 import { Share as ShareIcon, X } from '@/platform/icons';
 
 import { IconButton } from '@/components/IconButton';
+import { MarkdownDocument } from '@/components/MarkdownDocument';
 import { PressableScale } from '@/components/PressableScale';
 import type { PreviewKind } from '@/core/chat/file-preview';
 import { VideoPreview, videoPlaybackAvailable } from '@/platform/video-player';
@@ -25,8 +27,11 @@ import { continuousCorners, layout, radius, typeScale, useTokens } from '@/theme
  * sharing / open-with are actions inside the preview (long-press on the
  * card still shares directly).
  *
- * Rendering routes by kind: video plays through expo-video; office,
- * PDF, text, code and media paint in the web view — WKWebView renders
+ * Rendering routes by kind: video plays through expo-video; markdown
+ * renders natively (MarkdownDocument) and text/code as selectable
+ * native text from bytes decoded as UTF-8/UTF-16/GB18030 — the web
+ * view guesses an encoding for charset-less text files and mangles
+ * CJK. Office, PDF and media paint in the web view — WKWebView renders
  * Word/Excel/PowerPoint natively on iOS (Quick Look-class), while
  * Android's WebView cannot paint office/PDF, so those fall back to the
  * unsupported state with open-with there. Archives list their entries.
@@ -63,6 +68,8 @@ export interface FilePreviewTarget {
   meta?: string;
   /** Archive entries when kind is archive and listing succeeded. */
   entries?: FilePreviewEntry[];
+  /** Decoded text for markdown/text/code; renders natively, no web view. */
+  text?: string;
 }
 
 interface FilePreviewProps {
@@ -103,7 +110,8 @@ export function FilePreview({
   const [failed, setFailed] = useState(false);
   // WKWebView may only read inside the directory it is granted.
   const readAccess = target.uri.slice(0, target.uri.lastIndexOf('/') + 1);
-  const paintInWebView = webViewCanPaint(target.kind) && !failed;
+  const paintText = target.text !== undefined && !failed;
+  const paintInWebView = !paintText && webViewCanPaint(target.kind) && !failed;
   const playVideo = target.kind === 'video' && videoPlaybackAvailable() && !failed;
   const listArchive = target.kind === 'archive' && (target.entries?.length ?? 0) > 0;
 
@@ -135,7 +143,22 @@ export function FilePreview({
           </IconButton>
         </View>
         <View style={styles.body}>
-          {playVideo ? (
+          {paintText ? (
+            <ScrollView
+              style={styles.web}
+              contentContainerStyle={styles.textBody}
+              showsVerticalScrollIndicator={false}
+              showsHorizontalScrollIndicator={false}
+            >
+              {target.kind === 'markdown' ? (
+                <MarkdownDocument text={target.text ?? ''} format="markdown" />
+              ) : (
+                <Text selectable style={[styles.plainText, { color: t.textBody }]}>
+                  {target.text}
+                </Text>
+              )}
+            </ScrollView>
+          ) : playVideo ? (
             <VideoPreview source={{ uri: target.uri }} style={styles.video} />
           ) : paintInWebView ? (
             <PreviewHost
@@ -247,6 +270,13 @@ const styles = StyleSheet.create({
   },
   web: {
     flex: 1,
+  },
+  textBody: {
+    paddingHorizontal: 20,
+    paddingVertical: 16,
+  },
+  plainText: {
+    ...typeScale.codeBody,
   },
   video: {
     flex: 1,
