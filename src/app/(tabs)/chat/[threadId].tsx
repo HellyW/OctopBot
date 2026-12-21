@@ -6372,7 +6372,7 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   const [copied, setCopied] = useState(false);
   // A citation marker the model echoed is machinery, not prose.
   // Blank edges are not prose: a reply padded with newlines would
-  // otherwise inflate its bubble with empty markdown paragraphs.
+  // otherwise inflate it with empty markdown paragraphs.
   const visibleText = stripCitationMarkers(text, streaming).replace(
     /^[\s\uFEFF]+|[\s\uFEFF]+$/g,
     '',
@@ -6424,17 +6424,18 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
     (process !== undefined && process.tools + process.thinking > 0);
   // No prose, files, citations or process: draw nothing. An empty
   // placeholder (resumed/settled turn, whitespace-only reply) inside
-  // the alpha.71 bubble read as a long empty bubble on entry, with
+  // the old bubble read as a long empty bubble on entry, with
   // history pushed above it. Main chat already shows task status;
   // expert threads keep the streaming cursor as their typing sign.
   if (!hasContent && (expertName || !streaming)) {
     return null;
   }
 
-  // Main chat: one Muse-style message stream — the expert reply is a
-  // left bubble with a small expert-name label; the user bubble sits
-  // right and system hints stay centered weak text. Expert threads
-  // (no expertName) keep plain full-width prose.
+  // Main chat: one Muse-style message stream — the expert reply is
+  // plain full-width prose under a small expert-name label (the
+  // alpha.71 bubble was removed at the user's request after it kept
+  // misbehaving on device); the user bubble sits right and system
+  // hints stay centered weak text.
   const body = (
     <>
       {expertName ? (
@@ -6495,16 +6496,7 @@ const AssistantTurnItem = memo(function AssistantTurnItem({
   return (
     <View style={styles.assistantBlock}>
       <SpeakerLabel label={speaker} header />
-      {expertName ? (
-        <View
-          style={[styles.expertBubble, { backgroundColor: t.fill }]}
-          testID="main-chat-answer-bubble"
-        >
-          {body}
-        </View>
-      ) : (
-        body
-      )}
+      {body}
       {showActions ? (
         <View style={styles.replyActions}>
           <IconButton
@@ -7109,20 +7101,6 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     flexGrow: 0,
     flexShrink: 1,
-  },
-  expertBubble: {
-    alignSelf: 'flex-start',
-    // Height is the content's, never the list's leftover space.
-    flexGrow: 0,
-    flexShrink: 1,
-    maxWidth: '92%',
-    borderTopLeftRadius: radius.bubble,
-    borderTopRightRadius: radius.bubble,
-    borderBottomRightRadius: radius.bubble,
-    borderBottomLeftRadius: radius.bubbleTail,
-    ...continuousCorners,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
   },
   expertLabelRow: {
     flexDirection: 'row',
