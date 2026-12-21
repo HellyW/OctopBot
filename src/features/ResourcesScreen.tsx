@@ -1,13 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Alert,
-  FlatList,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Alert, FlatList, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Check } from '@/platform/icons';
@@ -26,6 +18,7 @@ import { RemoteImage } from '@/platform/remote-image';
 import { VideoPoster } from '@/platform/video-player';
 import { ImageViewer } from '@/components/ImageViewer';
 import { PressableScale } from '@/components/PressableScale';
+import { ListGroup } from '@/components/List';
 import { SearchField } from '@/components/SearchField';
 import { SegmentedControl } from '@/components/SegmentedControl';
 import { ThreadsApi, historyAttachments } from '@/core/api/threads';
@@ -55,6 +48,7 @@ import { useAuth } from '@/features/auth';
 import { useI18n } from '@/i18n/I18nProvider';
 import { shareFile } from '@/platform/file-opener';
 import { haptics } from '@/platform/haptics';
+import { MenuPickerRow } from '@/platform/menu-picker-row';
 import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
 import { expoSecureStorage } from '@/platform/secure-store';
 import { useTabBarFootprint } from '@/platform/tab-bar';
@@ -287,7 +281,13 @@ export function ResourcesScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: tokens.groupedBg }]}>
       <SafeAreaView edges={TOP_EDGES} style={styles.safe}>
-        <ScreenHeader title={strings.resources.title} onBack={() => router.back()} />
+        <ScreenHeader
+          title={strings.resources.title}
+          subtitle={
+            !loading && visible.length > 0 ? strings.resources.count(visible.length) : undefined
+          }
+          onBack={() => router.back()}
+        />
         <View style={[styles.controls, gutters]}>
           <SearchField
             value={query}
@@ -308,74 +308,33 @@ export function ResourcesScreen() {
             ]}
           />
           {agents.length > 1 ? (
-            <ScrollView
-              horizontal
-              testID="resources-agent-filter"
-              accessibilityLabel={strings.resources.expertFilter}
-              contentContainerStyle={styles.chips}
-              keyboardShouldPersistTaps="handled"
-              showsVerticalScrollIndicator={false}
-              showsHorizontalScrollIndicator={false}
-            >
-              <PressableScale
-                accessibilityRole="button"
-                accessibilityState={{ selected: agentId === null }}
-                testID="resources-agent-all"
-                onPress={() => setAgentId(null)}
-                style={[
-                  styles.chip,
-                  {
-                    backgroundColor: agentId === null ? tokens.accent : tokens.overlaySubtle,
-                    borderColor: agentId === null ? tokens.accent : tokens.borderSubtle,
-                  },
+            <ListGroup>
+              <MenuPickerRow
+                title={strings.resources.expertFilter}
+                value={agentId ?? 'all'}
+                options={[
+                  { id: 'all', label: strings.resources.allExperts, symbol: 'person.2' },
+                  ...agents.map(([id, name]) => ({ id, label: name, symbol: 'person' })),
                 ]}
-              >
-                <Text
-                  numberOfLines={1}
-                  style={[
-                    styles.chipText,
-                    {
-                      color: agentId === null ? tokens.textInverse : tokens.textPrimary,
-                      fontWeight: agentId === null ? '600' : '400',
-                    },
-                  ]}
-                >
-                  {strings.resources.all}
-                </Text>
-              </PressableScale>
-              {agents.map(([id, name]) => (
-                <PressableScale
-                  key={id}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: agentId === id }}
-                  testID={`resources-agent-${id}`}
-                  onPress={() => setAgentId(id)}
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: agentId === id ? tokens.accent : tokens.overlaySubtle,
-                      borderColor: agentId === id ? tokens.accent : tokens.borderSubtle,
-                    },
-                  ]}
-                >
-                  <Text
-                    numberOfLines={1}
-                    style={[
-                      styles.chipText,
-                      {
-                        color: agentId === id ? tokens.textInverse : tokens.textPrimary,
-                        fontWeight: agentId === id ? '600' : '400',
-                      },
-                    ]}
-                  >
-                    {name}
-                  </Text>
-                </PressableScale>
-              ))}
-            </ScrollView>
+                onChange={next => {
+                  haptics.selection();
+                  setAgentId(next === 'all' ? null : next);
+                }}
+                cancelLabel={strings.common.cancel}
+                dismissLabel={strings.common.close}
+                testID="resources-agent-filter"
+                last
+              />
+            </ListGroup>
           ) : null}
           {selected.size > 0 ? (
-            <View style={styles.actions}>
+            <View
+              style={[
+                styles.actions,
+                continuousCorners,
+                { backgroundColor: tokens.surface, borderColor: tokens.borderSubtle },
+              ]}
+            >
               <Text style={{ color: tokens.textSecondary }}>
                 {strings.resources.selected(selected.size)}
               </Text>
@@ -401,9 +360,20 @@ export function ResourcesScreen() {
         {loading ? (
           <ActivityIndicator style={styles.loading} color={tokens.accent} />
         ) : visible.length === 0 ? (
-          <Text style={[styles.empty, { color: tokens.textSecondary }]}>
-            {strings.resources.empty}
-          </Text>
+          <View style={styles.emptyWrap}>
+            <View
+              style={[
+                styles.emptyBadge,
+                continuousCorners,
+                { backgroundColor: tokens.overlaySubtle },
+              ]}
+            >
+              <FileGlyph kind="other" label="" />
+            </View>
+            <Text style={[styles.empty, { color: tokens.textSecondary }]}>
+              {strings.resources.empty}
+            </Text>
+          </View>
         ) : (
           <FlatList
             key={grid ? 'resources-grid' : 'resources-list'}
@@ -555,22 +525,25 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   safe: { flex: 1 },
   controls: { gap: 12, paddingTop: 8 },
-  chips: { flexDirection: 'row', flexWrap: 'nowrap', gap: 8, paddingEnd: 4 },
-  chip: {
-    minHeight: layout.hitTarget,
-    maxWidth: 220,
-    paddingHorizontal: 14,
-    borderRadius: radius.pill,
-    ...continuousCorners,
+  actions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
+    borderRadius: radius.card,
     borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 16,
+  },
+  action: { minHeight: layout.hitTarget, justifyContent: 'center' },
+  loading: { marginTop: 48 },
+  emptyWrap: { alignItems: 'center', gap: 16, marginTop: 64, paddingHorizontal: 32 },
+  emptyBadge: {
+    width: 64,
+    height: 64,
+    borderRadius: radius.card,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  chipText: { ...typeScale.subheadline },
-  actions: { flexDirection: 'row', alignItems: 'center', gap: 16 },
-  action: { minHeight: layout.hitTarget, justifyContent: 'center' },
-  loading: { marginTop: 48 },
-  empty: { ...typeScale.body, textAlign: 'center', marginTop: 48, paddingHorizontal: 24 },
+  empty: { ...typeScale.body, textAlign: 'center' },
   list: { gap: 12, paddingTop: 16 },
   row: {
     borderRadius: radius.card,
