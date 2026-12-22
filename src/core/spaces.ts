@@ -13,6 +13,12 @@
  * read/write through window.octopSpace.
  */
 
+import {
+  buildSpaceRuntimeSpec,
+  SPACE_RUNTIME_CSS,
+  SPACE_RUNTIME_JS,
+} from '@/core/space-runtime';
+
 export interface SpaceRecord {
   /** Stable id: agent + slug, so updates from the same expert replace. */
   id: string;
@@ -62,7 +68,8 @@ export type SpaceIssueCode =
   | 'no-viewport'
   | 'no-design-system'
   | 'hardcoded-colors'
-  | 'inline-style-heavy';
+  | 'inline-style-heavy'
+  | 'blocking-dialog';
 
 export interface SpaceIssue {
   code: SpaceIssueCode;
@@ -119,6 +126,9 @@ export function validateSpaceHtml(html: string): SpaceIssue[] {
   if (hexColors.length > 4) push('hardcoded-colors', 'warning');
   const inlineStyles = html.match(/\sstyle\s*=/gi) ?? [];
   if (inlineStyles.length > 8) push('inline-style-heavy', 'warning');
+  // Runtime base (alpha.80): feedback goes through octop.showToast /
+  // showModal, never blocking browser dialogs.
+  if (/\b(?:alert|confirm|prompt)\s*\(/.test(html)) push('blocking-dialog', 'warning');
   return issues;
 }
 
@@ -203,6 +213,7 @@ export const SPACE_ISSUE_GUIDANCE: Record<SpaceIssueCode, string> = {
   'no-design-system': '未用设计系统：改用注入的 octop-* 组件类（octop-page/card/btn/input/stat/empty 等），不要自由写 CSS。',
   'hardcoded-colors': '写死颜色过多：颜色只用 --octop-* 变量，深浅色自动跟随。',
   'inline-style-heavy': '内联样式过多：样式收进 <style> 并优先用 octop-* 组件类。',
+  'blocking-dialog': '用了 alert/confirm：改用底座 octop.showToast / octop.showModal。',
 };
 
 /**
@@ -322,7 +333,9 @@ export type SpaceBridgeMessage =
   | { type: 'state.get' }
   | { type: 'ready' }
   | { type: 'error'; message: string }
-  | { type: 'device.request'; id: string; tool: string; input: unknown };
+  | { type: 'device.request'; id: string; tool: string; input: unknown }
+  | { type: 'nav.state'; depth: number; page: string; title: string }
+  | { type: 'ui.haptic'; kind: 'selection' | 'impact' | 'success' | 'warning' | 'error' };
 
 /**
  * Connected-app tools a space may request. Read-only only, and every
@@ -366,6 +379,25 @@ export function parseSpaceBridgeMessage(raw: string): SpaceBridgeMessage | null 
         id: request.id.slice(0, 64),
         tool: request.tool,
         input: request.input ?? {},
+      };
+    }
+    if (parsed.type === 'nav.state') {
+      const nav = parsed as { depth?: unknown; page?: unknown; title?: unknown };
+      return {
+        type: 'nav.state',
+        depth: typeof nav.depth === 'number' ? Math.min(20, Math.max(1, nav.depth)) : 1,
+        page: typeof nav.page === 'string' ? nav.page.slice(0, 64) : '',
+        title: typeof nav.title === 'string' ? nav.title.slice(0, 80) : '',
+      };
+    }
+    if (parsed.type === 'ui.haptic') {
+      const kind = (parsed as { kind?: unknown }).kind;
+      return {
+        type: 'ui.haptic',
+        kind:
+          kind === 'impact' || kind === 'success' || kind === 'warning' || kind === 'error'
+            ? kind
+            : 'selection',
       };
     }
     if (parsed.type === 'state.set' && 'state' in parsed) {
@@ -492,7 +524,8 @@ export function buildSpaceHtml(
     `})();</script>`;
   const head = `<meta http-equiv="Content-Security-Policy" content="${CSP}">` +
     `<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">` +
-    `<style>${vars}${SPACE_DESIGN_CSS}</style>${bridge}`;
+    `<style>${vars}${SPACE_DESIGN_CSS}${SPACE_RUNTIME_CSS}</style>${bridge}` +
+    `<script>${SPACE_RUNTIME_JS}</script>`;
   if (/<head[^>]*>/i.test(html)) {
     return html.replace(/<head[^>]*>/i, match => `${match}${head}`);
   }
@@ -536,6 +569,7 @@ export function buildSpaceProtocol(): string {
     '【连接应用】需要日历/提醒/健康等本机数据时用 await window.octopSpace.requestDevice(tool,input)，',
     '只读工具 calendar.list/reminders.list/health.summary/location.current/contacts.search/photos.list，',
     '每次请求用户会审批，被拒要显示降级界面不能崩。',
+    buildSpaceRuntimeSpec(),
     '【交付自检】交付前逐项核对：GUI 完整、控件可用、状态刷新不丢、深浅色、无外链、空/错误状态。',
     '交付后用标题告诉用户空间已做好，在抽屉「空间」打开。',
   ].join('\n');

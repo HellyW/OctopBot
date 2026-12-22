@@ -14,6 +14,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useRouter } from 'expo-router';
 import {
+  ChevronLeft,
   CircleX,
   Ellipsis,
   LayoutGrid,
@@ -65,6 +66,7 @@ import {
 import { ensureMainChatThread } from '@/features/main-chat';
 import { useI18n } from '@/i18n/I18nProvider';
 import { SpaceWebView } from '@/platform/space-webview';
+import { haptics } from '@/platform/haptics';
 import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
 import { useTabBarFootprint } from '@/platform/tab-bar';
 import { radius, typeScale, useReadableGutters, useTheme } from '@/theme';
@@ -111,6 +113,9 @@ export function SpacesScreen() {
   // while discovery is still scanning (alpha.56).
   const [loaded, setLoaded] = useState(false);
   const [query, setQuery] = useState('');
+  // Runtime page stack (alpha.80): native chrome mirrors depth/title.
+  const [navState, setNavState] = useState<{ depth: number; title: string }>({ depth: 1, title: '' });
+  const [navBackSignal, setNavBackSignal] = useState(0);
   const [now, setNow] = useState(() => Date.now());
 
   const armReadyTimer = useCallback(() => {
@@ -177,6 +182,7 @@ export function SpacesScreen() {
         return;
       }
       armReadyTimer();
+      setNavState({ depth: 1, title: '' });
       void touchSpaceOpened(scope, record.id);
       setUpdatedIds(prev => {
         if (!prev.has(record.id)) return prev;
@@ -607,11 +613,21 @@ export function SpacesScreen() {
         <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setOpen(null)}>
           <SafeAreaView style={[styles.root, { backgroundColor: tokens.bg }]}>
             <View style={styles.sheetHeader}>
-              <IconButton label={strings.common.close} onPress={() => setOpen(null)} testID="space-close">
-                <X size={22} color={tokens.textPrimary} />
-              </IconButton>
+              {navState.depth > 1 ? (
+                <IconButton
+                  label={strings.spaces.back}
+                  onPress={() => setNavBackSignal(n => n + 1)}
+                  testID="space-nav-back"
+                >
+                  <ChevronLeft size={24} color={tokens.textPrimary} />
+                </IconButton>
+              ) : (
+                <IconButton label={strings.common.close} onPress={() => setOpen(null)} testID="space-close">
+                  <X size={22} color={tokens.textPrimary} />
+                </IconButton>
+              )}
               <Text style={[styles.sheetTitle, { color: tokens.textPrimary }]} numberOfLines={1}>
-                {open.record.title}
+                {navState.title || open.record.title}
               </Text>
               <View style={styles.sheetActions}>
                 {savedTick ? (
@@ -797,6 +813,13 @@ export function SpacesScreen() {
                 }}
                 onSpaceError={message => setScriptError(message)}
                 onDeviceRequest={request => void handleDeviceRequest(request)}
+                onNavState={nav => setNavState({ depth: nav.depth, title: nav.title })}
+                onHaptic={kind => {
+                  if (kind === 'selection') haptics.selection();
+                  else if (kind === 'impact') haptics.impact();
+                  else haptics.notify(kind);
+                }}
+                navBackSignal={navBackSignal}
                 deviceResult={deviceResult}
               />
               {!ready ? (

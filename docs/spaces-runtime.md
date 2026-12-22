@@ -1,0 +1,98 @@
+# Spaces Runtime Base — Standard Specification
+
+Version: runtime v1 (alpha.80). This is the contract every generated
+space follows. The client injects the base; experts write pages against
+it and never re-implement navigation, dialogs, gestures or chrome.
+
+## 1. Selection: mature solutions first (researched 2026-12-22)
+
+| Candidate | What it is | Verdict |
+| --- | --- | --- |
+| FinClip / mPaaS | Commercial mini-program container SDK + publishing server; runs WeChat-style WXML packages inside a host app | Rejected for now: paid SDK, native integration, server dependency, experts would have to emit WXML packages instead of one HTML file. Revisit only if spaces become a third-party ecosystem. |
+| Lynx (ByteDance) | Embedded native-rendering engine, dual-thread, own bundle toolchain | Rejected: native host integration, no Expo path, expert output is not HTML. |
+| uni-app / Taro | Compile-time frameworks to mini-program/H5/app | Rejected: needs a build pipeline per space; spaces are generated at runtime. |
+| Capacitor (Ionic, MIT) | WebView native runtime + promise plugin bridge | Adopted as architecture pattern: sandboxed WebView, promise bridge, whitelisted native capabilities. Capacitor itself replaces the app shell, so it cannot embed inside this React Native app. |
+| Ionic Framework (@ionic/core, MIT) | Web-component UI kit (ion-nav/ion-tabs/ion-modal) | Rejected as a bundle: ~800KB for all components, lazy chunks need file/network serving, shadow-DOM theming fights the token system. Its navigation model informed the page stack. |
+| WeUI (Tencent, MIT) | WeChat official component anatomy (cell/dialog/actionsheet/toast) | Adopted as component specification: class anatomy and naming follow WeUI, implemented on Octop tokens so light/dark and brand stay consistent. |
+| WeChat mini-program API | navigateTo/navigateBack/switchTab/showToast/showModal/showActionSheet/setData | Adopted as API naming and mental model (`window.octop.*`), so generated code uses the most widely known mini-program vocabulary. |
+
+Result: a thin injected base (`src/core/space-runtime.ts`) over standard
+HTML/CSS/JS — no new native dependency, no server, works offline, and
+the expert-facing spec is the mini-program model developers already know.
+
+## 2. Runtime contract
+
+Injected before page scripts run, after the state bridge:
+
+- `window.octopSpace` — state bridge: `getState()`, `setState(state)`,
+  `requestDevice(tool, input)` (read-only, user-approved per request).
+- `window.octop` — runtime API below. `octop.version` is the base version.
+
+### Pages and navigation
+
+```html
+<section data-octop-page="home" data-title="首页">…</section>
+<section data-octop-page="detail" data-title="详情">…</section>
+<nav class="octop-tabbar">
+  <button class="octop-tab" data-octop-tab="home">首页</button>
+  <button class="octop-tab" data-octop-tab="detail">详情</button>
+</nav>
+```
+
+- First page shows by default; single-page spaces may omit pages entirely.
+- `octop.navigateTo(id, params)` pushes, `octop.navigateBack()` pops,
+  `octop.switchTab(id)` / `octop.reLaunch(id)` reset the stack.
+- Declarative: `data-octop-nav="detail"` (tap to push),
+  `data-octop-back` (tap to pop), `data-octop-tab="home"` (tab bar).
+- Left-edge swipe back, native header back button and title sync, and
+  per-page scroll restoration are provided by the base.
+- Lifecycle: `octop.onPageShow(id, params => …)`,
+  `octop.onPageHide(id, () => …)`, `octop.setNavigationBarTitle(title)`,
+  `octop.currentPage()`, `octop.pageDepth()`.
+
+### Feedback (never `alert`/`confirm`/`prompt`)
+
+- `octop.showToast(title, ms?)`
+- `await octop.showModal({ title, content, confirmText, cancelText, showCancel })`
+  → `{ confirm, cancel }`
+- `await octop.showActionSheet(items)` → `{ tapIndex }` (`-1` = cancelled)
+- `octop.showLoading(title?)` / `octop.hideLoading()`
+- `octop.vibrate('selection' | 'impact' | 'success' | 'warning' | 'error')`
+  — native haptics; always pair with a visual change.
+
+### State
+
+- `octop.getState()` / `octop.setState(state)` — same store as
+  `octopSpace`; JSON, under 256KB, persisted per space across updates.
+- `octop.setData(patch)` — mini-program style partial merge + persist.
+- `octop.onData(state => render(state))` — subscribe to setData.
+
+## 3. Components (injected CSS, token-driven)
+
+Design system (alpha.79): `octop-page/header/eyebrow/title/subtitle/card/
+section-title/muted/row/grid/stat(+value/label)/btn/btn-ghost/input/
+select/textarea/chip(+on)/list+list-row/empty/progress`.
+
+Runtime chrome (alpha.80): `octop-navbar(+title)`, `octop-tabbar+octop-tab
+(+on)`, `octop-cells+octop-cell(main/title/desc/value/arrow)`,
+`octop-switch(+on)`, `octop-segmented+octop-segment(+on)`,
+`octop-searchbar`, `octop-badge`, `octop-fab`. Dialog/toast/sheet/loading
+are created by the API, never hand-written.
+
+Colors only via `--octop-*` variables; spacing/radius/type come from the
+injected tokens. Touch targets ≥44px, text ≥13px, reduced-motion honored.
+
+## 4. Sandbox boundaries (validated, flagged in the space list)
+
+No network or external resources, no web storage, no form submission,
+single file under 512KB recommended (2MB hard cap), complete GUI with
+empty/error states, state only through the bridge. Validation codes and
+repair guidance live in `src/core/spaces.ts`; the expert-facing summary
+of this document is injected with every forwarded message
+(`buildSpaceProtocol` + `buildSpaceRuntimeSpec`).
+
+## 5. Versioning
+
+`SPACE_RUNTIME_VERSION` bumps on breaking API changes; additive APIs do
+not bump. Old spaces keep running: every runtime feature is opt-in
+(pages, tabs, dialogs), and unknown bridge messages are dropped.

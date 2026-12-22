@@ -46,6 +46,11 @@ interface SpaceWebViewProps {
   /** Connected-app read request from the page (approval handled by caller). */
   onDeviceRequest?: (request: { id: string; tool: string; input: unknown }) => void;
   /** Result to deliver back into the page; nonce distinguishes repeats. */
+  /** Runtime page-stack state (alpha.80): depth/title for native chrome. */
+  onNavState?: (nav: { depth: number; page: string; title: string }) => void;
+  onHaptic?: (kind: 'selection' | 'impact' | 'success' | 'warning' | 'error') => void;
+  /** Increment to ask the runtime to navigateBack (native back button). */
+  navBackSignal?: number;
   deviceResult?: {
     id: string;
     ok: boolean;
@@ -62,6 +67,9 @@ export function SpaceWebView({
   onReady,
   onLoadEnd,
   onDeviceRequest,
+  onNavState,
+  onHaptic,
+  navBackSignal,
   deviceResult,
 }: SpaceWebViewProps) {
   const hostRef = useRef<{ injectJavaScript: (script: string) => void } | null>(null);
@@ -72,6 +80,12 @@ export function SpaceWebView({
       `document.dispatchEvent(new CustomEvent('octop-device-result',{detail:${detail}}));true;`,
     );
   }, [deviceResult]);
+  useEffect(() => {
+    if (!navBackSignal) return;
+    hostRef.current?.injectJavaScript(
+      "document.dispatchEvent(new CustomEvent('octop-nav-back'));true;",
+    );
+  }, [navBackSignal]);
   return (
     <SpaceHost
       ref={instance => {
@@ -99,6 +113,10 @@ export function SpaceWebView({
           onReady?.();
         } else if (message?.type === 'device.request') {
           onDeviceRequest?.(message);
+        } else if (message?.type === 'nav.state') {
+          onNavState?.(message);
+        } else if (message?.type === 'ui.haptic') {
+          onHaptic?.(message.kind);
         }
       }}
       showsVerticalScrollIndicator={false}

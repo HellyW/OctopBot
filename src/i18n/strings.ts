@@ -666,6 +666,7 @@ const zh = {
     unpin: '取消置顶',
     pinned: '已置顶',
     editWithExpert: '让专家改',
+    back: '返回',
     editDraft: (title: string) => `修改空间「${title}」：`,
     sendRepair: '发给专家修复',
     viewProgress: '查看创建进度',
@@ -691,6 +692,7 @@ const zh = {
       'no-design-system': '未使用统一设计系统',
       'hardcoded-colors': '写死颜色过多',
       'inline-style-heavy': '内联样式过多',
+      'blocking-dialog': '用了系统弹窗',
     },
   },
   resources: {
@@ -2281,6 +2283,7 @@ const en: Dict = {
     unpin: 'Unpin',
     pinned: 'Pinned',
     editWithExpert: 'Ask expert to edit',
+    back: 'Back',
     editDraft: (title: string) => `Edit the space "${title}": `,
     sendRepair: 'Send to expert to fix',
     viewProgress: 'View creation progress',
@@ -2306,6 +2309,7 @@ const en: Dict = {
       'no-design-system': 'Not using the design system',
       'hardcoded-colors': 'Too many hardcoded colors',
       'inline-style-heavy': 'Too many inline styles',
+      'blocking-dialog': 'Uses blocking dialogs',
     },
   },
   resources: {
