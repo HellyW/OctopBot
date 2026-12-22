@@ -67,7 +67,8 @@ describe('buildRouterPrompt', () => {
   });
 
   it('includes the bounded unfinished-task note only when provided (alpha.66)', () => {
-    const note = '未完成任务（用户可能在补充/修正/取消其中之一）：\n- 「查周四的票」→ 出行专家（执行中，刚刚发送）';
+    const note =
+      '未完成任务（用户可能在补充/修正/取消其中之一）：\n- 「查周四的票」→ 出行专家（执行中，刚刚发送）';
     const withNote = buildRouterPrompt('不要查了', experts, [], 'main', note);
     expect(withNote).toContain('未完成任务');
     expect(withNote).toContain('查周四的票');
@@ -591,6 +592,9 @@ describe('mergeMainChatEntries', () => {
     };
     const done = { ...entry('a'), status: 'done' as const, assistantText: '完成。' };
     expect(mergeMainChatEntries([running], [done])[0].status).toBe('done');
+    // Alpha.78: terminal status, but the fuller reply text survives.
+    expect(mergeMainChatEntries([running], [done])[0].assistantText).toBe(running.assistantText);
+    expect(mergeMainChatEntries([done], [running])[0].assistantText).toBe(running.assistantText);
     expect(mergeMainChatEntries([done], [running])[0].status).toBe('done');
     const failed = { ...entry('a'), status: 'failed' as const, assistantText: '出错' };
     const waiting = { ...entry('a'), status: 'waiting' as const, assistantText: '' };

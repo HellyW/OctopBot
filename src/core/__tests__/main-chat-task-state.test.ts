@@ -1,8 +1,11 @@
 import type { MainChatEntry } from '../main-chat';
 import {
   advanceExpertTurnWatch,
+  chooseCompleteReply,
   createExpertTurnWatch,
   deriveMainTaskFlags,
+  extractStoredAnswer,
+  frameBelongsToThread,
   type ExpertTurnWatchState,
 } from '../main-chat-task-state';
 
@@ -78,7 +81,7 @@ describe('advanceExpertTurnWatch (done alone never settles a routed turn)', () =
       { type: 'done' },
       { type: 'turn.ended' },
     ]);
-    expect(actions).toEqual(['continue', 'continue', 'pending', 'finish']);
+    expect(actions).toEqual(['pending', 'resumed', 'pending', 'finish']);
   });
 
   it('activity after done resumes: that done was a sub-turn boundary', () => {
@@ -138,12 +141,79 @@ describe('advanceExpertTurnWatch (done alone never settles a routed turn)', () =
     );
     expect(next.action).toEqual({
       kind: 'finish',
-      outcome: { hitlPaused: false, failed: false, inactive: true, errorMessage: null },
+      outcome: {
+        hitlPaused: false,
+        failed: false,
+        inactive: true,
+        probedInactive: true,
+        errorMessage: null,
+      },
     });
   });
 
   it('send mode ignores the initial subscribe turn_status', () => {
     const { actions } = feed([{ type: 'turn_status', active: false }, { type: 'token' }]);
     expect(actions).toEqual(['continue', 'continue']);
+  });
+});
+
+describe('alpha.78 terminal guarantee', () => {
+  it('team continuing settles on inactive probe, never hangs', () => {
+    const { actions } = feed([
+      { type: 'token' },
+      { type: 'done', team_member_continuing: true },
+      { type: 'turn_status', active: true },
+      { type: 'turn_status', active: false },
+    ]);
+    expect(actions).toEqual(['continue', 'pending', 'continue', 'finish']);
+  });
+
+  it('inactive probe after activity finishes even without done', () => {
+    let state = createExpertTurnWatch();
+    state = advanceExpertTurnWatch(state, { type: 'token' }, routed).state;
+    const next = advanceExpertTurnWatch(state, { type: 'turn_status', active: false }, routed);
+    expect(next.action).toEqual({
+      kind: 'finish',
+      outcome: {
+        hitlPaused: false,
+        failed: false,
+        inactive: false,
+        probedInactive: true,
+        errorMessage: null,
+      },
+    });
+  });
+
+  it('foreign thread frames are rejected, absent thread_id passes', () => {
+    expect(frameBelongsToThread({ thread_id: 'other' }, 't1')).toBe(false);
+    expect(frameBelongsToThread({ thread_id: 't1' }, 't1')).toBe(true);
+    expect(frameBelongsToThread({}, 't1')).toBe(true);
+  });
+
+  it('complete reply: stored longer wins, streamed longer wins', () => {
+    expect(chooseCompleteReply('部分', '完整回复全文')).toBe('完整回复全文');
+    expect(chooseCompleteReply('完整回复全文', '部分')).toBe('完整回复全文');
+    expect(chooseCompleteReply('部分', '')).toBe('部分');
+    expect(chooseCompleteReply('', '存储回复')).toBe('存储回复');
+  });
+
+  it('stored answer stops at the next user row', () => {
+    const row = (role: string, text: string) => ({
+      role,
+      content: [{ type: 'text', text }],
+    });
+    const messages = [
+      row('user', '查一下'),
+      row('assistant', '第一段'),
+      row('assistant', '第二段'),
+      row('user', '另一个问题'),
+      row('assistant', '不该串进来'),
+    ];
+    expect(extractStoredAnswer(messages, '查一下')).toEqual({
+      found: true,
+      text: '第一段\n第二段',
+      failed: false,
+    });
+    expect(extractStoredAnswer(messages, '不存在').found).toBe(false);
   });
 });

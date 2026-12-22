@@ -20,6 +20,8 @@
  */
 
 import { ThreadsApi, readableText } from '@/core/api/threads';
+import { extractStoredAnswer } from '@/core/main-chat-task-state';
+import { joinHistoryRows } from '@/core/chat/history-paging';
 import type { HttpClient } from '@/core/api/http';
 import type { HitlPendingPayload } from '@/core/api/types';
 import {
@@ -577,9 +579,11 @@ export async function reconcileRoutedEntry(
 ): Promise<RoutedReconcileResult | null> {
   if (!entry.agentId || !entry.threadId) return null;
   try {
-    const page = await new ThreadsApi(http).history(entry.agentId, entry.threadId, {
-      limit: 50,
-    });
+    const api = new ThreadsApi(http);
+    // Alpha.78: 50 rows (tool rows included) often cut a long turn's
+    // user row out of the page, and "not found" used to report
+    // running forever. Read up to three 200-row pages, older in front.
+    let page = await api.history(entry.agentId, entry.threadId, { limit: 200 });
     if (page.hitl_pending?.pending_id) {
       return {
         status: 'waiting',
@@ -596,38 +600,30 @@ export async function reconcileRoutedEntry(
         threadTitle: entry.threadTitle || null,
       };
     }
-    // Finished: the stored answer follows our user row. Match the newest
-    // user row carrying this message (corrections fold extra lines after
-    // the original, so compare the first line), then join the assistant
-    // text after it.
-    const firstLine = entry.userText.split('\n')[0]?.trim() ?? '';
-    let userAt = -1;
-    page.messages.forEach((message, index) => {
-      if (message.role !== 'user') return;
-      const text = readableText(message.content).trim();
-      if (text === entry.userText.trim() || (firstLine && text.startsWith(firstLine))) {
-        userAt = index;
-      }
-    });
-    if (userAt < 0) {
-      // Our user row is outside this history page; do not fabricate a
-      // finished empty answer — the watcher/inactive path settles it.
+    let messages = page.messages;
+    let answer = extractStoredAnswer(messages, entry.userText);
+    for (let hop = 1; !answer.found && page.has_more && hop < 3; hop += 1) {
+      page = await api.history(entry.agentId, entry.threadId, {
+        limit: 200,
+        offset: hop * 200,
+      });
+      messages = joinHistoryRows(page.messages, messages);
+      answer = extractStoredAnswer(messages, entry.userText);
+    }
+    if (!answer.found) {
+      // Turn is inactive server-side: it ended, whatever the page
+      // holds. Terminal truth beats an eternal 处理中 (alpha.78);
+      // keep whatever text already streamed into the entry.
       return {
-        status: 'running',
+        status: 'done',
         assistantText: entry.assistantText,
         hitlPending: null,
         threadTitle: entry.threadTitle || null,
       };
     }
-    const answers = page.messages
-      .slice(userAt + 1)
-      .filter(message => message.role === 'assistant')
-      .map(message => readableText(message.content))
-      .filter(Boolean);
-    const failed = page.messages.slice(userAt + 1).some(message => message.status === 'error');
     return {
-      status: failed && answers.length === 0 ? 'failed' : 'done',
-      assistantText: answers.join('\n') || entry.assistantText,
+      status: answer.failed ? 'failed' : 'done',
+      assistantText: answer.text || entry.assistantText,
       hitlPending: null,
       threadTitle: entry.threadTitle || null,
     };

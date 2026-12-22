@@ -1705,6 +1705,14 @@ function mergeEntryPair(a: MainChatEntry, b: MainChatEntry): MainChatEntry {
   const routed = winner.agentId && winner.threadId ? winner : loser;
   return {
     ...winner,
+    // Alpha.78: terminal status wins, but the longer reply text wins
+    // too — a done copy holding a partial must not erase the fuller
+    // text a running copy had already streamed.
+    assistantText:
+      loser.assistantText.length > winner.assistantText.length
+        ? loser.assistantText
+        : winner.assistantText,
+    completedAt: winner.completedAt ?? loser.completedAt,
     attachments: winner.attachments?.length ? winner.attachments : loser.attachments,
     agentId: routed.agentId,
     agentName: routed.agentName,

@@ -179,7 +179,7 @@ import {
   threadTurnKey,
   type TaskBoardRow,
 } from '@/core/main-chat-parallel';
-import { deriveMainTaskFlags } from '@/core/main-chat-task-state';
+import { chooseCompleteReply, deriveMainTaskFlags } from '@/core/main-chat-task-state';
 import {
   decideBurst,
   mergeBurstText,
@@ -1662,6 +1662,20 @@ function ThreadScreenInner({
       }
     } finally {
       reconcileLoopRef.current = false;
+      // Alpha.78: a running entry reconcile could not settle (history
+      // still running after an inactive watch, network null) must not
+      // strand in 处理中 until the next navigation — re-check shortly.
+      const stranded = activeMainChatEntries(mainTranscriptRef.current).some(
+        row =>
+          row.status === 'running' &&
+          !!row.agentId &&
+          !!row.threadId &&
+          !activeRoutesRef.current.has(row.id) &&
+          watcherEntryRef.current !== row.id,
+      );
+      if (stranded) {
+        setTimeout(() => void reconcileMainActiveRef.current(), 8_000);
+      }
     }
   };
   const reconcileOneActive = async (entry: MainChatEntry): Promise<void> => {
@@ -3312,27 +3326,25 @@ function ThreadScreenInner({
           void markSpaceFailed(mainScope, creatingSpaceId).catch(() => undefined);
         }
       }
-      // Reply-landing guarantee (alpha.70): a done turn with no text
-      // must prove itself against stored history before the entry may
-      // settle done — otherwise the main chat shows 完成 with no
-      // expert reply while the expert thread is still processing.
-      // History running keeps the entry running; reconcile re-watches.
+      // Reply-landing guarantee (alpha.70, completed alpha.78):
+      // ALWAYS prove the settled reply against stored history, not
+      // only when streamed text is empty — a non-empty partial (missed
+      // tokens, team wrap-up after done) used to settle incomplete
+      // forever. Stored wins when it carries more; history running
+      // keeps the entry running when we have no text or settled only
+      // by inactive probe (turn.ended never proved release).
       let stillRunningOnServer = false;
-      if (
-        !result.hitlPaused &&
-        !result.failed &&
-        !result.cancelled &&
-        !active.cancelled &&
-        !finalAssistantText.trim()
-      ) {
+      if (!result.hitlPaused && !result.cancelled && !active.cancelled) {
         const stored = await reconcileRoutedEntry(httpClientRef.current, {
           ...(mainTranscriptRef.current.find(row => row.id === entryId) as MainChatEntry),
           userText: [text, ...active.corrections.map(fold => fold.text)].join('\n'),
+          assistantText: finalAssistantText,
         }).catch(() => null);
-        if (stored?.status === 'running') {
+        if (stored?.status === 'running' && (!finalAssistantText.trim() || result.probedInactive)) {
           stillRunningOnServer = true;
-        } else if (stored?.assistantText.trim()) {
-          finalAssistantText = stored.assistantText;
+          finalAssistantText = chooseCompleteReply(finalAssistantText, stored.assistantText);
+        } else if (stored && stored.status !== 'running') {
+          finalAssistantText = chooseCompleteReply(finalAssistantText, stored.assistantText);
         }
       }
       routedCancelRef.current.delete(entryId);

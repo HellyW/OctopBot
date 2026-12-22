@@ -42,6 +42,7 @@ import { formatUnfinishedTasks } from '@/core/main-chat-task-control';
 import {
   advanceExpertTurnWatch,
   createExpertTurnWatch,
+  frameBelongsToThread,
 } from '@/core/main-chat-task-state';
 import {
   ROUTING_INDEX_MAX_EXPERTS,
@@ -892,6 +893,8 @@ export interface ExpertTurnResult {
   cancelled?: boolean;
   /** Watch mode only: subscribe found no active turn (already finished). */
   inactive?: boolean;
+  /** Settled by inactive probe: history reconcile arbitrates. */
+  probedInactive?: boolean;
   errorMessage: string | null;
 }
 
@@ -956,6 +959,8 @@ function expertTurn(options: ExpertTurnOptions, send: boolean): Promise<ExpertTu
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let probeTimer: ReturnType<typeof setTimeout> | null = null;
+    let silenceTimer: ReturnType<typeof setTimeout> | null = null;
+    let probesSinceFrame = 0;
     let unansweredProbes = 0;
     // Alpha.70: done alone never settles a routed turn. The watch holds
     // the outcome pending until turn.ended, or a turn_status probe
@@ -970,6 +975,13 @@ function expertTurn(options: ExpertTurnOptions, send: boolean): Promise<ExpertTu
         if (settled) {
           return;
         }
+        // Alpha.78: another thread's frames on this agent socket must
+        // not settle/resume/pollute this turn.
+        if (!frameBelongsToThread(frame as { thread_id?: unknown }, options.threadId)) {
+          return;
+        }
+        probesSinceFrame = 0;
+        armSilenceWatchdog();
         options.onFrame?.(frame);
         if (frame.type === 'token' && typeof frame.content === 'string') {
           text += frame.content;
@@ -1015,6 +1027,7 @@ function expertTurn(options: ExpertTurnOptions, send: boolean): Promise<ExpertTu
         clearTimeout(timer);
       }
       clearProbe();
+      if (silenceTimer !== null) clearTimeout(silenceTimer);
       socket.close();
       resolve({ text, threadTitle, ...outcome });
     };
@@ -1045,6 +1058,41 @@ function expertTurn(options: ExpertTurnOptions, send: boolean): Promise<ExpertTu
         scheduleProbe(5000);
       }, delayMs);
     };
+
+    // Alpha.78 terminal guarantee: a routed/watch turn whose terminal
+    // frames were lost (socket stayed open, team member finished
+    // elsewhere) used to hang in 处理中 forever — probes only ran
+    // after done. Silence now probes subscribe: turn_status inactive
+    // after activity settles via the watch; three unanswered probes
+    // settle as probedInactive and history reconcile arbitrates
+    // (running there keeps the entry running under a fresh watcher).
+    const armSilenceWatchdog = () => {
+      if (options.awaitTurnEnd !== true || settled) return;
+      if (silenceTimer !== null) clearTimeout(silenceTimer);
+      silenceTimer = setTimeout(
+        () => {
+          silenceTimer = null;
+          if (settled) return;
+          probesSinceFrame += 1;
+          if (probesSinceFrame > 3) {
+            finish(
+              watch.pending ?? {
+                hitlPaused: false,
+                failed: false,
+                inactive: !send,
+                probedInactive: true,
+                errorMessage: null,
+              },
+            );
+            return;
+          }
+          socket.subscribe(options.threadId);
+          armSilenceWatchdog();
+        },
+        send ? 45_000 : 12_000,
+      );
+    };
+    armSilenceWatchdog();
 
     options.registerCancel?.(() => {
       socket.cancel(options.threadId);
@@ -1367,8 +1415,7 @@ async function classifyWithDefaultExpert(
                   entry.status === 'routing',
               )
               .filter(
-                (entry, index, rows) =>
-                  !(index === rows.length - 1 && entry.userText === message),
+                (entry, index, rows) => !(index === rows.length - 1 && entry.userText === message),
               )
               .map(entry => ({
                 text: entry.userText,
