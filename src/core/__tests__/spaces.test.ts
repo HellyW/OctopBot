@@ -97,6 +97,8 @@ describe('spaces core', () => {
     expect(protocol).toContain('octopSpace');
     expect(protocol).toContain('必须 GUI');
     expect(protocol).toContain('禁止 localStorage');
+    expect(protocol).toContain('octop-page');
+    expect(protocol).toContain('模板骨架');
   });
 
   const goodSpace =
@@ -105,9 +107,9 @@ describe('spaces core', () => {
     '<style>body{background:var(--octop-bg);color:var(--octop-text)}' +
     '.card{background:var(--octop-surface);border:1px solid var(--octop-border)}' +
     'button{background:var(--octop-accent);min-height:44px}</style></head>' +
-    '<body><header><h1>习惯打卡</h1></header><main class="card">' +
+    '<body><main class="octop-page"><header class="octop-header"><h1 class="octop-title">习惯打卡</h1></header><section class="octop-card">' +
     '<p id="empty">还没有记录，点下面按钮开始。</p><ul id="list"></ul>' +
-    '<button id="add">打卡</button></main>' +
+    '<button id="add" class="octop-btn">打卡</button></section></main>' +
     '<script>var state=window.octopSpace.getState()||{days:[]};' +
     'function render(){document.getElementById("list").innerHTML=' +
     'state.days.map(function(d){return "<li>"+d+"</li>"}).join("")}' +
@@ -208,6 +210,8 @@ describe('spaces core', () => {
     expect(html).toContain('State exceeds');
     expect(html).toContain("type:'ready'");
     expect(html).toContain('box-sizing:border-box');
+    expect(html).toContain('.octop-card{');
+    expect(html).toContain('--octop-radius-l');
     const scaled = buildSpaceHtml(
       goodSpace,
       { bg: '#000', surface: '#111', text: '#fff', muted: '#888', accent: '#00f', border: '#222', dark: true, fontScale: 2 },
@@ -254,5 +258,19 @@ describe('space list experience (alpha.56)', () => {
     ]);
     expect(parsed.find(r => r.id === 'a')).toMatchObject({ pinned: true, lastOpenedAt: 42 });
     expect(parsed.find(r => r.id === 'b')?.pinned).toBeUndefined();
+  });
+});
+
+describe('space design system (alpha.79)', () => {
+  it('flags free-form CSS spaces as low quality', () => {
+    const issues = validateSpaceHtml(
+      '<html><head><title>x</title><meta name="viewport" content="width=device-width"></head>' +
+        '<body style="background:#ffffff"><div style="color:#111111">内容</div>' +
+        '<button style="background:#ff0000;color:#00ff00;border-color:#0000ff">点</button>' +
+        '<p style="color:#123456">更多内容更多内容</p><script>octopSpace.getState()</script></body></html>',
+    );
+    const codes = issues.map(i => i.code);
+    expect(codes).toContain('no-design-system');
+    expect(codes).toContain('hardcoded-colors');
   });
 });

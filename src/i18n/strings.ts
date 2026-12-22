@@ -688,6 +688,9 @@ const zh = {
       'no-theme-vars': '未用主题变量',
       'no-state-bridge': '未接状态桥',
       'no-viewport': '缺少移动端布局声明',
+      'no-design-system': '未使用统一设计系统',
+      'hardcoded-colors': '写死颜色过多',
+      'inline-style-heavy': '内联样式过多',
     },
   },
   resources: {
@@ -2300,6 +2303,9 @@ const en: Dict = {
       'no-theme-vars': 'Does not use theme variables',
       'no-state-bridge': 'State bridge not connected',
       'no-viewport': 'Missing mobile viewport',
+      'no-design-system': 'Not using the design system',
+      'hardcoded-colors': 'Too many hardcoded colors',
+      'inline-style-heavy': 'Too many inline styles',
     },
   },
   resources: {

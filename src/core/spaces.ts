@@ -59,7 +59,10 @@ export type SpaceIssueCode =
   | 'web-storage'
   | 'no-theme-vars'
   | 'no-state-bridge'
-  | 'no-viewport';
+  | 'no-viewport'
+  | 'no-design-system'
+  | 'hardcoded-colors'
+  | 'inline-style-heavy';
 
 export interface SpaceIssue {
   code: SpaceIssueCode;
@@ -108,6 +111,14 @@ export function validateSpaceHtml(html: string): SpaceIssue[] {
   if (!html.includes('--octop-')) push('no-theme-vars', 'warning');
   if (!html.includes('octopSpace')) push('no-state-bridge', 'warning');
   if (!/name\s*=\s*["']viewport["']/i.test(html)) push('no-viewport', 'warning');
+  // Quality gate (alpha.79): spaces must use the injected design system
+  // instead of free-form CSS — that is what makes quality consistent
+  // regardless of which model wrote the page.
+  if (!/class\s*=\s*["'][^"']*octop-/.test(html)) push('no-design-system', 'warning');
+  const hexColors = html.match(/#[0-9a-f]{3,8}\b/gi) ?? [];
+  if (hexColors.length > 4) push('hardcoded-colors', 'warning');
+  const inlineStyles = html.match(/\sstyle\s*=/gi) ?? [];
+  if (inlineStyles.length > 8) push('inline-style-heavy', 'warning');
   return issues;
 }
 
@@ -189,6 +200,9 @@ export const SPACE_ISSUE_GUIDANCE: Record<SpaceIssueCode, string> = {
   'no-theme-vars': '未用主题变量：颜色走 --octop-* 变量跟随深浅色。',
   'no-state-bridge': '未接状态桥：用户数据用 window.octopSpace 持久化，刷新不丢。',
   'no-viewport': '缺少 viewport：按移动端宽度布局。',
+  'no-design-system': '未用设计系统：改用注入的 octop-* 组件类（octop-page/card/btn/input/stat/empty 等），不要自由写 CSS。',
+  'hardcoded-colors': '写死颜色过多：颜色只用 --octop-* 变量，深浅色自动跟随。',
+  'inline-style-heavy': '内联样式过多：样式收进 <style> 并优先用 octop-* 组件类。',
 };
 
 /**
@@ -375,6 +389,45 @@ export interface SpaceThemeVars {
   fontScale?: number;
 }
 
+
+/** Injected design system (alpha.79): one token/component set for every
+ * space, so quality does not depend on the generating model. Experts
+ * compose with octop-* classes; free-form CSS is the exception. */
+export const SPACE_DESIGN_CSS =
+  ':root{--octop-space-1:4px;--octop-space-2:8px;--octop-space-3:12px;' +
+  '--octop-space-4:16px;--octop-space-5:20px;--octop-space-6:24px;' +
+  '--octop-radius-s:10px;--octop-radius-m:14px;--octop-radius-l:20px;' +
+  '--octop-shadow:0 1px 2px rgba(0,0,0,.06),0 8px 24px rgba(0,0,0,.06)}' +
+  '.octop-page{max-width:720px;margin:0 auto;padding:var(--octop-space-5) var(--octop-space-4) calc(var(--octop-space-6) + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:var(--octop-space-4)}' +
+  '.octop-header{display:flex;flex-direction:column;gap:var(--octop-space-1);padding-top:var(--octop-space-2)}' +
+  '.octop-eyebrow{font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--octop-accent)}' +
+  '.octop-title{font-size:28px;line-height:1.15;font-weight:700;letter-spacing:-.02em;margin:0}' +
+  '.octop-subtitle{font-size:15px;line-height:1.5;color:var(--octop-muted);margin:0}' +
+  '.octop-card{background:var(--octop-surface);border:1px solid var(--octop-border);border-radius:var(--octop-radius-l);padding:var(--octop-space-4);box-shadow:var(--octop-shadow);display:flex;flex-direction:column;gap:var(--octop-space-3)}' +
+  '.octop-section-title{font-size:17px;font-weight:600;margin:0}' +
+  '.octop-muted{color:var(--octop-muted);font-size:14px;line-height:1.5}' +
+  '.octop-row{display:flex;align-items:center;gap:var(--octop-space-3)}' +
+  '.octop-spacer{flex:1}' +
+  '.octop-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:var(--octop-space-3)}' +
+  '.octop-stat{background:var(--octop-surface);border:1px solid var(--octop-border);border-radius:var(--octop-radius-m);padding:var(--octop-space-4);display:flex;flex-direction:column;gap:2px}' +
+  '.octop-stat-value{font-size:26px;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums}' +
+  '.octop-stat-label{font-size:13px;color:var(--octop-muted)}' +
+  '.octop-btn{appearance:none;border:0;border-radius:999px;min-height:48px;padding:0 var(--octop-space-5);font-size:16px;font-weight:600;background:var(--octop-accent);color:#fff;cursor:pointer;transition:transform .12s ease,opacity .12s ease}' +
+  '.octop-btn:active{transform:scale(.98);opacity:.9}' +
+  '.octop-btn:disabled{opacity:.45;cursor:default}' +
+  '.octop-btn-ghost{background:transparent;color:var(--octop-accent);border:1px solid var(--octop-border)}' +
+  '.octop-input,.octop-select,.octop-textarea{width:100%;min-height:48px;border:1px solid var(--octop-border);border-radius:var(--octop-radius-m);background:var(--octop-surface);padding:0 var(--octop-space-4);font-size:16px;outline:none}' +
+  '.octop-input:focus,.octop-select:focus,.octop-textarea:focus{border-color:var(--octop-accent)}' +
+  '.octop-chip{display:inline-flex;align-items:center;min-height:32px;padding:0 var(--octop-space-3);border-radius:999px;border:1px solid var(--octop-border);font-size:13px;font-weight:500}' +
+  '.octop-chip-on{background:var(--octop-accent);border-color:var(--octop-accent);color:#fff}' +
+  '.octop-list{display:flex;flex-direction:column}' +
+  '.octop-list-row{display:flex;align-items:center;gap:var(--octop-space-3);min-height:52px;padding:var(--octop-space-2) 0;border-bottom:1px solid var(--octop-border)}' +
+  '.octop-list-row:last-child{border-bottom:0}' +
+  '.octop-empty{text-align:center;padding:var(--octop-space-6) var(--octop-space-4);color:var(--octop-muted);font-size:15px;line-height:1.6}' +
+  '.octop-progress{height:8px;border-radius:999px;background:var(--octop-border);overflow:hidden}' +
+  '.octop-progress>div{height:100%;border-radius:999px;background:var(--octop-accent);transition:width .3s ease}' +
+  '@media (prefers-reduced-motion:reduce){.octop-btn,.octop-progress>div{transition:none}}';
+
 const CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
   "img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; " +
@@ -439,7 +492,7 @@ export function buildSpaceHtml(
     `})();</script>`;
   const head = `<meta http-equiv="Content-Security-Policy" content="${CSP}">` +
     `<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">` +
-    `<style>${vars}</style>${bridge}`;
+    `<style>${vars}${SPACE_DESIGN_CSS}</style>${bridge}`;
   if (/<head[^>]*>/i.test(html)) {
     return html.replace(/<head[^>]*>/i, match => `${match}${head}`);
   }
@@ -466,6 +519,18 @@ export function buildSpaceProtocol(): string {
     '变更后 setState(state) 再 render。更新同 slug 换页不丢状态，改版时兼容旧状态结构。',
     '【边界】无网络：禁止外链资源/CDN/字体、fetch/XHR/WebSocket、表单提交、window.open、alert；',
     '图片 data URI 或 CSS/SVG 绘制。单文件 <512KB（硬上限 2MB）。<title> 写清空间名。',
+    '【设计系统·必须】客户端注入统一设计系统，优先用组件类拼界面，不要自由写 CSS：',
+    'octop-page（页容器）/octop-header/octop-eyebrow/octop-title/octop-subtitle/octop-card/',
+    'octop-section-title/octop-muted/octop-row/octop-grid/octop-stat+octop-stat-value+octop-stat-label/',
+    'octop-btn（主按钮）/octop-btn-ghost/octop-input/octop-select/octop-textarea/octop-chip+octop-chip-on/',
+    'octop-list+octop-list-row/octop-empty/octop-progress。间距圆角字号已定版，不要另设；',
+    '自定义 CSS 只补布局细节，颜色只用 --octop-* 变量，禁止写死 hex 色值堆砌、禁止内联样式刷屏。',
+    '【模板骨架】<body><main class="octop-page"><header class="octop-header">',
+    '<div class="octop-eyebrow">分类</div><h1 class="octop-title">标题</h1>',
+    '<p class="octop-subtitle">一句话说明</p></header>',
+    '<section class="octop-card">…内容/控件…</section></main></body>，在此骨架上填功能。',
+    '【质感】信息层级：一屏一个主标题、一个主操作；数字用 stat 大字；列表用 list-row 分隔；',
+    '留白用卡片间距不要挤；文案短、动词开头；不要 emoji 当图标、不要渐变彩虹、不要阴影堆叠。',
     '【状态齐全】空状态（无数据时引导操作）、错误状态（输入不合法给提示不崩）、完成/成功反馈都要有；',
     '脚本出错页面不能白屏，关键渲染包 try/catch 并显示可恢复提示。',
     '【连接应用】需要日历/提醒/健康等本机数据时用 await window.octopSpace.requestDevice(tool,input)，',
