@@ -181,9 +181,10 @@ export function buildSpaceRuntimeSpec(): string {
     'octop.vibrate("selection"|"impact"|"success")。禁止 alert/confirm。',
     '状态：octop.getState()/setState(s) 同 octopSpace；局部更新用 octop.setData({count:3})（合并+持久化），',
     'octop.onData(s=>render(s)) 订阅。',
-    '组件类（底座注入）：octop-navbar/octop-tabbar+octop-tab/octop-cells+octop-cell（列表行，含',
+    '组件类（底座注入）：octop-navbar+octop-navbar-title/octop-tabbar+octop-tab（+octop-tab-on 选中态）/octop-cells+octop-cell（列表行，含',
     'octop-cell-main/title/desc/value/arrow）/octop-switch（+octop-switch-on）/octop-segmented+octop-segment',
     '（+octop-segment-on）/octop-searchbar/octop-badge/octop-fab，配合 octop-page/card/btn/input/stat/empty。',
+    '其它 API：octop.currentPage()/pageDepth() 查当前页、octop.reLaunch(id) 重置页面栈、octop.version 底座版本。',
     '单页面空间不用 data-octop-page 也能跑；需要详情页/设置页/tab 时必须用底座导航，不要自己 show/hide 造轮子。',
   ].join('\n');
 }

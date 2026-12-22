@@ -151,8 +151,9 @@ import {
   type DeviceOutcome,
 } from '@/core/device-protocol';
 import {
+  attachSpaceProtocol,
   buildSpaceContextForExpert,
-  buildSpaceProtocol,
+  shouldAttachSpaceProtocol,
   isSpaceCreationRequest,
   spacePlaceholderTitle,
   spaceSlugFromPath,
@@ -2280,7 +2281,9 @@ function ThreadScreenInner({
         threadId &&
         socket.sendUserTurn({
           ...turnOptionsRef.current,
-          text,
+          // Direct expert chat: space asks carry the full spec too —
+          // no expert builds a space without the technical doc.
+          text: shouldAttachSpaceProtocol(text) ? attachSpaceProtocol(text) : text,
           thread_id: threadId,
           attachments,
         })
@@ -3124,7 +3127,7 @@ function ThreadScreenInner({
         recordDeviceCall(call.tool, outcome.ok, outcome.ok ? undefined : outcome.error);
         return outcome;
       };
-      let forwardedText = `${mergedText}\n\n${buildSpaceProtocol()}`;
+      let forwardedText = attachSpaceProtocol(mergedText);
       // Spaces are part of the conversation: the owning expert sees its
       // spaces and what the user did in them on the next message.
       if (mainScope) {
@@ -3169,7 +3172,7 @@ function ThreadScreenInner({
         const fast = fastPathCall(mergedText, deviceToolList);
         if (fast && !active.cancelled) {
           const outcome = await executeDeviceCall(fast);
-          forwardedText = `${mergedText}\n\n${formatDeviceResult(fast.tool, outcome)}`;
+          forwardedText = `${forwardedText}\n\n${formatDeviceResult(fast.tool, outcome)}`;
         }
         forwardedText = `${forwardedText}\n${buildDeviceManifest(deviceToolList)}`;
       }
@@ -3617,7 +3620,7 @@ function ThreadScreenInner({
         threadId &&
         socketRef.current?.sendUserTurn({
           ...turnOptionsRef.current,
-          text,
+          text: shouldAttachSpaceProtocol(text) ? attachSpaceProtocol(text) : text,
           thread_id: threadId,
           attachments,
         })

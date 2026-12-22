@@ -1,4 +1,5 @@
 import {
+  attachSpaceProtocol,
   buildSpaceContextForExpert,
   buildSpaceHtml,
   buildSpaceProtocol,
@@ -10,6 +11,7 @@ import {
   sortSpacesForList,
   spaceAgeBucket,
   isSpaceHtmlContent,
+  shouldAttachSpaceProtocol,
   slugifySpaceName,
   spaceHasErrors,
   spacePlaceholderTitle,
@@ -99,6 +101,32 @@ describe('spaces core', () => {
     expect(protocol).toContain('禁止 localStorage');
     expect(protocol).toContain('octop-page');
     expect(protocol).toContain('模板骨架');
+    // Complete technical doc: every component/API + advanced example.
+    for (const token of [
+      'octop-spacer', 'octop-navbar-title', 'octop-tab-on', 'octop-cells',
+      'octop-switch', 'octop-segmented', 'octop-searchbar', 'octop-fab',
+      'octop.navigateBack', 'octop.switchTab', 'octop.showModal',
+      'octop.showActionSheet', 'octop.setData', 'octop.onData',
+      'octop.currentPage', 'octop.reLaunch', '高级示例', 'data-octop-tab',
+    ]) {
+      expect(protocol).toContain(token);
+    }
+  });
+
+  it('attaches the spec on every space path, once', () => {
+    expect(shouldAttachSpaceProtocol('做一个记账空间')).toBe(true);
+    expect(shouldAttachSpaceProtocol('修改空间「打卡」：加个图表')).toBe(true);
+    expect(shouldAttachSpaceProtocol('帮我做个记账页面')).toBe(true);
+    expect(shouldAttachSpaceProtocol('今天天气怎么样')).toBe(false);
+    const once = attachSpaceProtocol('做一个空间');
+    expect(once).toContain('[Spaces 空间规范]');
+    expect(attachSpaceProtocol(once)).toBe(once);
+    const repair = buildSpaceRepairPrompt(
+      { title: '打卡', sourcePath: 'spaces/tracker.html' },
+      [{ code: 'no-design-system', severity: 'warning' }],
+    );
+    expect(repair).toContain('[Spaces 空间规范]');
+    expect(repair).toContain('octop.navigateTo');
   });
 
   const goodSpace =

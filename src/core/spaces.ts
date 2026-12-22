@@ -160,6 +160,8 @@ export function buildSpaceRepairPrompt(
     `空间「${record.title}」（${record.sourcePath}）不符合空间规范，请按下面逐项修复后，用同一 slug 重新交付 send_file，保留已有功能与状态结构：`,
     ...lines,
     '修复后自检：完整 GUI 界面、无外链无网络、状态走 window.octopSpace、主题变量、空/错误状态齐全。',
+    '',
+    buildSpaceProtocol(),
   ].join('\n');
 }
 
@@ -554,7 +556,7 @@ export function buildSpaceProtocol(): string {
     '图片 data URI 或 CSS/SVG 绘制。单文件 <512KB（硬上限 2MB）。<title> 写清空间名。',
     '【设计系统·必须】客户端注入统一设计系统，优先用组件类拼界面，不要自由写 CSS：',
     'octop-page（页容器）/octop-header/octop-eyebrow/octop-title/octop-subtitle/octop-card/',
-    'octop-section-title/octop-muted/octop-row/octop-grid/octop-stat+octop-stat-value+octop-stat-label/',
+    'octop-section-title/octop-muted/octop-row/octop-spacer/octop-grid/octop-stat+octop-stat-value+octop-stat-label/',
     'octop-btn（主按钮）/octop-btn-ghost/octop-input/octop-select/octop-textarea/octop-chip+octop-chip-on/',
     'octop-list+octop-list-row/octop-empty/octop-progress。间距圆角字号已定版，不要另设；',
     '自定义 CSS 只补布局细节，颜色只用 --octop-* 变量，禁止写死 hex 色值堆砌、禁止内联样式刷屏。',
@@ -570,13 +572,26 @@ export function buildSpaceProtocol(): string {
     '只读工具 calendar.list/reminders.list/health.summary/location.current/contacts.search/photos.list，',
     '每次请求用户会审批，被拒要显示降级界面不能崩。',
     buildSpaceRuntimeSpec(),
+    '【高级示例·多页+tab+状态】<section data-octop-page="home" data-title="首页"><main class="octop-page">',
+    '<header class="octop-header"><h1 class="octop-title">打卡</h1></header>',
+    '<div class="octop-stat"><span class="octop-stat-value" id="n">0</span><span class="octop-stat-label">总次数</span></div>',
+    '<button class="octop-btn" id="add">打卡一次</button>',
+    '<div class="octop-cells"><div class="octop-cell" data-octop-nav="detail"><div class="octop-cell-main">',
+    '<div class="octop-cell-title">详情</div></div><span class="octop-cell-arrow">›</span></div></div></main></section>',
+    '<section data-octop-page="detail" data-title="详情"><main class="octop-page">',
+    '<button class="octop-btn-ghost octop-btn" data-octop-back>返回</button><div class="octop-empty" id="d">暂无记录</div></main></section>',
+    '<nav class="octop-tabbar"><button class="octop-tab" data-octop-tab="home">首页</button>',
+    '<button class="octop-tab" data-octop-tab="detail">详情</button></nav>',
+    '<script>const st=octop.getState()||{n:0};const render=()=>{n.textContent=st.n};',
+    'add.onclick=()=>{st.n++;octop.setData({n:st.n});render();octop.showToast("已打卡");octop.vibrate("success")};render()</script>。',
+    '照此结构扩展：列表页→详情页、设置页、统计页都用底座导航与组件，不要自造。',
     '【交付自检】交付前逐项核对：GUI 完整、控件可用、状态刷新不丢、深浅色、无外链、空/错误状态。',
     '交付后用标题告诉用户空间已做好，在抽屉「空间」打开。',
   ].join('\n');
 }
 
 const SPACE_CREATION_RE =
-  /(做|建|创建|生成|开发|写|搞|弄|create|build|make)[^。！？\n]{0,24}(空间|仪表盘|打卡|追踪器|计划表|记账|计算器|dashboard|tracker|space)/i;
+  /(做|建|创建|生成|开发|写|搞|弄|create|build|make)[^。！？\n]{0,24}(空间|仪表盘|打卡|追踪器|计划表|记账|计算器|页面|应用|dashboard|tracker|space)/i;
 const SPACE_NOUN_RE = /(空间|仪表盘|dashboard)/i;
 const SPACE_QUESTION_RE = /(怎么样|如何|是什么|为什么|吗[？?]?\s*$|how|what|why)/i;
 
@@ -594,6 +609,25 @@ export function isSpaceCreationRequest(text: string): boolean {
 }
 
 /** Placeholder title from the request: first line, bounded. */
+const SPACE_MENTION_RE =
+  /(空间|仪表盘|dashboard|tracker|打卡|记账|计划表|追踪器|spaces\/[a-z0-9-_]+\.html)/i;
+
+/**
+ * Does this expert-bound message need the full space spec attached?
+ * Main-chat forwarding always attaches it; direct expert chat attaches
+ * it whenever the ask is about creating/editing/repairing a space, so
+ * no expert ever builds one without the technical doc (alpha.81).
+ */
+export function shouldAttachSpaceProtocol(text: string): boolean {
+  return isSpaceCreationRequest(text) || SPACE_MENTION_RE.test(text);
+}
+
+/** Attach the full space spec once; idempotent across retries. */
+export function attachSpaceProtocol(text: string): string {
+  if (text.includes('[Spaces 空间规范]')) return text;
+  return `${text}\n\n${buildSpaceProtocol()}`;
+}
+
 export function spacePlaceholderTitle(text: string): string {
   const first = text.trim().split(/\n/)[0]?.trim() ?? '';
   return first.length > 24 ? `${first.slice(0, 24)}…` : first || '空间';
