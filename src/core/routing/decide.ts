@@ -64,6 +64,7 @@
  * with history length.
  */
 
+import { isSpaceExpertName } from '@/core/space-expert';
 import {
   applyRouterConfidenceGate,
   distinctiveTokens,
@@ -338,7 +339,10 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
   const { message, defaultAgentId } = input;
   const contextText = contextTextForScoring(input.contextSegments);
   const roster = input.candidates.filter(
-    row => row.agentId !== input.classifierAgentId && !isClassifierExpertName(row.name),
+    row =>
+      row.agentId !== input.classifierAgentId &&
+      !isClassifierExpertName(row.name) &&
+      !isSpaceExpertName(row.name),
   );
   let decision: MainChatRouteDecision | null = null;
   let corrected = false;

@@ -69,7 +69,8 @@ export type SpaceIssueCode =
   | 'no-design-system'
   | 'hardcoded-colors'
   | 'inline-style-heavy'
-  | 'blocking-dialog';
+  | 'blocking-dialog'
+  | 'web-page-structure';
 
 export interface SpaceIssue {
   code: SpaceIssueCode;
@@ -129,6 +130,11 @@ export function validateSpaceHtml(html: string): SpaceIssue[] {
   // Runtime base (alpha.80): feedback goes through octop.showToast /
   // showModal, never blocking browser dialogs.
   if (/\b(?:alert|confirm|prompt)\s*\(/.test(html)) push('blocking-dialog', 'warning');
+  // Native structure (alpha.82): a space is a mini-program-like app,
+  // not a web page — it needs the runtime page stack or a tab bar.
+  if (!html.includes('data-octop-page') && !html.includes('octop-tabbar')) {
+    push('web-page-structure', 'warning');
+  }
   return issues;
 }
 
@@ -216,6 +222,7 @@ export const SPACE_ISSUE_GUIDANCE: Record<SpaceIssueCode, string> = {
   'hardcoded-colors': '写死颜色过多：颜色只用 --octop-* 变量，深浅色自动跟随。',
   'inline-style-heavy': '内联样式过多：样式收进 <style> 并优先用 octop-* 组件类。',
   'blocking-dialog': '用了 alert/confirm：改用底座 octop.showToast / octop.showModal。',
+  'web-page-structure': '还是网页结构：改成小程序式多页面（data-octop-page 页面栈 + 列表→详情跳转，必要时 octop-tabbar 底栏），不要单页长滚动网页。',
 };
 
 /**

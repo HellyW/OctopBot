@@ -96,3 +96,29 @@ of this document is injected with every forwarded message
 `SPACE_RUNTIME_VERSION` bumps on breaking API changes; additive APIs do
 not bump. Old spaces keep running: every runtime feature is opt-in
 (pages, tabs, dialogs), and unknown bridge messages are dropped.
+
+## 6. Dedicated space-builder expert (alpha.82)
+
+Spaces are mini-program-like apps, not web pages, and building them is
+a specialist job. Division of labor in main chat:
+
+1. The routed domain expert only organizes the requirement into a
+   structured brief (```octop-space-brief JSON: title / purpose /
+   pages / data / interactions / seed / rules / acceptance). It writes
+   no HTML and delivers no file.
+2. The client automatically forwards the brief to the dedicated
+   space expert 「空间 · 构建」 (lazily created once, adopted by exact
+   name, excluded from ordinary routing like the classifier expert).
+   Its standing role prompt carries this full specification; every
+   handoff repeats the protocol so spec upgrades apply immediately.
+3. The space expert only implements: multi-page structure
+   (`data-octop-page` page stack, tab bar when needed, list→detail
+   navigation, edge-swipe back), runtime feedback
+   (toast/modal/actionsheet/loading + haptics), persisted state, and
+   delivery as `spaces/<slug>.html`. It never asks business
+   questions; brief gaps get reasonable defaults noted on delivery.
+4. If the space expert cannot be created, the domain expert
+   implements its own brief as fallback so a request never dead-ends.
+
+Validation flags single-page web structure (`web-page-structure`)
+when a delivered space has neither the page stack nor a tab bar.

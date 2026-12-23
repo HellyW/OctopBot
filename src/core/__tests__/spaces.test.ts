@@ -135,7 +135,7 @@ describe('spaces core', () => {
     '<style>body{background:var(--octop-bg);color:var(--octop-text)}' +
     '.card{background:var(--octop-surface);border:1px solid var(--octop-border)}' +
     'button{background:var(--octop-accent);min-height:44px}</style></head>' +
-    '<body><main class="octop-page"><header class="octop-header"><h1 class="octop-title">习惯打卡</h1></header><section class="octop-card">' +
+    '<body><section data-octop-page="home" data-title="打卡"><main class="octop-page"><header class="octop-header"><h1 class="octop-title">习惯打卡</h1></header><section class="octop-card">' +
     '<p id="empty">还没有记录，点下面按钮开始。</p><ul id="list"></ul>' +
     '<button id="add" class="octop-btn">打卡</button></section></main>' +
     '<script>var state=window.octopSpace.getState()||{days:[]};' +
@@ -144,7 +144,7 @@ describe('spaces core', () => {
     'document.getElementById("add").addEventListener("click",function(){' +
     'state.days.push(new Date().toISOString());' +
     'window.octopSpace.setState(state);render()});render();</script>' +
-    '</body></html>';
+    '</section></body></html>';
 
   it('a complete GUI space passes validation', () => {
     expect(validateSpaceHtml(goodSpace)).toEqual([]);

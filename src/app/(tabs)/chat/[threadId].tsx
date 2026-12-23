@@ -159,6 +159,13 @@ import {
   spaceSlugFromPath,
 } from '@/core/spaces';
 import {
+  buildDomainExpertBriefInstruction,
+  buildSpaceHandoffPrompt,
+  isSpaceExpertName,
+  parseSpaceBrief,
+} from '@/core/space-expert';
+import { ensureSpaceExpert } from '@/features/space-expert';
+import {
   loadSpaceRegistry,
   loadSpaceState,
   markSpaceFailed,
@@ -3127,7 +3134,14 @@ function ThreadScreenInner({
         recordDeviceCall(call.tool, outcome.ok, outcome.ok ? undefined : outcome.error);
         return outcome;
       };
-      let forwardedText = attachSpaceProtocol(mergedText);
+      // Space division of labor (alpha.82): the routed domain expert
+      // only organizes a requirement brief; implementation is handed
+      // to the dedicated space expert after this turn settles.
+      const spaceHandoffPending =
+        isSpaceCreationRequest(mergedText) && !isSpaceExpertName(routedTarget.expert.name);
+      let forwardedText = spaceHandoffPending
+        ? buildDomainExpertBriefInstruction(mergedText)
+        : attachSpaceProtocol(mergedText);
       // Spaces are part of the conversation: the owning expert sees its
       // spaces and what the user did in them on the next message.
       if (mainScope) {
@@ -3154,7 +3168,7 @@ function ThreadScreenInner({
       // 创建中 while the expert works, delivery flips it to usable,
       // and a task ending without a delivery marks it failed/retryable.
       let creatingSpaceId: string | null = null;
-      if (mainScope && isSpaceCreationRequest(mergedText)) {
+      if (mainScope && isSpaceCreationRequest(mergedText) && !spaceHandoffPending) {
         try {
           const placeholder = await registerCreatingSpace(mainScope, {
             agentId: routedTarget.expert.agent_id,
@@ -3182,7 +3196,9 @@ function ThreadScreenInner({
         let roundReply = '';
         let heldFrames: ServerFrame[] | null = deviceToolList.length > 0 ? [] : null;
         const emitRoutedToken = (delta: string) => {
-          if (!delta) return;
+          // Brief-stage machinery (requirement JSON) never shows in
+          // the transcript; the builder's reply replaces it.
+          if (!delta || spaceHandoffPending) return;
           dispatch({
             type: 'routedToken',
             entryId,
@@ -3228,6 +3244,7 @@ function ThreadScreenInner({
                 const running = mainTranscriptRef.current.find(row => row.id === entryId);
                 if (
                   running?.status === 'running' &&
+                  !spaceHandoffPending &&
                   !partialText.trimStart().startsWith('```octop-device')
                 ) {
                   updateMainEntry({ ...running, assistantText: partialText }, false);
@@ -3318,6 +3335,105 @@ function ThreadScreenInner({
             turnActive: activeRoutesRef.current.size > 1,
           });
         });
+      }
+      if (
+        spaceHandoffPending &&
+        !result.hitlPaused &&
+        !result.cancelled &&
+        !result.failed &&
+        !active.cancelled
+      ) {
+        const brief = parseSpaceBrief(result.text);
+        const builder =
+          (await ensureSpaceExpert(httpClientRef.current, mainScope, agents).catch(
+            () => null,
+          )) ?? routedTarget.expert;
+        const builderThreadId =
+          builder.agent_id === routedTarget.expert.agent_id
+            ? routedTarget.threadId
+            : await new ThreadsApi(httpClientRef.current)
+                .create(builder.agent_id)
+                .then(thread => thread.thread_id)
+                .catch(() => null);
+        if (builderThreadId) {
+          if (mainScope) {
+            try {
+              const placeholder = await registerCreatingSpace(mainScope, {
+                agentId: builder.agent_id,
+                agentName: builder.name,
+                threadId: builderThreadId,
+                title: brief?.title || spacePlaceholderTitle(mergedText),
+                requestText: mergedText,
+              });
+              creatingSpaceId = placeholder.id;
+            } catch {
+              // Placeholder is visibility, never block the build on it.
+            }
+          }
+          // The entry now belongs to the builder: label, thread and
+          // history reconciliation all follow the implementation turn.
+          routedTarget = {
+            ...routedTarget,
+            expert: builder,
+            threadId: builderThreadId,
+            threadTitle: '',
+            reused: false,
+          };
+          const handoffEntry = mainTranscriptRef.current.find(row => row.id === entryId);
+          if (handoffEntry) {
+            updateMainEntry({
+              ...handoffEntry,
+              agentId: builder.agent_id,
+              agentName: builder.name,
+              iconName: builder.icon_name,
+              iconUrl: builder.icon_url,
+              color: builder.color,
+              threadId: builderThreadId,
+              assistantText: '',
+              status: 'running',
+            });
+          }
+          partialText = '';
+          result = await runExpertTurn({
+            awaitTurnEnd: true,
+            baseUrl,
+            token: () => tokenRef.current,
+            agentId: builder.agent_id,
+            threadId: builderThreadId,
+            text: buildSpaceHandoffPrompt({
+              originalText: mergedText,
+              brief,
+              briefRawText: result.text,
+              sourceExpertName: handoffEntry?.agentName ?? builder.name,
+            }),
+            turnFields: { ...turnOptionsRef.current },
+            registerCancel: cancel => {
+              routedCancelRef.current.set(entryId, cancel);
+            },
+            onFrame: frame => {
+              if (frame.type === 'error') sawError = true;
+              if (frame.type === 'token' && typeof frame.content === 'string') {
+                partialText += frame.content;
+                dispatch({
+                  type: 'routedToken',
+                  entryId,
+                  agentName: builder.name,
+                  delta: frame.content,
+                  at: Date.now(),
+                });
+              }
+              if (frame.type === 'hitl_required') {
+                handleFrame(mainThreadId ? { ...frame, thread_id: mainThreadId } : frame);
+                if (!focusedRef.current) {
+                  useNotificationsStore.getState().setLiveUnread(true);
+                }
+              }
+            },
+          });
+          finalAssistantText =
+            stripDeviceCall(result.text) ||
+            (active.cancelled ? stringsRef.current.chat.stopTimedOut : '');
+        }
       }
       if (creatingSpaceId && mainScope && !result.hitlPaused) {
         const delivered =

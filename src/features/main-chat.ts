@@ -12,6 +12,7 @@
  */
 
 import { AgentsApi } from '@/core/api/agents';
+import { isSpaceExpertName } from '@/core/space-expert';
 import { ThreadsApi, readableText } from '@/core/api/threads';
 import type {
   AgentSummary,
@@ -1567,6 +1568,7 @@ export function warmColdStartRemits(
     expert =>
       expert.threadCount === 0 &&
       !isClassifierExpertName(expert.name) &&
+      !isSpaceExpertName(expert.name) &&
       !coldStartRemitAttempts.has(`${scope}:${expert.agentId}`),
   );
   if (!fresh.length) return;
@@ -1664,7 +1666,7 @@ export function warmThreadDescriptions(
   const scope = deps.scope ?? null;
   if (!scope || descriptionWarmInFlight.has(scope)) return;
   const pending = index.experts
-    .filter(expert => !isClassifierExpertName(expert.name))
+    .filter(expert => !isClassifierExpertName(expert.name) && !isSpaceExpertName(expert.name))
     .flatMap(expert =>
       expert.threads
         .filter(
@@ -1897,7 +1899,9 @@ export async function routeMainChatMessage(
   const index = await ensureRoutingIndex(
     deps.http,
     deps.scope ?? null,
-    input.agents.filter(agent => !isClassifierExpertName(agent.name)),
+    input.agents.filter(
+      agent => !isClassifierExpertName(agent.name) && !isSpaceExpertName(agent.name),
+    ),
     input.mainThreadId,
   ).catch((): RoutingIndex => ({
     version: ROUTING_INDEX_VERSION,

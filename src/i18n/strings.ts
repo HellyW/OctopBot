@@ -693,6 +693,7 @@ const zh = {
       'hardcoded-colors': '写死颜色过多',
       'inline-style-heavy': '内联样式过多',
       'blocking-dialog': '用了系统弹窗',
+      'web-page-structure': '还是网页结构，不是小程序式多页',
     },
   },
   resources: {
@@ -2310,6 +2311,7 @@ const en: Dict = {
       'hardcoded-colors': 'Too many hardcoded colors',
       'inline-style-heavy': 'Too many inline styles',
       'blocking-dialog': 'Uses blocking dialogs',
+      'web-page-structure': 'Web-page structure, not a multi-page app',
     },
   },
   resources: {

@@ -1,3 +1,4 @@
+import { isSpaceExpertName } from '@/core/space-expert';
 import { useEffect, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -117,7 +118,7 @@ export function SettingsMainChatExpertScreen() {
           }}
         />
         {agents
-          .filter(agent => !isClassifierExpertName(agent.name))
+          .filter(agent => !isClassifierExpertName(agent.name) && !isSpaceExpertName(agent.name))
           .map((agent, index, visible) => (
           <SettingsRow
             key={agent.agent_id}

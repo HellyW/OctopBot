@@ -1,3 +1,4 @@
+import { isSpaceExpertName } from '@/core/space-expert';
 import { useCallback, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { ChevronLeft, MessageSquarePlus } from '@/platform/icons';
@@ -73,7 +74,9 @@ export function RouteAdjustSheet({
     void loadAgents()
       .then(rows => {
         if (loadSeq.current !== seq) return;
-        setAgents(rows.filter(agent => !isClassifierExpertName(agent.name)));
+        setAgents(rows.filter(
+            agent => !isClassifierExpertName(agent.name) && !isSpaceExpertName(agent.name),
+          ));
       })
       .catch(() => {
         if (loadSeq.current === seq) setAgentsFailed(true);
