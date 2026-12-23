@@ -85,9 +85,10 @@ describe('space runtime base', () => {
       '<html><head><title>x</title></head><body><main class="octop-page"><button onclick="alert(1)">go</button></main></body></html>',
     ).map(i => i.code);
     expect(codes).toContain('blocking-dialog');
+    // SDUI default (alpha.83): protocol teaches MiniApp, HTML is escape hatch.
     const protocol = buildSpaceProtocol();
-    expect(protocol).toContain('data-octop-page');
-    expect(protocol).toContain('octop.navigateTo');
+    expect(protocol).toContain('octop-miniapp');
+    expect(protocol).toContain('禁止交付 HTML');
     expect(buildSpaceRuntimeSpec()).toContain(`v${SPACE_RUNTIME_VERSION}`);
   });
 });

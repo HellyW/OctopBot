@@ -32,6 +32,7 @@ import {
   MAIN_CHAT_THREAD_TITLE,
 } from '@/core/main-chat';
 import type { ResourceItem } from '@/core/resources';
+import { isMiniAppContent, parseMiniApp } from '@/core/space-miniapp';
 import { readDataCache, writeDataCache } from '@/platform/data-cache';
 import { readCachedFileText } from '@/platform/file-opener';
 
@@ -67,15 +68,23 @@ export async function registerSpace(
 ): Promise<SpaceRecord | null> {
   if (input.html.length > SPACE_HTML_MAX_BYTES) return null;
   const id = spaceId(input.agentId, input.slug);
+  const mini = isMiniAppContent(input.html) ? parseMiniApp(input.html) : null;
   const record: SpaceRecord = {
     id,
     slug: input.slug,
-    title: titleFromHtml(input.html, input.slug),
+    title: mini?.app?.title ?? titleFromHtml(input.html, input.slug),
     agentId: input.agentId,
     agentName: input.agentName,
     sourcePath: input.sourcePath,
+    kind: mini ? 'miniapp' : 'html',
     updatedAt: Date.now(),
-    issues: validateSpaceHtml(input.html).map(issue => issue.code),
+    // MiniApp schema errors surface through the same issue channel;
+    // an invalid package still registers so the repair path can run.
+    issues: mini
+      ? mini.issues.length > 0
+        ? ['html-not-allowed' as const]
+        : []
+      : validateSpaceHtml(input.html).map(issue => issue.code),
     threadId: input.threadId,
   };
   await writeDataCache(scope, htmlKey(id), input.html);
@@ -218,7 +227,7 @@ export async function discoverDeliveredSpaces(input: {
   for (const candidate of candidates) {
     const pathSlug = spaceSlugFromDeliveredFile(candidate.file);
     const ext = fileExtension(candidate.file.name);
-    if (!pathSlug && ext !== 'html' && ext !== 'htm') continue;
+    if (!pathSlug && ext !== 'html' && ext !== 'htm' && ext !== 'json') continue;
     try {
       const html = await readCachedFileText({
         ...(candidate.file.url
@@ -232,7 +241,7 @@ export async function discoverDeliveredSpaces(input: {
         fileName: cacheFileName(candidate.file),
         ...(candidate.file.mime ? { mimeType: candidate.file.mime } : {}),
       });
-      const slug = pathSlug ?? (isSpaceHtmlContent(html) ? slugifySpaceName(candidate.file.name) : null);
+      const slug = pathSlug ?? (isSpaceHtmlContent(html) || isMiniAppContent(html) ? slugifySpaceName(candidate.file.name) : null);
       if (!slug) continue;
       const existingHtml = await loadSpaceHtml(scope, spaceId(candidate.agentId, slug));
       if (existingHtml === html) continue;
@@ -240,7 +249,7 @@ export async function discoverDeliveredSpaces(input: {
         slug,
         agentId: candidate.agentId,
         agentName: candidate.agentName,
-        sourcePath: `spaces/${slug}.html`,
+        sourcePath: `spaces/${slug}.${isMiniAppContent(html) ? 'json' : 'html'}`,
         html,
         threadId: candidate.threadId,
       });

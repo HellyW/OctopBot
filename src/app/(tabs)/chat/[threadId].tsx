@@ -3440,7 +3440,7 @@ function ThreadScreenInner({
           !result.failed &&
           !result.cancelled &&
           (spaceSlugFromPath(finalAssistantText) !== null ||
-            /spaces\/[^\s'")]+\.html?/i.test(finalAssistantText));
+            /spaces\/[^\s'")]+\.(?:html?|json)/i.test(finalAssistantText));
         if (!delivered) {
           void markSpaceFailed(mainScope, creatingSpaceId).catch(() => undefined);
         }

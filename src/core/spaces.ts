@@ -13,11 +13,8 @@
  * read/write through window.octopSpace.
  */
 
-import {
-  buildSpaceRuntimeSpec,
-  SPACE_RUNTIME_CSS,
-  SPACE_RUNTIME_JS,
-} from '@/core/space-runtime';
+import { SPACE_RUNTIME_CSS, SPACE_RUNTIME_JS } from '@/core/space-runtime';
+import { buildMiniAppProtocol } from '@/core/space-miniapp';
 
 export interface SpaceRecord {
   /** Stable id: agent + slug, so updates from the same expert replace. */
@@ -28,6 +25,8 @@ export interface SpaceRecord {
   agentName: string;
   /** Workspace-relative source path, e.g. spaces/tracker.html. */
   sourcePath: string;
+  /** miniapp = native SDUI package (default); html = advanced escape hatch. */
+  kind?: 'miniapp' | 'html';
   updatedAt: number;
   /** Validation issue codes from validateSpaceHtml at registration time. */
   issues?: SpaceIssueCode[];
@@ -70,7 +69,8 @@ export type SpaceIssueCode =
   | 'hardcoded-colors'
   | 'inline-style-heavy'
   | 'blocking-dialog'
-  | 'web-page-structure';
+  | 'web-page-structure'
+  | 'html-not-allowed';
 
 export interface SpaceIssue {
   code: SpaceIssueCode;
@@ -135,6 +135,12 @@ export function validateSpaceHtml(html: string): SpaceIssue[] {
   if (!html.includes('data-octop-page') && !html.includes('octop-tabbar')) {
     push('web-page-structure', 'warning');
   }
+  // SDUI gate (alpha.83): HTML is no longer the default space format.
+  // Only an explicitly-marked advanced space (canvas/map/game) may ship
+  // as HTML; anything else must migrate to an Octop MiniApp package.
+  if (!/<!--\s*octop-advanced-space\s*:/.test(html)) {
+    push('html-not-allowed', 'error');
+  }
   return issues;
 }
 
@@ -150,6 +156,7 @@ const ERROR_CODES: ReadonlySet<SpaceIssueCode> = new Set([
   'external-resource',
   'network-api',
   'web-storage',
+  'html-not-allowed',
 ]);
 
 export function spaceIssueSeverity(code: SpaceIssueCode): SpaceIssue['severity'] {
@@ -165,7 +172,7 @@ export function buildSpaceRepairPrompt(
   return [
     `空间「${record.title}」（${record.sourcePath}）不符合空间规范，请按下面逐项修复后，用同一 slug 重新交付 send_file，保留已有功能与状态结构：`,
     ...lines,
-    '修复后自检：完整 GUI 界面、无外链无网络、状态走 window.octopSpace、主题变量、空/错误状态齐全。',
+    '修复后自检：MiniApp JSON 合法、组件动作全在白名单、页面引用存在、无 HTML 无外链、空状态齐全。',
     '',
     buildSpaceProtocol(),
   ].join('\n');
@@ -222,7 +229,8 @@ export const SPACE_ISSUE_GUIDANCE: Record<SpaceIssueCode, string> = {
   'hardcoded-colors': '写死颜色过多：颜色只用 --octop-* 变量，深浅色自动跟随。',
   'inline-style-heavy': '内联样式过多：样式收进 <style> 并优先用 octop-* 组件类。',
   'blocking-dialog': '用了 alert/confirm：改用底座 octop.showToast / octop.showModal。',
-  'web-page-structure': '还是网页结构：改成小程序式多页面（data-octop-page 页面栈 + 列表→详情跳转，必要时 octop-tabbar 底栏），不要单页长滚动网页。',
+  'web-page-structure': '还是网页结构：不要单页长滚动网页。',
+  'html-not-allowed': 'HTML 不是默认空间格式：改成交付 spaces/<slug>.json 的 Octop MiniApp 结构化包（原生渲染）；只有 Canvas/地图/游戏等确需高级逃生舱时才保留 HTML 并在文件头标注 <!-- octop-advanced-space: 理由 -->。',
 };
 
 /**
@@ -248,7 +256,7 @@ export function spaceSlugFromPath(path: string): string | null {
     // A malformed escape still gets the plain-text match below.
   }
   const normalized = value.replace(/\\/g, '/').replace(/^\.?\//, '');
-  const match = /(?:^|\/)spaces\/(?:[^/]+\/)*([a-z0-9][a-z0-9-_]*)\.html?$/i.exec(normalized);
+  const match = /(?:^|\/)spaces\/(?:[^/]+\/)*([a-z0-9][a-z0-9-_]*)\.(?:html?|json)$/i.exec(normalized);
   return match ? match[1].toLowerCase() : null;
 }
 
@@ -267,7 +275,7 @@ export function spaceSlugFromDeliveredFile(file: {
 
 /** Slugify an HTML filename for spaces delivered outside spaces/. */
 export function slugifySpaceName(name: string): string | null {
-  const stem = name.replace(/\.html?$/i, '').toLowerCase();
+  const stem = name.replace(/\.(?:html?|json)$/i, '').toLowerCase();
   const slug = stem.replace(/[^a-z0-9-_]+/g, '-').replace(/^-+|-+$/g, '');
   return /^[a-z0-9][a-z0-9-_]*$/.test(slug) ? slug : null;
 }
@@ -324,6 +332,7 @@ export function parseSpaceRegistry(raw: unknown): SpaceRecord[] {
           : undefined;
       const requestText = typeof r.requestText === 'string' ? r.requestText : undefined;
       const pinned = r.pinned === true ? true : undefined;
+      const kind = r.kind === 'miniapp' || r.kind === 'html' ? r.kind : undefined;
       const lastOpenedAt = typeof r.lastOpenedAt === 'number' ? r.lastOpenedAt : undefined;
       const issues = Array.isArray(r.issues)
         ? r.issues.filter(
@@ -331,7 +340,7 @@ export function parseSpaceRegistry(raw: unknown): SpaceRecord[] {
               typeof code === 'string' && code in SPACE_ISSUE_GUIDANCE,
           )
         : undefined;
-      out.push({ ...(r as SpaceRecord), issues, threadId, status, requestText, pinned, lastOpenedAt });
+      out.push({ ...(r as SpaceRecord), issues, threadId, status, requestText, pinned, lastOpenedAt, kind });
     }
   }
   return out.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -547,54 +556,7 @@ export function buildSpaceHtml(
  * the client validates them (validateSpaceHtml) and flags violations.
  */
 export function buildSpaceProtocol(): string {
-  return [
-    '[Spaces 空间规范] 用户要追踪器/计划表/仪表盘/计算器/任何交互页面时，做一个空间：',
-    '把 ONE 自包含 HTML 写到工作区 `spaces/<slug>.html`（slug 小写字母/数字/-），send_file 交付。',
-    '【必须 GUI】完整界面：标题区+内容区+控件区，打开即可用；禁止纯文本页、占位页、',
-    'TODO/敬请期待/示例数据冒充功能。每个控件都要真能用，点了有反馈（按下态/禁用态/结果变化）。',
-    '【布局】移动端优先，360–430px 宽自适应，纵向滚动，触控目标 ≥44px，文字 ≥13px 不溢出，',
-    '底部操作区留安全距离；深浅色都好看。颜色只用主题变量 --octop-bg/--octop-surface/',
-    '--octop-text/--octop-muted/--octop-accent/--octop-border，不写死黑白。',
-    '【状态】用户数据只走 window.octopSpace.getState()/setState(state)：启动读状态（可能为 null，',
-    '给默认值）、每次变更立刻 setState、状态 JSON 且 <256KB。禁止 localStorage/sessionStorage/',
-    'indexedDB/cookie。结构：const state = octopSpace.getState() || 默认值; render(state);',
-    '变更后 setState(state) 再 render。更新同 slug 换页不丢状态，改版时兼容旧状态结构。',
-    '【边界】无网络：禁止外链资源/CDN/字体、fetch/XHR/WebSocket、表单提交、window.open、alert；',
-    '图片 data URI 或 CSS/SVG 绘制。单文件 <512KB（硬上限 2MB）。<title> 写清空间名。',
-    '【设计系统·必须】客户端注入统一设计系统，优先用组件类拼界面，不要自由写 CSS：',
-    'octop-page（页容器）/octop-header/octop-eyebrow/octop-title/octop-subtitle/octop-card/',
-    'octop-section-title/octop-muted/octop-row/octop-spacer/octop-grid/octop-stat+octop-stat-value+octop-stat-label/',
-    'octop-btn（主按钮）/octop-btn-ghost/octop-input/octop-select/octop-textarea/octop-chip+octop-chip-on/',
-    'octop-list+octop-list-row/octop-empty/octop-progress。间距圆角字号已定版，不要另设；',
-    '自定义 CSS 只补布局细节，颜色只用 --octop-* 变量，禁止写死 hex 色值堆砌、禁止内联样式刷屏。',
-    '【模板骨架】<body><main class="octop-page"><header class="octop-header">',
-    '<div class="octop-eyebrow">分类</div><h1 class="octop-title">标题</h1>',
-    '<p class="octop-subtitle">一句话说明</p></header>',
-    '<section class="octop-card">…内容/控件…</section></main></body>，在此骨架上填功能。',
-    '【质感】信息层级：一屏一个主标题、一个主操作；数字用 stat 大字；列表用 list-row 分隔；',
-    '留白用卡片间距不要挤；文案短、动词开头；不要 emoji 当图标、不要渐变彩虹、不要阴影堆叠。',
-    '【状态齐全】空状态（无数据时引导操作）、错误状态（输入不合法给提示不崩）、完成/成功反馈都要有；',
-    '脚本出错页面不能白屏，关键渲染包 try/catch 并显示可恢复提示。',
-    '【连接应用】需要日历/提醒/健康等本机数据时用 await window.octopSpace.requestDevice(tool,input)，',
-    '只读工具 calendar.list/reminders.list/health.summary/location.current/contacts.search/photos.list，',
-    '每次请求用户会审批，被拒要显示降级界面不能崩。',
-    buildSpaceRuntimeSpec(),
-    '【高级示例·多页+tab+状态】<section data-octop-page="home" data-title="首页"><main class="octop-page">',
-    '<header class="octop-header"><h1 class="octop-title">打卡</h1></header>',
-    '<div class="octop-stat"><span class="octop-stat-value" id="n">0</span><span class="octop-stat-label">总次数</span></div>',
-    '<button class="octop-btn" id="add">打卡一次</button>',
-    '<div class="octop-cells"><div class="octop-cell" data-octop-nav="detail"><div class="octop-cell-main">',
-    '<div class="octop-cell-title">详情</div></div><span class="octop-cell-arrow">›</span></div></div></main></section>',
-    '<section data-octop-page="detail" data-title="详情"><main class="octop-page">',
-    '<button class="octop-btn-ghost octop-btn" data-octop-back>返回</button><div class="octop-empty" id="d">暂无记录</div></main></section>',
-    '<nav class="octop-tabbar"><button class="octop-tab" data-octop-tab="home">首页</button>',
-    '<button class="octop-tab" data-octop-tab="detail">详情</button></nav>',
-    '<script>const st=octop.getState()||{n:0};const render=()=>{n.textContent=st.n};',
-    'add.onclick=()=>{st.n++;octop.setData({n:st.n});render();octop.showToast("已打卡");octop.vibrate("success")};render()</script>。',
-    '照此结构扩展：列表页→详情页、设置页、统计页都用底座导航与组件，不要自造。',
-    '【交付自检】交付前逐项核对：GUI 完整、控件可用、状态刷新不丢、深浅色、无外链、空/错误状态。',
-    '交付后用标题告诉用户空间已做好，在抽屉「空间」打开。',
-  ].join('\n');
+  return buildMiniAppProtocol();
 }
 
 const SPACE_CREATION_RE =
@@ -617,7 +579,7 @@ export function isSpaceCreationRequest(text: string): boolean {
 
 /** Placeholder title from the request: first line, bounded. */
 const SPACE_MENTION_RE =
-  /(空间|仪表盘|dashboard|tracker|打卡|记账|计划表|追踪器|spaces\/[a-z0-9-_]+\.html)/i;
+  /(空间|仪表盘|dashboard|tracker|打卡|记账|计划表|追踪器|spaces\/[a-z0-9-_]+\.(?:html|json))/i;
 
 /**
  * Does this expert-bound message need the full space spec attached?

@@ -44,7 +44,7 @@ describe('space brief protocol', () => {
   it('domain instruction forbids implementation, only organizing', () => {
     const text = buildDomainExpertBriefInstruction('做个记账空间');
     expect(text).toContain('只整理需求');
-    expect(text).toContain('不要写 HTML');
+    expect(text).toContain('不要写任何实现');
     expect(text).toContain('octop-space-brief');
     expect(text).toContain('做个记账空间');
   });
@@ -58,12 +58,15 @@ describe('space brief protocol', () => {
       sourceExpertName: '财务专家',
     });
     expect(handoff).toContain('只负责实现');
-    expect(handoff).toContain('微信小程序式');
+    expect(handoff).toContain('Octop MiniApp');
+    expect(handoff).toContain('禁止 HTML');
     expect(handoff).toContain('[Spaces 空间规范]');
     expect(handoff).toContain('标题：记账');
     const role = buildSpaceExpertRolePrompt();
     expect(role).toContain('只实现、不整理需求');
     expect(role).toContain('[Spaces 空间规范]');
+    expect(role).toContain('spaces/<slug>.json');
+    expect(role).toContain('不要退回 HTML');
   });
 
   it('handoff falls back to raw brief text when unparseable', () => {

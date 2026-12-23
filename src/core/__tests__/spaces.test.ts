@@ -95,19 +95,14 @@ describe('spaces core', () => {
 
   it('protocol tells experts the workspace convention', () => {
     const protocol = buildSpaceProtocol();
-    expect(protocol).toContain('spaces/<slug>.html');
-    expect(protocol).toContain('octopSpace');
-    expect(protocol).toContain('必须 GUI');
-    expect(protocol).toContain('禁止 localStorage');
-    expect(protocol).toContain('octop-page');
-    expect(protocol).toContain('模板骨架');
-    // Complete technical doc: every component/API + advanced example.
+    // SDUI default (alpha.83): structured MiniApp package, native render.
+    expect(protocol).toContain('spaces/<slug>.json');
+    expect(protocol).toContain('octop-miniapp');
+    expect(protocol).toContain('禁止交付 HTML');
     for (const token of [
-      'octop-spacer', 'octop-navbar-title', 'octop-tab-on', 'octop-cells',
-      'octop-switch', 'octop-segmented', 'octop-searchbar', 'octop-fab',
-      'octop.navigateBack', 'octop.switchTab', 'octop.showModal',
-      'octop.showActionSheet', 'octop.setData', 'octop.onData',
-      'octop.currentPage', 'octop.reLaunch', '高级示例', 'data-octop-tab',
+      'header', 'statRow', 'list', 'cell', 'button', 'input', 'switch',
+      'segmented', 'progress', 'navigate', 'switchTab', 'addRecord',
+      'toggleRecord', 'tabBar', '完整示例',
     ]) {
       expect(protocol).toContain(token);
     }
@@ -126,10 +121,11 @@ describe('spaces core', () => {
       [{ code: 'no-design-system', severity: 'warning' }],
     );
     expect(repair).toContain('[Spaces 空间规范]');
-    expect(repair).toContain('octop.navigateTo');
+    expect(repair).toContain('octop-miniapp');
   });
 
   const goodSpace =
+    '<!-- octop-advanced-space: test fixture -->' +
     '<!DOCTYPE html><html><head><title>打卡</title>' +
     '<meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<style>body{background:var(--octop-bg);color:var(--octop-text)}' +

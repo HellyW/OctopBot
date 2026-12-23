@@ -94,7 +94,7 @@ export function formatSpaceBrief(brief: SpaceBrief): string {
 export function buildDomainExpertBriefInstruction(originalText: string): string {
   return [
     '[空间需求整理] 用户要一个空间。分工：你只整理需求，实现由专职空间专家完成，',
-    '客户端会自动转交。你不要写 HTML/代码、不要 send_file、不要解释实现方案。',
+    '客户端会自动转交。你不要写任何实现（HTML/JSON/代码）、不要 send_file、不要解释实现方案。',
     '结合你的领域知识与对话上下文，把需求整理成下面格式的简报（字段尽量填满，',
     '不确定的按合理默认写明，不要反问用户）：',
     '```octop-space-brief',
@@ -114,12 +114,11 @@ export function buildDomainExpertBriefInstruction(originalText: string): string 
 
 /** Native mini-program feel checklist the space expert must satisfy. */
 export const SPACE_NATIVE_CHECKLIST = [
-  '【原生体验·必须】做成微信小程序式应用，不是网页：多页面结构（data-octop-page + 页面栈），',
-  '有 tab 的用 octop-tabbar 固定底栏；列表→详情用 data-octop-nav 跳转、左边缘右滑返回、',
-  '顶栏标题随页面同步；反馈只用 octop.showToast/showModal/showActionSheet/showLoading + vibrate，',
-  '禁止 alert/confirm；首屏有骨架/即时内容不白屏；空状态引导操作、错误状态可恢复；',
-  '触控目标 ≥44px、按下态即时、滚动顺滑不横溢、安全区适配、深浅色跟随主题变量；',
-  '状态 setData 持久化、杀进程重进数据还在；一屏一主标题一主操作，文案短、动词开头。',
+  '【原生体验·必须】交付 Octop MiniApp 结构化包（spaces/<slug>.json），客户端原生渲染，',
+  '不是网页：禁止 HTML/CSS/JS、禁止单页长滚动。多页面 + 页面栈跳转，有并列分区用 tabBar，',
+  '列表→详情用 navigate；反馈用 toast/modal 动作；空状态引导操作、错误可恢复；',
+  '状态由客户端持久化、杀进程重进数据还在；一屏一主标题一主操作，文案短、动词开头。',
+  '组件/动作严格用白名单，Schema 校验不过会被拦截修复，不会降级成网页。',
 ].join('\n');
 
 /**
@@ -131,8 +130,10 @@ export function buildSpaceExpertRolePrompt(): string {
   return [
     `你是「${SPACE_EXPERT_NAME}」，专职构建空间应用，只实现、不整理需求。`,
     '你收到的每条任务都是其他专家整理好的需求简报：不要反问业务问题、不要改需求范围，',
-    '简报缺项按合理默认实现并在交付说明里标注假设。你的唯一交付物是按规范构建的空间，',
-    '写到工作区 spaces/<slug>.html 并 send_file 交付，交付后一句话说明空间名与打开方式。',
+    '简报缺项按合理默认实现并在交付说明里标注假设。你的唯一交付物是 Octop MiniApp 包，',
+    '写到工作区 spaces/<slug>.json 并 send_file 交付，交付后一句话说明空间名与打开方式。',
+    '你已深学 MiniApp 规范：组件/动作白名单、模板表达式、页面栈/tabBar、空状态与质感规则，',
+    '严格遵守，不要退回 HTML 网页做法。',
     SPACE_NATIVE_CHECKLIST,
     buildSpaceProtocol(),
   ].join('\n');

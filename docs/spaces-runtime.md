@@ -1,8 +1,35 @@
 # Spaces Runtime Base — Standard Specification
 
-Version: runtime v1 (alpha.80). This is the contract every generated
-space follows. The client injects the base; experts write pages against
-it and never re-implement navigation, dialogs, gestures or chrome.
+Version: MiniApp SDUI v1 (alpha.83), superseding the HTML runtime base
+(alpha.80) as the default. This is the contract every generated space
+follows.
+
+## 0. Default format: Octop MiniApp (alpha.83)
+
+A space is a structured JSON package (`spaces/<slug>.json`,
+`format: "octop-miniapp"`, `version: 1`): manifest, pages of
+whitelisted components (header/statRow/card/list/cell/button/input/
+switch/segmented/progress/empty/…), declarative actions (navigate/
+back/switchTab/toast/modal/addRecord/deleteRecord/toggleRecord/
+increment/setField/sequence), seed `data`/`records`, and safe template
+expressions (`{{field}}`, `{{count(c)}}`, `{{sum(c.f)}}`,
+`{{done(c.f)}}`, `{{item.f}}`). The client renders it with native
+React Native components — host-owned page stack, tab bar, dialogs,
+haptics and design tokens (`src/features/SpaceMiniAppView.tsx`);
+schema validation lives in `src/core/space-miniapp.ts`. No expert
+HTML/CSS/JS runs for a normal space.
+
+Why: uni-app compiled to mp-weixin still needs a WeChat-compatible
+host Octop does not have; the uni mini-program SDK + .wgt route means
+a second runtime plus a per-space build service. Borrowing the
+mini-program package model and host constraints, rendered by Octop's
+own RN components, is the native-feel route that fits this codebase.
+
+HTML is an advanced escape hatch only (canvas/map/game): the file
+must carry `<!-- octop-advanced-space: reason -->`, otherwise
+validation flags `html-not-allowed` and the repair prompt sends the
+expert back to a MiniApp package. The sections below describe that
+legacy HTML base.
 
 ## 1. Selection: mature solutions first (researched 2026-12-22)
 

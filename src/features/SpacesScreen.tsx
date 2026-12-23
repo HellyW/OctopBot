@@ -66,13 +66,16 @@ import {
 import { ensureMainChatThread } from '@/features/main-chat';
 import { useI18n } from '@/i18n/I18nProvider';
 import { SpaceWebView } from '@/platform/space-webview';
+import { SpaceMiniAppView } from '@/features/SpaceMiniAppView';
+import { isMiniAppContent, parseMiniApp, type MiniApp } from '@/core/space-miniapp';
 import { haptics } from '@/platform/haptics';
 import { ScreenHeader, TOP_EDGES } from '@/platform/screen-header';
 import { useTabBarFootprint } from '@/platform/tab-bar';
 import { radius, typeScale, useReadableGutters, useTheme } from '@/theme';
 
 /**
- * Spaces: interactive pages experts produced (spaces/<slug>.html in their
+ * Spaces: MiniApp packages experts produced (spaces/<slug>.json, native
+ * SDUI render; HTML only as marked advanced escape hatch) in their
  * workspace, delivered as files). Registry/HTML/state live in the
  * dedicated client space store; opening renders sandboxed with local
  * state, theme variables follow light/dark.
@@ -91,6 +94,8 @@ export function SpacesScreen() {
     record: SpaceRecord;
     html: string;
     issues: SpaceIssue[];
+    miniApp?: MiniApp;
+    initialState?: unknown;
   } | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [ready, setReady] = useState(false);
@@ -190,9 +195,17 @@ export function SpacesScreen() {
         next.delete(record.id);
         return next;
       });
+      const mini = isMiniAppContent(html) ? parseMiniApp(html) : null;
+      if (mini?.app) {
+        setReady(true);
+        setOpen({ record, html, issues: [], miniApp: mini.app, initialState: state });
+        return;
+      }
       setOpen({
         record,
-        issues: validateSpaceHtml(html),
+        issues: mini
+          ? [{ code: 'html-not-allowed', severity: 'error' }]
+          : validateSpaceHtml(html),
         html: buildSpaceHtml(
           html,
           {
@@ -795,6 +808,23 @@ export function SpacesScreen() {
               </View>
             ) : null}
             <KeyboardInsetView style={styles.webWrap}>
+              {open.miniApp ? (
+                <SpaceMiniAppView
+                  key={reloadKey}
+                  app={open.miniApp}
+                  initialState={open.initialState}
+                  onStateChange={state => {
+                    if (!scope) return;
+                    void saveSpaceState(scope, open.record.id, state).then(() => {
+                      setSavedTick(true);
+                      if (savedTimer.current) clearTimeout(savedTimer.current);
+                      savedTimer.current = setTimeout(() => setSavedTick(false), 1500);
+                    });
+                  }}
+                  onNavState={nav => setNavState(nav)}
+                  navBackSignal={navBackSignal}
+                />
+              ) : (
               <SpaceWebView
                 key={reloadKey}
                 html={open.html}
@@ -822,7 +852,8 @@ export function SpacesScreen() {
                 navBackSignal={navBackSignal}
                 deviceResult={deviceResult}
               />
-              {!ready ? (
+              )}
+              {!ready && !open.miniApp ? (
                 <View
                   style={[styles.loading, { backgroundColor: tokens.bg }]}
                   pointerEvents="none"

@@ -694,6 +694,7 @@ const zh = {
       'inline-style-heavy': '内联样式过多',
       'blocking-dialog': '用了系统弹窗',
       'web-page-structure': '还是网页结构，不是小程序式多页',
+      'html-not-allowed': 'HTML 网页不是空间格式，需改成 MiniApp 原生包',
     },
   },
   resources: {
@@ -2312,6 +2313,7 @@ const en: Dict = {
       'inline-style-heavy': 'Too many inline styles',
       'blocking-dialog': 'Uses blocking dialogs',
       'web-page-structure': 'Web-page structure, not a multi-page app',
+      'html-not-allowed': 'HTML page is not a space; needs a native MiniApp package',
     },
   },
   resources: {
