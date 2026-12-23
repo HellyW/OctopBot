@@ -126,6 +126,8 @@ export interface DecideRouteInput {
   now?: number;
   /** Dedicated classifier expert id — never a routing candidate. */
   classifierAgentId?: string | null;
+  /** Configured space-builder expert id — never a routing candidate. */
+  spaceAgentId?: string | null;
   /**
    * Experts with a task currently running (alpha.48 load awareness).
    * A busy winner yields to an idle same-capability expert only for
@@ -341,6 +343,7 @@ export function decideRoute(input: DecideRouteInput): DecideRouteResult {
   const roster = input.candidates.filter(
     row =>
       row.agentId !== input.classifierAgentId &&
+      row.agentId !== input.spaceAgentId &&
       !isClassifierExpertName(row.name) &&
       !isSpaceExpertName(row.name),
   );

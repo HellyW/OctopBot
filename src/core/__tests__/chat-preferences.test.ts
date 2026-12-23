@@ -17,6 +17,8 @@ describe('parseChatPreferences', () => {
       speechSpeed: 'normal',
       mainChatEnabled: true,
       mainChatExpertId: null,
+      mainChatClassifierExpertId: null,
+      mainChatSpaceExpertId: null,
       mainChatAvatar: { kind: 'default' },
     });
     expect(parseChatPreferences(null)).toEqual(DEFAULT_CHAT_PREFERENCES);
@@ -32,6 +34,8 @@ describe('parseChatPreferences', () => {
       speechSpeed: 'fast' as const,
       mainChatEnabled: false,
       mainChatExpertId: 'coder',
+      mainChatClassifierExpertId: 'classifier',
+      mainChatSpaceExpertId: null,
       mainChatAvatar: { kind: 'photo', uri: 'file:///docs/avatar.jpg' } as const,
     };
     expect(parseChatPreferences(serializeChatPreferences(prefs))).toEqual(prefs);

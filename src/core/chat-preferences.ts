@@ -42,6 +42,16 @@ export interface ChatPreferences {
    * answers whatever no other expert fits. Null = the server's `main`.
    */
   mainChatExpertId: string | null;
+  /**
+   * Default routing classifier expert (alpha.84): only assigns main-chat
+   * messages. Null = the dedicated auto-created classifier expert.
+   */
+  mainChatClassifierExpertId: string | null;
+  /**
+   * Default space-builder expert (alpha.84): only implements space
+   * briefs. Null = the dedicated auto-created space expert.
+   */
+  mainChatSpaceExpertId: string | null;
   /** Main-chat avatar choice; device-local like the rest. */
   mainChatAvatar: MainChatAvatar;
 }
@@ -54,6 +64,8 @@ export const DEFAULT_CHAT_PREFERENCES: ChatPreferences = {
   speechSpeed: 'normal',
   mainChatEnabled: true,
   mainChatExpertId: null,
+  mainChatClassifierExpertId: null,
+  mainChatSpaceExpertId: null,
   mainChatAvatar: { kind: 'default' },
 };
 
@@ -150,6 +162,14 @@ export function parseChatPreferences(raw: string | null | undefined): ChatPrefer
     mainChatExpertId:
       typeof stored.mainChatExpertId === 'string' && stored.mainChatExpertId
         ? stored.mainChatExpertId
+        : null,
+    mainChatClassifierExpertId:
+      typeof stored.mainChatClassifierExpertId === 'string' && stored.mainChatClassifierExpertId
+        ? stored.mainChatClassifierExpertId
+        : null,
+    mainChatSpaceExpertId:
+      typeof stored.mainChatSpaceExpertId === 'string' && stored.mainChatSpaceExpertId
+        ? stored.mainChatSpaceExpertId
         : null,
     mainChatAvatar: parseMainChatAvatar(stored.mainChatAvatar),
   };

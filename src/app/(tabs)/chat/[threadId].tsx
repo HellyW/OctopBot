@@ -288,6 +288,7 @@ import {
   saveMainChatTranscript,
   savePendingRouted,
   correctVoiceText,
+  seedExpertRoleInBackground,
   learnFromRouteFeedback,
   refreshExpertProfiles,
   warmMainChatRoutingIndex,
@@ -3345,9 +3346,22 @@ function ThreadScreenInner({
       ) {
         const brief = parseSpaceBrief(result.text);
         const builder =
-          (await ensureSpaceExpert(httpClientRef.current, mainScope, agents).catch(
-            () => null,
-          )) ?? routedTarget.expert;
+          (await ensureSpaceExpert(httpClientRef.current, mainScope, agents).catch(() => null)) ??
+          routedTarget.expert;
+        // Configured space builder capability pack (alpha.84): seed
+        // in background until acked; handoff prompt carries the spec.
+        if (chatPreferences.mainChatSpaceExpertId === builder.agent_id) {
+          seedExpertRoleInBackground(
+            {
+              http: httpClientRef.current,
+              baseUrl,
+              scope: mainScope,
+              token: () => tokenRef.current,
+            },
+            'space',
+            builder,
+          );
+        }
         const builderThreadId =
           builder.agent_id === routedTarget.expert.agent_id
             ? routedTarget.threadId

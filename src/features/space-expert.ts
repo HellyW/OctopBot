@@ -16,6 +16,7 @@ import {
   isSpaceExpertName,
 } from '@/core/space-expert';
 import { readDataCache, writeDataCache } from '@/platform/data-cache';
+import { useChatPreferencesStore } from '@/store/chat-preferences-store';
 
 const SPACE_EXPERT_KEY = 'space-builder-expert';
 
@@ -48,10 +49,23 @@ export async function ensureSpaceExpert(
   scope: string | null,
   agents: AgentSummary[],
 ): Promise<AgentSummary | null> {
-  const record = await readSpaceExpertRecord(scope);
-  const recorded = record
-    ? agents.find(agent => agent.agent_id === record.agentId)
+  // Configured space builder (alpha.84) wins; stale id falls through.
+  const configuredId = useChatPreferencesStore.getState().mainChatSpaceExpertId;
+  const configured = configuredId
+    ? agents.find(agent => agent.agent_id === configuredId)
     : undefined;
+  if (configured) {
+    if (scope) {
+      void writeDataCache(scope, SPACE_EXPERT_KEY, {
+        agentId: configured.agent_id,
+        name: configured.name,
+        createdAt: Date.now(),
+      } satisfies SpaceExpertRecord);
+    }
+    return configured;
+  }
+  const record = await readSpaceExpertRecord(scope);
+  const recorded = record ? agents.find(agent => agent.agent_id === record.agentId) : undefined;
   if (recorded) return recorded;
   // Id record above wins; name match adopts an already-created expert.
   const existing = agents.find(agent => isSpaceExpertName(agent.name));

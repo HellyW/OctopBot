@@ -128,6 +128,18 @@ import {
 } from '@/core/routing-lessons';
 import { buildExpertCreateBody } from '@/core/expert-create';
 import {
+  buildLessonsDigest,
+  buildRoleSeedPrompt,
+  isRoleSeedAck,
+  parseRoleSeedRecord,
+  roleSeedCurrent,
+  roleSeedKey,
+  ROLE_PACK_VERSION,
+  type MainChatRole,
+  type RoleSeedRecord,
+} from '@/core/main-chat-roles';
+import { useChatPreferencesStore } from '@/store/chat-preferences-store';
+import {
   buildVoiceCorrectionPrompt,
   parseVoiceCorrection,
   shouldCorrectVoiceText,
@@ -1142,6 +1154,107 @@ function expertTurn(options: ExpertTurnOptions, send: boolean): Promise<ExpertTu
   });
 }
 
+/** Role capability seeding (alpha.84): configured entry/classifier/
+ * space experts receive the role skill pack + related long-term
+ * memory digest in a throwaway thread and persist it into their own
+ * long-term memory. Acked seeds recorded per role+expert+version;
+ * unacked retry on next configuration or role use. Never blocks. */
+export interface RoleSeedDeps {
+  http: HttpClient;
+  baseUrl: string;
+  scope?: string | null;
+  token: () => string | null;
+}
+
+const seedInFlight = new Set<string>();
+
+export async function readRoleSeedRecord(
+  scope: string | null,
+  role: MainChatRole,
+): Promise<RoleSeedRecord | null> {
+  if (!scope) return null;
+  return parseRoleSeedRecord(
+    await readDataCache<unknown>(scope, roleSeedKey(role)).catch(() => null),
+  );
+}
+
+/** Long-term memory digest migrated with the role. */
+async function roleMemoryDigest(scope: string | null, role: MainChatRole): Promise<string> {
+  if (!scope || role === 'space') return '';
+  const lessons = parseLessons(
+    await readDataCache<unknown>(scope, ROUTING_LESSONS_KEY).catch(() => null),
+  );
+  return buildLessonsDigest(
+    lessons.map(
+      lesson =>
+        `${lesson.sceneText || lesson.keywords.join(' ')} → ${lesson.toAgentName}${lesson.reason ? `（${lesson.reason}）` : ''}`,
+    ),
+  );
+}
+
+/**
+ * Seed `agent` for `role` unless already acked at the current pack
+ * version. Returns true when the expert holds the capability pack.
+ */
+export async function seedExpertRole(
+  deps: RoleSeedDeps,
+  role: MainChatRole,
+  agent: AgentSummary,
+): Promise<boolean> {
+  const scope = deps.scope ?? null;
+  const flightKey = `${scope ?? ''}:${role}:${agent.agent_id}`;
+  if (seedInFlight.has(flightKey)) return false;
+  if (roleSeedCurrent(await readRoleSeedRecord(scope, role), agent.agent_id)) return true;
+  seedInFlight.add(flightKey);
+  const threads = new ThreadsApi(deps.http);
+  let threadId: string | null = null;
+  try {
+    const created = await threads.create(agent.agent_id);
+    threadId = created.thread_id;
+    void threads
+      .update(agent.agent_id, threadId, { title: MAIN_CHAT_ROUTER_THREAD_TITLE })
+      .catch(() => undefined);
+    const result = await runExpertTurn({
+      baseUrl: deps.baseUrl,
+      token: deps.token,
+      agentId: agent.agent_id,
+      threadId,
+      text: buildRoleSeedPrompt({
+        role,
+        expertName: agent.name,
+        memoryDigest: await roleMemoryDigest(scope, role),
+      }),
+      turnFields: { conversation_mode: 'ask' },
+      timeoutMs: 60_000,
+      earlyFinish: text => isRoleSeedAck(text),
+    });
+    if (result.failed || result.hitlPaused || !isRoleSeedAck(result.text)) return false;
+    if (scope) {
+      await writeDataCache(scope, roleSeedKey(role), {
+        agentId: agent.agent_id,
+        version: ROLE_PACK_VERSION,
+        seededAt: Date.now(),
+      } satisfies RoleSeedRecord).catch(() => undefined);
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    seedInFlight.delete(flightKey);
+    if (threadId) void threads.removeQuietly(agent.agent_id, threadId);
+  }
+}
+
+/** Fire-and-forget variant for role-use paths; failure retries later. */
+export function seedExpertRoleInBackground(
+  deps: RoleSeedDeps,
+  role: MainChatRole,
+  agent: AgentSummary | null | undefined,
+): void {
+  if (!agent) return;
+  void seedExpertRole(deps, role, agent).catch(() => undefined);
+}
+
 /** Dedicated classifier expert (Wilson 2026-12-20): classification
  * runs on its own expert — configured once for structured JSON output —
  * instead of borrowing the default expert's history. Its long-term
@@ -1188,6 +1301,22 @@ async function ensureClassifierExpert(
   scope: string | null,
   agents: AgentSummary[],
 ): Promise<string | null> {
+  // Configured classifier (alpha.84) wins over the auto-created one;
+  // a stale id (expert deleted) falls through to the dedicated expert.
+  const configuredId = useChatPreferencesStore.getState().mainChatClassifierExpertId;
+  const configured = configuredId
+    ? agents.find(agent => agent.agent_id === configuredId)
+    : undefined;
+  if (configured) {
+    if (scope) {
+      void writeDataCache(scope, CLASSIFIER_EXPERT_KEY, {
+        agentId: configured.agent_id,
+        name: configured.name,
+        createdAt: Date.now(),
+      } satisfies ClassifierExpertRecord);
+    }
+    return configured.agent_id;
+  }
   const record = await readClassifierExpertRecord(scope);
   if (record && agents.some(agent => agent.agent_id === record.agentId)) {
     return record.agentId;
@@ -1373,6 +1502,21 @@ async function classifyWithDefaultExpert(
   const classifierId =
     (await ensureClassifierExpert(deps.http, deps.scope ?? null, agents).catch(() => null)) ??
     defaultAgentId;
+  // Configured classifier capability pack: seed in background until acked.
+  if (useChatPreferencesStore.getState().mainChatClassifierExpertId === classifierId) {
+    seedExpertRoleInBackground(
+      deps,
+      'classifier',
+      agents.find(a => a.agent_id === classifierId),
+    );
+  }
+  if (useChatPreferencesStore.getState().mainChatExpertId === defaultAgentId) {
+    seedExpertRoleInBackground(
+      deps,
+      'entry',
+      agents.find(a => a.agent_id === defaultAgentId),
+    );
+  }
   const memoryNote = await classifierMemoryNote(
     deps.scope ?? null,
     corrections,
@@ -1899,9 +2043,15 @@ export async function routeMainChatMessage(
   const index = await ensureRoutingIndex(
     deps.http,
     deps.scope ?? null,
-    input.agents.filter(
-      agent => !isClassifierExpertName(agent.name) && !isSpaceExpertName(agent.name),
-    ),
+    input.agents.filter(agent => {
+      const prefs = useChatPreferencesStore.getState();
+      return (
+        !isClassifierExpertName(agent.name) &&
+        !isSpaceExpertName(agent.name) &&
+        agent.agent_id !== prefs.mainChatClassifierExpertId &&
+        agent.agent_id !== prefs.mainChatSpaceExpertId
+      );
+    }),
     input.mainThreadId,
   ).catch((): RoutingIndex => ({
     version: ROUTING_INDEX_VERSION,
@@ -1963,7 +2113,11 @@ export async function routeMainChatMessage(
     feedbackStats: input.feedbackStats,
     now: Date.now(),
     hasAttachments: input.hasAttachments,
-    classifierAgentId: (await readClassifierExpertRecord(deps.scope ?? null))?.agentId ?? null,
+    classifierAgentId:
+      useChatPreferencesStore.getState().mainChatClassifierExpertId ??
+      (await readClassifierExpertRecord(deps.scope ?? null))?.agentId ??
+      null,
+    spaceAgentId: useChatPreferencesStore.getState().mainChatSpaceExpertId,
     busyAgentIds: input.busyAgentIds,
     cascadeThresholds: shadowState?.thresholds ?? null,
   };
